@@ -1,0 +1,258 @@
+"""Tax invoice and debit/credit note PDFs.
+
+Content follows the legacy invoice layout: seller and buyer blocks, consignee,
+place of supply, PO reference, vendor code, customer part codes, HSN-wise
+lines, tax totals, amounts in words, transport details, IRN and QR code, bank
+details, terms, and one page per copy (original / duplicate / triplicate).
+"""
+
+from decimal import Decimal
+from xml.sax.saxutils import escape
+from io import BytesIO
+
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from .models import SalesInvoice
+from .words import rupees_in_words
+
+INVOICE_COPIES = ["ORIGINAL FOR BUYER", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR ASSESSEE", "EXTRA COPY"]
+
+_styles = getSampleStyleSheet()
+SMALL = ParagraphStyle("small", parent=_styles["Normal"], fontSize=7.5, leading=9)
+SMALL_B = ParagraphStyle("smallb", parent=SMALL, fontName="Helvetica-Bold")
+TITLE = ParagraphStyle("title", parent=_styles["Title"], fontSize=13, leading=15, spaceAfter=0)
+HEAD = ParagraphStyle("head", parent=_styles["Normal"], fontSize=11, leading=13, fontName="Helvetica-Bold")
+GRID = TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP")])
+
+
+def _money(value):
+    return f"{Decimal(value):,.2f}"
+
+
+def _qty(value):
+    return f"{Decimal(value).normalize():f}"
+
+
+def _rate(value):
+    """Rates keep up to 4 decimals (22.8000 prints as 22.80, 22.8125 as 22.8125)."""
+    value = Decimal(value)
+    return f"{value:,.4f}" if value != value.quantize(Decimal("0.01")) else f"{value:,.2f}"
+
+
+_ALLOWED_TAGS = ("<b>", "</b>", "<br/>")
+
+
+def safe_markup(text):
+    """Text typed by users (names, addresses, remarks) is shown as typed: only our own bold and
+    line-break tags are kept, so a stray '<' or '&' can neither break the print nor add links or images."""
+    text = escape(str(text or "")).replace("\n", "<br/>")
+    for tag in _ALLOWED_TAGS:
+        text = text.replace(escape(tag), tag)
+    return text
+
+
+def _p(text, style=SMALL):
+    return Paragraph(safe_markup(text), style)
+
+
+def _qr(data, size=28 * mm):
+    widget = QrCodeWidget(data)
+    x1, y1, x2, y2 = widget.getBounds()
+    drawing = Drawing(size, size, transform=[size / (x2 - x1), 0, 0, size / (y2 - y1), 0, 0])
+    drawing.add(widget)
+    return drawing
+
+
+def render(doc, copies=None) -> bytes:
+    is_invoice = isinstance(doc, SalesInvoice)
+    copies = copies or (INVOICE_COPIES if is_invoice else ["ORIGINAL", "DUPLICATE"])
+    buffer = BytesIO()
+    pdf = SimpleDocTemplate(
+        buffer, pagesize=A4, leftMargin=10 * mm, rightMargin=10 * mm, topMargin=8 * mm, bottomMargin=10 * mm,
+        title=f"{doc} - {doc.company.name}",
+    )
+    story = []
+    for i, copy in enumerate(copies):
+        if i:
+            story.append(PageBreak())
+        story += _page(doc, copy, is_invoice)
+    pdf.build(story)
+    return buffer.getvalue()
+
+
+def _page(doc, copy, is_invoice):
+    company = doc.company
+    width = A4[0] - 20 * mm
+    einv = getattr(doc, "einvoice", None)
+    job_work = is_invoice and doc.job_work
+    title = ("JOB WORK INVOICE" if job_work else "TAX INVOICE") if is_invoice else doc.get_note_type_display().upper()
+    if doc.status == "X":
+        title += " (CANCELLED)"
+    elif doc.status == "D":
+        title += " (DRAFT - NOT VALID)"
+
+    tagline = (company.invoice_tagline or "").strip()
+    seller = (
+        f"<b>{company.legal_name or company.name}</b><br/>"
+        + (tagline.replace("\n", "<br/>") + "<br/>" if tagline else "")
+        + f"{company.address1} {company.address2}<br/>"
+        f"{company.city} - {company.pincode}, {company.state.name} (State code {company.state.code})<br/>"
+        f"GSTIN: <b>{company.gstin or '-'}</b>  PAN: {company.pan or '-'}"
+        + (f"  CIN: {company.cin}" if company.cin else "")
+        + (f"<br/>Phone: {company.phone}  Email: {company.email}" if company.phone or company.email else "")
+    )
+    header = Table(
+        [[_p(seller, ParagraphStyle("s", parent=SMALL, fontSize=8.5, leading=11)), [Paragraph(safe_markup(title), TITLE), _p(copy, SMALL_B)]]],
+        colWidths=[width * 0.62, width * 0.38],
+    )
+    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
+
+    meta = [
+        ["Document no.", doc.number or "(draft)", "Date", doc.date.strftime("%d-%m-%Y")],
+        ["Place of supply", f"{doc.place_of_supply.name} ({doc.place_of_supply.code})" if doc.place_of_supply else "-",
+         "Reverse charge", "Yes" if doc.reverse_charge else "No"],
+    ]
+    if is_invoice:
+        meta.append([
+            "PO no. & date",
+            f"{doc.customer_po_no} {doc.customer_po_date:%d-%m-%Y}" if doc.customer_po_date else (doc.customer_po_no or "-"),
+            "Vendor code", doc.party.vendor_code or "-",
+        ])
+        meta.append([
+            "Credit days", str(doc.party.credit_days or "-"),
+            "Payment due date", doc.due_date.strftime("%d-%m-%Y") if doc.due_date else "-",
+        ])
+    elif doc.against_invoice_id:
+        inv = doc.against_invoice
+        meta.append(["Against invoice", f"{inv.number} dt. {inv.date:%d-%m-%Y}", "Reason", doc.get_reason_display()])
+    meta_t = Table([[_p(a, SMALL_B), _p(b), _p(c, SMALL_B), _p(d)] for a, b, c, d in meta],
+                   colWidths=[width * 0.16, width * 0.34, width * 0.16, width * 0.34])
+    meta_t.setStyle(GRID)
+
+    buyer = f"<b>{doc.bill_name}</b><br/>{doc.bill_address}<br/>{doc.bill_state.name if doc.bill_state else ''}" \
+            f" (State code {doc.bill_state.code if doc.bill_state else '-'})<br/>GSTIN: <b>{doc.bill_gstin or 'Unregistered'}</b>"
+    ship = getattr(doc, "ship_to", None)
+    consignee = (
+        f"<b>{ship.name}</b><br/>{ship.address1} {ship.address2}<br/>{ship.city} - {ship.pincode}, {ship.state.name}"
+        f"<br/>GSTIN: {ship.gstin or '-'}" if ship else "Same as buyer"
+    )
+    parties = Table([[_p("NAME & ADDRESS OF BUYER", SMALL_B), _p("NAME & ADDRESS OF CONSIGNEE", SMALL_B)],
+                     [_p(buyer), _p(consignee)]], colWidths=[width / 2, width / 2])
+    parties.setStyle(GRID)
+
+    cols = ["#", "Description", "HSN/SAC", "Qty", "Unit", "Rate", "Disc.", "Taxable", "GST %", "Tax", "Total"]
+    rows = [[_p(c, SMALL_B) for c in cols]]
+    for line in doc.lines.all():
+        desc = line.description
+        code = getattr(line, "customer_item_code", "")
+        if code:
+            desc += f"<br/><font size=6.5>Part no.: {code}</font>"
+        tax = line.cgst_amount + line.sgst_amount + line.igst_amount + line.cess_amount
+        rows.append([
+            _p(line.line_no), _p(desc), _p(line.hsn_code), _p(_qty(line.qty)), _p(line.uqc), _p(_rate(line.rate)),
+            _p(_money(line.discount_amount)), _p(_money(line.taxable_value)), _p(f"{line.gst_rate:g}"),
+            _p(_money(tax)), _p(_money(line.line_total)),
+        ])
+    lines_t = Table(rows, colWidths=[w * width for w in (0.04, 0.25, 0.09, 0.07, 0.06, 0.08, 0.06, 0.1, 0.07, 0.08, 0.1)], repeatRows=1)
+    lines_t.setStyle(TableStyle([*GRID.getCommands(), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee"))]))
+
+    totals = [["Total taxable value", _money(doc.taxable_value - getattr(doc, "freight_amount", 0))]]
+    if is_invoice and doc.freight_amount:
+        totals.append(["Freight & cartage", _money(doc.freight_amount)])
+    for label, value in (("CGST", doc.cgst_amount), ("SGST", doc.sgst_amount), ("IGST", doc.igst_amount), ("Cess", doc.cess_amount)):
+        if value:
+            totals.append([label, _money(value)])
+    if is_invoice and doc.tcs_amount:
+        totals.append([f"TCS @ {doc.tcs_rate:g}%", _money(doc.tcs_amount)])
+    if doc.round_off:
+        totals.append(["Round off", _money(doc.round_off)])
+    totals.append(["GRAND TOTAL", _money(doc.grand_total)])
+    totals_t = Table([[_p(a, SMALL_B), _p(b, SMALL_B if a == "GRAND TOTAL" else SMALL)] for a, b in totals],
+                     colWidths=[width * 0.22, width * 0.16])
+    totals_t.setStyle(TableStyle([*GRID.getCommands(), ("ALIGN", (1, 0), (1, -1), "RIGHT")]))
+
+    words = (
+        f"<b>Amount in words:</b> {rupees_in_words(doc.grand_total)}<br/>"
+        f"<b>GST in words:</b> {rupees_in_words(doc.tax_amount)}"
+    )
+    left = [_p(words)]
+    if is_invoice:
+        transport = (
+            f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Mode:</b> {doc.get_transport_mode_display()}  "
+            f"<b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
+            + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
+            + f"<br/><b>LR no.:</b> {doc.lr_no or '-'}  "
+            f"<b>Packages:</b> {doc.packages or '-'}  <b>Gross weight:</b> {_qty(doc.gross_weight_kg)} kg<br/>"
+            f"<b>Date & time of removal:</b> {doc.removal_at.strftime('%d-%m-%Y %I:%M %p') if doc.removal_at else '-'}"
+        )
+        left += [Spacer(1, 2 * mm), _p(transport)]
+    if company.bank_account_no:
+        left += [Spacer(1, 2 * mm), _p(
+            f"<b>Bank:</b> {company.bank_name}, {company.bank_branch}<br/><b>A/c no.:</b> {company.bank_account_no}  "
+            f"<b>IFSC:</b> {company.bank_ifsc}"
+        )]
+    if doc.remarks:
+        left += [Spacer(1, 2 * mm), _p(f"<b>Remarks:</b> {doc.remarks}")]
+    summary = Table([[left, totals_t]], colWidths=[width * 0.62, width * 0.38])
+    summary.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+
+    story = [header, Spacer(1, 2 * mm), meta_t, Spacer(1, 2 * mm), parties, Spacer(1, 2 * mm), lines_t,
+             Spacer(1, 2 * mm), summary]
+    if job_work:
+        story += [Spacer(1, 2 * mm), *_annexure(doc, width)]
+
+    if einv is not None and einv.irn:
+        irn_text = (
+            f"<b>IRN:</b> {einv.irn}<br/><b>Ack no.:</b> {einv.ack_no}  <b>Ack date:</b> "
+            f"{einv.ack_date:%d-%m-%Y %H:%M}"
+            + (f"<br/><b>E-way bill no.:</b> {einv.ewb_no}  valid until {einv.ewb_valid_until:%d-%m-%Y}" if einv.ewb_active else "")
+        )
+        irn_t = Table([[_p(irn_text), _qr(einv.signed_qr)]], colWidths=[width * 0.75, width * 0.25])
+        irn_t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("BOX", (0, 0), (-1, -1), 0.4, colors.grey)]))
+        story += [Spacer(1, 2 * mm), irn_t]
+
+    terms = company.invoice_terms or "Subject to local jurisdiction."
+    sign = Table(
+        [[_p(f"<b>Terms & conditions</b><br/>{terms}"),
+          _p(f"For <b>{company.legal_name or company.name}</b><br/><br/><br/><br/>Authorised signatory")]],
+        colWidths=[width * 0.62, width * 0.38],
+    )
+    sign.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                              ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
+    story += [Spacer(1, 2 * mm), KeepTogether(sign)]
+    return story
+
+
+def _annexure(doc, width):
+    """The "Job work only" annexure: which customer challans these parts came on, and what is left."""
+    from .services import job_work_annexure
+
+    rows = job_work_annexure(doc)
+    head = ["57(F)4 no. - date", "Item", "Unit", "Received qty", "Received value", "Desp. qty before",
+            "Desp. qty now", "Desp. value", "Balance qty"]
+    data = [[_p(h, SMALL_B) for h in head]]
+    for r in rows:
+        data.append([
+            _p(f"{r['f57_no']}  {r['f57_date']:%d-%m-%y}"), _p(f"{r['item_code']}<br/>{r['item_name']}"), _p(r["uom"]),
+            _p(_qty(r["received_qty"])), _p(_money(r["received_value"])), _p(_qty(r["previous_qty"])),
+            _p(_qty(r["qty"])), _p(_money(r["value"])), _p(_qty(r["balance_qty"])),
+        ])
+    if not rows:
+        data.append([_p("No customer challan linked to this invoice.")] + [""] * 8)
+    goods_value = sum((r["value"] for r in rows), start=Decimal(0))
+    data.append([_p("Total", SMALL_B), "", "", "", "", "", _p(_qty(sum((r["qty"] for r in rows), start=Decimal(0))), SMALL_B),
+                 _p(_money(goods_value), SMALL_B), ""])
+    table = Table(data, colWidths=[w * width for w in (0.13, 0.2, 0.06, 0.09, 0.1, 0.1, 0.1, 0.11, 0.11)], repeatRows=1)
+    table.setStyle(TableStyle([*GRID.getCommands(), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee")),
+                               ("SPAN", (0, len(data) - 1), (5, len(data) - 1))]))
+    note = _p(
+        f"<b>Original value of goods despatched:</b> {_money(goods_value)}    "
+        f"<b>E-way bill value (goods + this invoice):</b> {_money(goods_value + doc.grand_total)}"
+    )
+    return [KeepTogether([Paragraph("ANNEXURE - JOB WORK ONLY", HEAD), Spacer(1, 1 * mm), table, Spacer(1, 1 * mm), note])]

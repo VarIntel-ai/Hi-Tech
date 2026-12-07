@@ -1,0 +1,236 @@
+"""Core: companies, financial years, document numbering and the audit trail.
+
+Legacy mapping (CMC ERP V5): one SQL database per company per year becomes
+`Company` + `FinancialYear` rows; `SERIES` becomes `NumberSeries`; `LOG`
+becomes `AuditLog`; `PANS`/`OPR` user rights become Django users, groups and
+model permissions plus `CompanyMembership`.
+"""
+
+import re
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models
+
+from .validators import validate_gstin, validate_pan, validate_pincode
+
+
+class State(models.Model):
+    """Indian state / union territory with its GST state code."""
+
+    code = models.CharField(max_length=2, unique=True)
+    name = models.CharField(max_length=60)
+    short_name = models.CharField(max_length=3)
+
+    class Meta:
+        ordering = ["code"]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
+class Company(models.Model):
+    """A legal entity or registered unit that issues its own invoices."""
+
+    code = models.CharField(max_length=10, unique=True)
+    name = models.CharField(max_length=200)
+    legal_name = models.CharField(max_length=200, blank=True)
+    gstin = models.CharField(max_length=15, blank=True, validators=[validate_gstin])
+    pan = models.CharField(max_length=10, blank=True, validators=[validate_pan])
+    cin = models.CharField(max_length=21, blank=True)
+    address1 = models.CharField(max_length=100)
+    address2 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60)
+    state = models.ForeignKey(State, on_delete=models.PROTECT)
+    pincode = models.CharField(max_length=6, validators=[validate_pincode])
+    phone = models.CharField(max_length=20, blank=True)
+    email = models.EmailField(blank=True)
+    bank_name = models.CharField(max_length=100, blank=True)
+    bank_account_no = models.CharField(max_length=30, blank=True)
+    bank_ifsc = models.CharField(max_length=11, blank=True)
+    bank_branch = models.CharField(max_length=100, blank=True)
+    invoice_terms = models.TextField(blank=True, help_text="Terms and conditions printed on invoices.")
+    invoice_tagline = models.TextField(
+        blank=True, help_text="Lines printed under the company name on invoices, e.g. certification and head office address."
+    )
+    einvoice_enabled = models.BooleanField(default=False)
+    allow_negative_stock = models.BooleanField(default=False)
+    round_off_invoice = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["code"]
+        verbose_name_plural = "companies"
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        if self.gstin and self.state_id and self.gstin[:2] != self.state.code:
+            raise ValidationError({"gstin": "GSTIN state code does not match the company's state."})
+
+
+class CompanyMembership(models.Model):
+    """Which companies a user may work in (legacy: per-company logins)."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships")
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="memberships")
+    is_default = models.BooleanField(default=False)
+
+    class Meta:
+        unique_together = [("user", "company")]
+
+    def __str__(self):
+        return f"{self.user} @ {self.company.code}"
+
+
+class FinancialYear(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="financial_years")
+    name = models.CharField(max_length=9, help_text="e.g. 2026-27")
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_closed = models.BooleanField(default=False)
+    locked_until = models.DateField(
+        null=True, blank=True, help_text="No entries can be added or changed on or before this date."
+    )
+
+    class Meta:
+        ordering = ["-start_date"]
+        unique_together = [("company", "name")]
+
+    def __str__(self):
+        return f"{self.company.code} {self.name}"
+
+    def clean(self):
+        if self.start_date and self.end_date and self.start_date >= self.end_date:
+            raise ValidationError("Start date must be before end date.")
+
+    def check_date(self, value, field="date"):
+        """Raise if a document dated `value` cannot be created or changed in this year."""
+        if self.is_closed:
+            raise ValidationError({field: f"Financial year {self.name} is closed."})
+        if not (self.start_date <= value <= self.end_date):
+            raise ValidationError({field: f"Date must fall within financial year {self.name}."})
+        if self.locked_until and value <= self.locked_until:
+            raise ValidationError({field: f"Entries are locked up to {self.locked_until:%d-%m-%Y}."})
+
+    @classmethod
+    def for_date(cls, company, value):
+        fy = cls.objects.filter(company=company, start_date__lte=value, end_date__gte=value).first()
+        if fy is None:
+            raise ValidationError({"date": f"No financial year is set up for {value:%d-%m-%Y}."})
+        return fy
+
+
+class DocType(models.TextChoices):
+    CUSTOMER_ORDER = "SO", "Customer order"
+    SALES_INVOICE = "SI", "Sales invoice"
+    CREDIT_NOTE = "CN", "Credit note"
+    DEBIT_NOTE = "DN", "Debit note"
+    GATE_ENTRY = "GE", "Gate inward entry"
+    JOB_WORK_RECEIPT = "JR", "Job work receipt"
+    PURCHASE_ORDER = "PO", "Purchase / job order"
+    MATERIAL_RECEIPT = "MR", "Material receipt (MRN)"
+    PURCHASE_BILL = "PB", "Purchase bill"
+    PACKING_LIST = "PK", "Packing list"
+    CASH_VOUCHER = "CV", "Cash voucher"
+    BANK_VOUCHER = "BV", "Bank voucher"
+    JOURNAL_VOUCHER = "JV", "Journal voucher"
+    WORK_ORDER = "WO", "Work order / production plan"
+    PRODUCTION = "PE", "Production entry"
+    STOCK_ISSUE = "NI", "Non-returnable issue"
+    ITEM_MERGE = "IM", "Item merging"
+
+
+_SERIES_CHARS = re.compile(r"^[A-Za-z0-9/\-]*$")
+
+
+class NumberSeries(models.Model):
+    """Document number series (legacy SERIES / SR_CODE).
+
+    GST requires invoice numbers to be unique per financial year, at most 16
+    characters, using only letters, digits, '/' and '-'.
+    """
+
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="number_series")
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.CASCADE, related_name="number_series")
+    doc_type = models.CharField(max_length=2, choices=DocType.choices)
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=60)
+    prefix = models.CharField(max_length=12, blank=True)
+    next_number = models.PositiveIntegerField(default=1)
+    padding = models.PositiveSmallIntegerField(default=4)
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["doc_type", "code"]
+        unique_together = [("company", "financial_year", "doc_type", "code")]
+        verbose_name_plural = "number series"
+
+    def __str__(self):
+        return f"{self.code} ({self.get_doc_type_display()}, {self.financial_year.name})"
+
+    def clean(self):
+        if not _SERIES_CHARS.match(self.prefix or ""):
+            raise ValidationError({"prefix": "Only letters, digits, '/' and '-' are allowed."})
+        if len(self.format(max(self.next_number, 9999))) > 16:
+            raise ValidationError({"prefix": "Document numbers would exceed 16 characters."})
+        if self.doc_type in (DocType.SALES_INVOICE, DocType.CREDIT_NOTE, DocType.DEBIT_NOTE) and self.format(self.next_number)[:1] in ("0", "/", "-"):
+            raise ValidationError({"prefix": "The e-invoice system does not accept numbers that start with 0, '/' or '-'. Give the series a prefix."})
+        if self.pk:
+            old = type(self).objects.filter(pk=self.pk).values_list("next_number", flat=True).first()
+            if old is not None and self.next_number < old:
+                raise ValidationError({"next_number": f"The next number can't go back below {old}; those numbers are already used."})
+        if self.financial_year_id and self.company_id and self.financial_year.company_id != self.company_id:
+            raise ValidationError({"financial_year": "Financial year belongs to another company."})
+
+    def format(self, number):
+        return f"{self.prefix}{str(number).zfill(self.padding)}"
+
+    @classmethod
+    def allocate(cls, series_id):
+        """Return the next number and advance the counter. Call inside transaction.atomic()."""
+        series = cls.objects.select_for_update().get(pk=series_id)
+        if not series.is_active:
+            raise ValidationError({"series": f"Series {series.code} is inactive."})
+        number = series.format(series.next_number)
+        if len(number) > 16:
+            raise ValidationError({"series": "Document number exceeds 16 characters."})
+        series.next_number += 1
+        series.save(update_fields=["next_number"])
+        return number
+
+
+class AuditLog(models.Model):
+    """Who did what, when, from where (legacy LOG table)."""
+
+    class Action(models.TextChoices):
+        CREATE = "CREATE"
+        UPDATE = "UPDATE"
+        DELETE = "DELETE"
+        POST = "POST"
+        CANCEL = "CANCEL"
+        LOGIN = "LOGIN"
+        LOGOUT = "LOGOUT"
+        EINVOICE = "EINVOICE"
+        EWAYBILL = "EWAYBILL"
+        EMAIL = "EMAIL"
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.SET_NULL)
+    action = models.CharField(max_length=10, choices=Action.choices)
+    model = models.CharField(max_length=60, blank=True)
+    object_id = models.CharField(max_length=40, blank=True)
+    object_repr = models.CharField(max_length=200, blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["company", "model", "object_id"])]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} {self.user} {self.action} {self.model} {self.object_repr}"

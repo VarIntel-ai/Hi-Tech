@@ -1,0 +1,1200 @@
+/** Shapes returned by the Django API. Money and quantities arrive as decimal strings. */
+
+export type Decimal = string
+
+export interface FinancialYear {
+  id: number
+  name: string
+  start_date: string
+  end_date: string
+  is_closed: boolean
+  locked_until: string | null
+}
+
+export interface Company {
+  id: number
+  code: string
+  name: string
+  legal_name: string
+  gstin: string
+  pan: string
+  cin: string
+  address1: string
+  address2: string
+  city: string
+  state: number
+  state_name: string
+  pincode: string
+  phone: string
+  email: string
+  bank_name: string
+  bank_account_no: string
+  bank_ifsc: string
+  bank_branch: string
+  invoice_terms: string
+  invoice_tagline?: string
+  einvoice_enabled: boolean
+  allow_negative_stock: boolean
+  round_off_invoice: boolean
+  is_active: boolean
+  financial_years: FinancialYear[]
+}
+
+export interface User {
+  id: number
+  username: string
+  first_name: string
+  last_name: string
+  email: string
+  is_superuser: boolean
+  permissions: string[]
+}
+
+export interface Session {
+  token: string
+  user: User
+  companies: Company[]
+  default_company: number | null
+}
+
+export interface State {
+  id: number
+  code: string
+  name: string
+  short_name: string
+}
+
+export interface NumberSeries {
+  id: number
+  financial_year: number
+  financial_year_name: string
+  doc_type: 'SO' | 'SI' | 'CN' | 'DN' | 'GE' | 'JR' | 'PO' | 'MR' | 'PB' | 'PK' | 'CV' | 'BV' | 'JV' | 'WO' | 'PE'
+  doc_type_display: string
+  code: string
+  name: string
+  prefix: string
+  next_number: number
+  padding: number
+  is_default: boolean
+  is_active: boolean
+  preview: string
+}
+
+export interface Uom {
+  id: number
+  code: string
+  name: string
+  gst_uqc: string
+  decimals: number
+}
+
+export interface HsnRate {
+  id?: number
+  effective_from: string
+  gst_rate: Decimal
+  cess_rate: Decimal
+}
+
+export interface Hsn {
+  id: number
+  code: string
+  description: string
+  is_service: boolean
+  rates: HsnRate[]
+  current_rate: string | null
+}
+
+export interface Location {
+  id: number
+  code: string
+  name: string
+  is_active: boolean
+}
+
+export interface Item {
+  id: number
+  code: string
+  name: string
+  item_type: string
+  item_type_display: string
+  uom: number
+  uom_code: string
+  hsn: number
+  hsn_code: string
+  drawing_no: string
+  sale_rate: Decimal
+  weight_kg: Decimal
+  pack_qty: Decimal
+  is_stocked: boolean
+  needs_inspection?: boolean
+  is_active: boolean
+}
+
+export interface PartyAddress {
+  id?: number
+  name: string
+  gstin: string
+  address1: string
+  address2: string
+  city: string
+  state: number | null
+  state_name?: string
+  pincode: string
+}
+
+export interface Party {
+  id: number
+  code: string
+  name: string
+  party_type: 'C' | 'S' | 'B'
+  party_type_display: string
+  registration: 'REG' | 'COM' | 'URP' | 'SEZ' | 'OVS'
+  registration_display: string
+  gstin: string
+  pan: string
+  address1: string
+  address2: string
+  city: string
+  state: number | null
+  state_name: string
+  state_code: string
+  pincode: string
+  contact_person: string
+  phone: string
+  email: string
+  vendor_code: string
+  credit_days: number
+  credit_limit: Decimal
+  is_active: boolean
+  ledger: number | null
+  addresses: PartyAddress[]
+  supplier_group?: number | null
+  supplier_group_name?: string
+  category?: number | null
+  category_name?: string
+  organisation_type?: '' | 'PUB' | 'PVT' | 'PART' | 'LLP' | 'PROP' | 'OTH'
+  organisation_other?: string
+  msme?: '' | 'MICRO' | 'SMALL' | 'MEDIUM'
+  udyam_no?: string
+  landline?: string
+  website?: string
+  contact_designation?: string
+  contact2_name?: string
+  contact2_designation?: string
+  contact2_phone?: string
+  contact2_email?: string
+  factory_address1?: string
+  factory_address2?: string
+  factory_city?: string
+  factory_state?: number | null
+  factory_pincode?: string
+  quality_certification?: string
+  bank_account_name?: string
+  bank_account_no?: string
+  bank_name?: string
+  bank_branch?: string
+  bank_ifsc?: string
+  approval_status?: 'P' | 'A' | 'R' | 'B'
+  approval_status_display?: string
+  registration_no?: string
+  approved_items?: string
+  yearly_audit?: boolean
+  approval_remarks?: string
+  approved_by_name?: string
+  approved_at?: string | null
+  documents?: PartyDocument[]
+}
+
+export interface PartyDocument {
+  id: number
+  kind: string
+  kind_display: string
+  original_name: string
+  remarks: string
+  uploaded_by_name: string
+  created_at: string
+}
+
+export interface NamedRow {
+  id: number
+  name: string
+  is_active: boolean
+}
+
+export interface EInvoiceBrief {
+  id: number
+  status: 'PENDING' | 'GENERATED' | 'FAILED' | 'CANCELLED'
+  irn: string
+  ack_no: string
+  ack_date: string | null
+  ewb_no: string
+  ewb_date?: string | null
+  ewb_valid_until: string | null
+  ewb_vehicle_no?: string
+  ewb_cancelled_at?: string | null
+  ewb_active?: boolean
+  error: string
+  attempts: number
+}
+
+export interface DocLine {
+  id?: number
+  line_no?: number
+  item: number | null
+  item_code?: string
+  description: string
+  customer_item_code?: string
+  qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+  order_line?: number | null
+  hsn_code?: string
+  uqc?: string
+  discount_amount?: Decimal
+  taxable_value?: Decimal
+  gst_rate?: Decimal
+  cgst_amount?: Decimal
+  sgst_amount?: Decimal
+  igst_amount?: Decimal
+  cess_amount?: Decimal
+  line_total?: Decimal
+}
+
+export type DocStatus = 'D' | 'P' | 'X'
+
+interface TaxDocument {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  status: DocStatus
+  status_display: string
+  invoice_type: string
+  invoice_type_display: string
+  party: number
+  party_name: string
+  bill_name: string
+  bill_gstin: string
+  bill_address: string
+  place_of_supply: number | null
+  place_of_supply_name: string
+  reverse_charge: boolean
+  remarks: string
+  taxable_value: Decimal
+  cgst_amount: Decimal
+  sgst_amount: Decimal
+  igst_amount: Decimal
+  cess_amount: Decimal
+  round_off: Decimal
+  grand_total: Decimal
+  posted_at: string | null
+  cancelled_at: string | null
+  cancel_reason: string
+  einvoice: EInvoiceBrief | null
+  lines: DocLine[]
+}
+
+export interface SalesInvoice extends TaxDocument {
+  ship_to: number | null
+  location: number
+  location_code: string
+  order: number | null
+  order_number: string
+  customer_po_no: string
+  customer_po_date: string | null
+  freight_amount: Decimal
+  freight_tax: Decimal
+  tcs_rate: Decimal
+  tcs_amount: Decimal
+  transporter_name: string
+  transporter_gstin: string
+  transport_mode: string
+  vehicle_no: string
+  distance_km: number
+  lr_no: string
+  lr_date: string | null
+  removal_at: string | null
+  packages: number
+  gross_weight_kg: Decimal
+  due_date: string | null
+  emailed_at: string | null
+  job_work: boolean
+  driver_name: string
+  annexure: JobWorkAnnexureRow[]
+  job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
+}
+
+/** One challan line returned on a job work invoice ("Job work only" annexure). */
+export interface JobWorkAnnexureRow {
+  receipt_line: number
+  receipt_number: string
+  f57_no: string
+  f57_date: string
+  invoice_line_no: number
+  item_code: string
+  item_name: string
+  uom: string
+  received_qty: Decimal
+  received_value: Decimal
+  rejected_qty: Decimal
+  previous_qty: Decimal
+  qty: Decimal
+  rate: Decimal
+  value: Decimal
+  balance_qty: Decimal
+}
+
+export interface SalesNote extends TaxDocument {
+  note_type: 'CN' | 'DN'
+  note_type_display: string
+  against_invoice: number | null
+  against_invoice_number: string
+  reason: 'RATE' | 'REJ' | 'SHORT' | 'OTHER'
+  reason_display: string
+  location: number | null
+}
+
+export interface OrderLine {
+  id?: number
+  line_no?: number
+  item: number | null
+  item_code?: string
+  item_name?: string
+  qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+  delivery_date: string | null
+  pack_qty: Decimal
+  remarks: string
+  invoiced_qty?: Decimal
+}
+
+export interface CustomerOrder {
+  id: number
+  series: number
+  number: string
+  date: string
+  party: number
+  party_name: string
+  ship_to: number | null
+  customer_po_no: string
+  customer_po_date: string | null
+  status: 'O' | 'C' | 'X'
+  status_display: string
+  remarks: string
+  lines: OrderLine[]
+}
+
+export interface PendingOrderLine {
+  order_line: number
+  order: number
+  order_number: string
+  order_date: string
+  customer_po_no: string
+  item: number
+  item_code: string
+  item_name: string
+  ordered_qty: Decimal
+  balance_qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+}
+
+export interface Preview {
+  invoice_type: string
+  place_of_supply: number
+  supply_kind: 'INTRA' | 'INTER' | 'NIL'
+  lines: (Required<Pick<DocLine, 'hsn_code' | 'uqc' | 'gst_rate' | 'discount_amount' | 'taxable_value' | 'cgst_amount' | 'sgst_amount' | 'igst_amount' | 'cess_amount' | 'line_total'>>)[]
+  taxable_value: Decimal
+  cgst_amount: Decimal
+  sgst_amount: Decimal
+  igst_amount: Decimal
+  cess_amount: Decimal
+  freight_amount: Decimal
+  freight_tax: Decimal
+  tcs_amount: Decimal
+  round_off: Decimal
+  grand_total: Decimal
+}
+
+export interface EInvoiceRow {
+  id: number
+  status: EInvoiceBrief['status']
+  document_type: 'invoice' | 'note'
+  document_id: number
+  document_number: string
+  document_date: string
+  party_name: string
+  amount: Decimal
+  irn: string
+  ack_no: string
+  ack_date: string | null
+  ewb_no: string
+  ewb_valid_until: string | null
+  ewb_cancelled_at?: string | null
+  error: string
+  attempts: number
+  next_attempt_at: string
+  created_at: string
+  request_payload: unknown
+}
+
+export interface Dashboard {
+  sales_today: Decimal
+  sales_month: Decimal
+  invoices_month: number
+  drafts: number
+  receivable: Decimal
+  overdue: Decimal
+  einvoice_pending: number
+  einvoice_failed: number
+  open_orders: number
+}
+
+export interface AuditEntry {
+  id: number
+  created_at: string
+  user_name: string
+  action: string
+  model: string
+  object_id: string
+  object_repr: string
+  changes: Record<string, unknown>
+  ip_address: string | null
+}
+
+export interface GateEntryLine {
+  id?: number
+  line_no?: number
+  item: number
+  item_code?: string
+  item_name?: string
+  uom?: string
+  order_line: number | null
+  order_number?: string
+  order_date?: string | null
+  description?: string
+  challan_qty: Decimal
+  remarks?: string
+  received_qty?: Decimal
+}
+
+export type GateEntryType = 'PUR' | 'RET' | 'SRT' | 'JOB' | 'WAR' | 'CON' | 'WRT' | 'NRG'
+
+export interface GateEntry {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  entry_at: string
+  entry_type: GateEntryType
+  entry_type_display: string
+  party: number
+  party_code: string
+  party_name: string
+  shipping_at: string
+  bill_no: string
+  bill_date: string | null
+  challan_no: string
+  challan_date: string | null
+  invoice_value: Decimal
+  delivery_mode: 'HAND' | 'TRANS' | 'COUR'
+  transporter_name: string
+  vehicle_no: string
+  lr_no: string
+  delivery_person: string
+  contact_no: string
+  eway_bill_no: string
+  eway_bill_date: string | null
+  pdir_received: boolean
+  packets: number
+  package_type: string
+  remarks: string
+  status: 'O' | 'R' | 'X'
+  status_display: string
+  cancel_reason: string
+  total_challan_qty: Decimal
+  has_bill_copy: boolean
+  receipt: { id: number; number: string; status: 'D' | 'A' | 'X' } | null
+  lines: GateEntryLine[]
+}
+
+export interface ReceiptLine {
+  id?: number
+  line_no?: number
+  gate_line: number
+  item?: number
+  item_code?: string
+  item_name?: string
+  uom?: string
+  challan_qty?: Decimal
+  received_qty: Decimal
+  rejected_qty: Decimal
+  rate: Decimal
+  value?: Decimal
+  location: number | null
+  location_code?: string
+  rack: string
+}
+
+export interface JobWorkReceipt {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  gate_entry: number
+  gate_entry_number: string
+  gate_entry_at: string
+  party: number
+  party_code: string
+  party_name: string
+  challan_no: string
+  challan_date: string | null
+  f57_no: string
+  f57_date: string | null
+  rrgr_no: string
+  rrgr_date: string | null
+  road_permit_no: string
+  total_cases: number
+  rel_no: string
+  transporter: string
+  vehicle_no: string
+  job_work: string
+  remarks: string
+  status: 'D' | 'A' | 'X'
+  status_display: string
+  authorised_by_name: string
+  authorised_at: string | null
+  cancel_reason: string
+  total_value: Decimal
+  lines: ReceiptLine[]
+}
+
+export interface PendingChallanRow {
+  receipt_id: number
+  receipt_number: string
+  receipt_date: string
+  party: number
+  party_code: string
+  party_name: string
+  item: number
+  item_code: string
+  item_name: string
+  f57_no: string
+  f57_date: string | null
+  challan_no: string
+  challan_date: string | null
+  po_no: string
+  received_qty: Decimal
+  dispatched_qty: Decimal
+  rejected_qty: Decimal
+  balance_qty: Decimal
+  age_days: number
+}
+
+/* ------------------------------------------------------------------ purchase */
+
+export interface TaxAmounts {
+  hsn_code?: string
+  uqc?: string
+  gst_rate?: Decimal
+  discount_amount?: Decimal
+  taxable_value?: Decimal
+  cgst_amount?: Decimal
+  sgst_amount?: Decimal
+  igst_amount?: Decimal
+  cess_amount?: Decimal
+  line_total?: Decimal
+}
+
+export interface PurchaseOrderLine extends TaxAmounts {
+  id?: number
+  line_no?: number
+  item: number | null
+  item_code?: string
+  item_name?: string
+  uom?: string
+  description: string
+  line_type: 'G' | 'F' | 'S'
+  qty: Decimal
+  conv_qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+  delivery_days: number
+  eta: string | null
+  ship_date: string | null
+  remarks: string
+  received_qty?: Decimal
+}
+
+export type PoStatus = 'D' | 'A' | 'C' | 'X'
+
+export interface PurchaseOrder {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  po_type: 'P' | 'J' | 'S'
+  po_type_display: string
+  party: number
+  party_code: string
+  party_name: string
+  party_gstin: string
+  revision_no: number
+  revision_date: string | null
+  quotation_ref: string
+  quotation_date: string | null
+  valid_from: string | null
+  valid_upto: string | null
+  shipping_at: string
+  payment_terms: string
+  terms: string
+  special_instructions: string
+  remarks: string
+  status: PoStatus
+  status_display: string
+  authorised_by_name: string
+  authorised_at: string | null
+  cancel_reason: string
+  taxable_value: Decimal
+  cgst_amount: Decimal
+  sgst_amount: Decimal
+  igst_amount: Decimal
+  cess_amount: Decimal
+  grand_total: Decimal
+  total_qty: Decimal
+  lines: PurchaseOrderLine[]
+}
+
+export interface PendingPoLine {
+  po_line: number
+  order: number
+  order_number: string
+  order_date: string
+  party: number
+  line_type: 'G' | 'F' | 'S'
+  item: number
+  item_code: string
+  item_name: string
+  uom: string
+  ordered_qty: Decimal
+  balance_qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+  net_rate: Decimal
+  eta: string | null
+}
+
+export interface MaterialReceiptLine {
+  id?: number
+  po_line: number | null
+  po_number?: string
+  po_date?: string | null
+  po_qty?: Decimal | null
+  item: number
+  item_code?: string
+  item_name?: string
+  uom?: string
+  received_qty: Decimal
+  rejected_qty: Decimal
+  accepted_qty?: Decimal
+  billed_qty?: Decimal
+  rate: Decimal
+  value?: Decimal
+  location: number | null
+  location_code?: string
+  rack: string
+  remarks: string
+}
+
+export interface MaterialReceipt {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  party: number
+  party_code: string
+  party_name: string
+  gate_entry: number | null
+  gate_entry_number: string
+  challan_no: string
+  challan_date: string | null
+  bill_no: string
+  bill_date: string | null
+  eway_bill_no: string
+  transporter: string
+  vehicle_no: string
+  remarks: string
+  status: 'D' | 'A' | 'X'
+  status_display: string
+  authorised_by_name: string
+  authorised_at: string | null
+  cancel_reason: string
+  total_value: Decimal
+  lines: MaterialReceiptLine[]
+}
+
+export interface PendingMrnLine {
+  mrn_line: number
+  receipt: number
+  receipt_number: string
+  receipt_date: string
+  party: number
+  party_name: string
+  supplier_bill_no: string
+  supplier_bill_date: string | null
+  item: number
+  item_code: string
+  item_name: string
+  uom: string
+  accepted_qty: Decimal
+  balance_qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+  net_rate: Decimal
+  po_number: string
+  po_date: string | null
+  age_days: number
+}
+
+export interface PurchaseBillLine extends TaxAmounts {
+  id?: number
+  line_no?: number
+  mrn_line: number | null
+  mrn_number?: string
+  mrn_date?: string | null
+  po_number?: string
+  po_date?: string | null
+  item: number | null
+  item_code?: string
+  item_name?: string
+  description: string
+  qty: Decimal
+  rate: Decimal
+  discount_pct: Decimal
+}
+
+export interface PurchaseBill {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  status: DocStatus
+  status_display: string
+  party: number
+  party_code: string
+  party_name: string
+  party_gstin: string
+  supply_kind: 'INTRA' | 'INTER' | 'NIL'
+  bill_no: string
+  bill_date: string
+  rrgr_no: string
+  rrgr_date: string | null
+  transporter: string
+  vehicle_no: string
+  eway_bill_no: string
+  itc_eligible: boolean
+  packing_forwarding: Decimal
+  freight: Decimal
+  insurance: Decimal
+  charges_tax: Decimal
+  other_add: Decimal
+  other_less: Decimal
+  tcs_amount: Decimal
+  round_off: Decimal
+  tds_rate: Decimal
+  tds_basic: Decimal
+  tds_amount: Decimal
+  net_payable: Decimal
+  rate_difference_ok: boolean
+  rate_differences: { line_no: number; item_code: string; bill_rate: Decimal; po_rate: Decimal }[]
+  due_date: string | null
+  remarks: string
+  taxable_value: Decimal
+  cgst_amount: Decimal
+  sgst_amount: Decimal
+  igst_amount: Decimal
+  cess_amount: Decimal
+  grand_total: Decimal
+  voucher_lines: { code: string; account: string; debit: Decimal; credit: Decimal }[]
+  posted_at: string | null
+  cancelled_at: string | null
+  cancel_reason: string
+  lines: PurchaseBillLine[]
+}
+
+export interface PurchaseCalc {
+  supply_kind: 'INTRA' | 'INTER' | 'NIL'
+  lines: (TaxAmounts & { rate: Decimal })[]
+  taxable_value: Decimal
+  cgst_amount: Decimal
+  sgst_amount: Decimal
+  igst_amount: Decimal
+  cess_amount: Decimal
+  order_total: Decimal
+  grand_total: Decimal
+  tds_basic: Decimal
+  tds_amount: Decimal
+  net_payable: Decimal
+  charges_tax: Decimal
+}
+
+// ---------------------------------------------------------------- despatch
+
+export interface ScheduleLine {
+  id?: number
+  line_no?: number
+  item: number | null
+  item_code?: string
+  item_name?: string
+  uom?: string
+  days: Record<string, string>
+  total?: Decimal
+  tentative_1: Decimal
+  tentative_2: Decimal
+  remarks: string
+}
+
+export interface MonthlySchedule {
+  id: number
+  party: number
+  party_code: string
+  party_name: string
+  year: number
+  month: number
+  schedule_date: string
+  remarks: string
+  total_qty: Decimal
+  lines: ScheduleLine[]
+  updated_at: string
+}
+
+export interface DiLine {
+  id?: number
+  line_no?: number
+  item: number | null
+  item_code?: string
+  item_name?: string
+  uom?: string
+  di_no: string
+  qty: Decimal
+  tentative_qty: Decimal
+  unload_time: string
+  removal_at: string | null
+  unload_location: string
+  batch_no: string
+  packed_qty?: Decimal
+  invoiced_qty?: Decimal
+}
+
+export interface DeliveryInstruction {
+  id: number
+  party: number
+  party_code: string
+  party_name: string
+  date: string
+  remarks: string
+  total_qty: Decimal
+  di_numbers: string[]
+  lines: DiLine[]
+  updated_at: string
+}
+
+export interface PackingLineT {
+  id?: number
+  line_no?: number
+  order_line: number
+  order_number?: string
+  order_date?: string
+  item?: number
+  item_code?: string
+  item_name?: string
+  uom?: string
+  qty: Decimal
+  pack_qty: Decimal
+  packets?: number
+  rate?: Decimal
+  net_weight_kg?: Decimal
+  di_line: number | null
+  di_no?: string
+  di_date?: string | null
+  invoice?: number | null
+  invoice_number?: string
+  invoice_status?: string
+  expired_at?: string | null
+  remarks: string
+  balance_qty?: Decimal | null
+}
+
+export interface PackingList {
+  id: number
+  series: number
+  series_code: string
+  number: string
+  date: string
+  party: number
+  party_code: string
+  party_name: string
+  ship_to: number | null
+  ship_to_name: string
+  location: number
+  location_code: string
+  rack: string
+  pack_type: string
+  pack_type_display: string
+  removal_at: string | null
+  transporter_name: string
+  vehicle_no: string
+  tare_weight_kg: Decimal
+  net_weight_kg: Decimal
+  gross_weight_kg: Decimal
+  remarks: string
+  status: 'A' | 'X'
+  status_display: string
+  cancel_reason: string
+  cancelled_at: string | null
+  billing: 'N' | 'P' | 'B' | 'E'
+  total_qty: Decimal
+  total_packets: number
+  total_value: Decimal
+  lines: PackingLineT[]
+  created_at: string
+}
+
+export interface PendingDi {
+  di_line: number
+  di_no: string
+  di_date: string
+  unload_time: string
+  balance_qty: Decimal
+}
+
+export interface PackPendingLine {
+  order_line: number
+  order: number
+  order_number: string
+  order_date: string
+  customer_po_no: string
+  item: number
+  item_code: string
+  item_name: string
+  customer_item_code: string
+  uom: string
+  ordered_qty: Decimal
+  open_ended: boolean
+  balance_qty: Decimal | null
+  rate: Decimal
+  discount_pct: Decimal
+  pack_qty: Decimal
+  weight_kg: Decimal
+  delivery_date: string | null
+  free_stock: Decimal | null
+  di_lines: PendingDi[]
+}
+
+export interface BillableLine {
+  id: number
+  packing_list: number
+  packing_number: string
+  packing_date: string
+  party: number
+  party_name: string
+  location: number
+  location_code: string
+  order_number: string
+  di_no: string
+  item: number
+  item_code: string
+  item_name: string
+  uom: string
+  qty: Decimal
+  packets: number
+  rate: Decimal
+  discount_pct: Decimal
+  value: Decimal
+  age_days: number
+}
+
+// ---------------------------------------------------------------- accounts
+
+export interface LedgerAccount {
+  id: number
+  code: string
+  name: string
+  group: number
+  group_name: string
+  system_key: string
+  opening_balance: string
+  is_active: boolean
+}
+
+export interface Book {
+  id: number
+  code: string
+  name: string
+  kind: 'C' | 'B'
+  balance: string
+}
+
+export interface Allocation {
+  id?: number
+  open_item: number
+  amount: string
+  doc_type?: string
+  doc_number?: string
+  doc_date?: string
+}
+
+export interface AccountVoucherLine {
+  id?: number
+  line_no?: number
+  account: number | null
+  account_code?: string
+  account_name?: string
+  party?: number | null
+  party_type?: string
+  debit: string
+  credit: string
+  narration: string
+  bill_side: '' | 'R' | 'P'
+  allocations: Allocation[]
+  on_account_amount?: string | null
+}
+
+export interface AccountVoucher {
+  id: number
+  series: number
+  series_code: string
+  kind: 'C' | 'B' | 'J'
+  kind_display: string
+  number: string
+  date: string
+  book: number | null
+  book_name: string
+  mode: '' | 'CHQ' | 'NEFT' | 'UPI' | 'CASH' | 'OTH'
+  cheque_no: string
+  cheque_date: string | null
+  utr_no: string
+  is_pdc: boolean
+  narration: string
+  cleared_on: string | null
+  status: 'D' | 'P' | 'X'
+  status_display: string
+  voucher_type: string
+  amount: string
+  book_amount: string | null
+  gl_lines: { code: string; account: string; debit: string; credit: string }[]
+  posted_at: string | null
+  cancelled_at: string | null
+  cancel_reason: string
+  lines: AccountVoucherLine[]
+  created_at: string
+}
+
+export interface OpenBill {
+  id: number
+  side: 'R' | 'P'
+  doc_type: string
+  doc_number: string
+  doc_date: string
+  due_date: string
+  amount: string
+  settled: string
+  outstanding: string
+}
+
+export interface PartyBills {
+  party: { id: number; name: string; party_type: 'C' | 'S' | 'B' } | null
+  bills: OpenBill[]
+}
+
+export interface AdjustmentT {
+  id: number
+  party: number
+  party_name: string
+  side: 'R' | 'P'
+  date: string
+  remarks: string
+  is_cancelled: boolean
+  amount: string
+  lines: { open_item: number; doc_type: string; doc_number: string; doc_date: string; amount: string }[]
+  created_at: string
+}
+
+export interface EwayBillLine {
+  id?: number
+  line_no?: number
+  item: number | null
+  product_name: string
+  product_desc: string
+  hsn_code: string
+  qty: Decimal
+  unit: string
+  taxable_value: Decimal
+  cgst_rate: Decimal
+  sgst_rate: Decimal
+  igst_rate: Decimal
+  cess_rate: Decimal
+}
+
+/** Stand-alone e-way bill (no IRN): job work invoices, challans. */
+export interface EwayBillDoc {
+  id: number
+  invoice: number | null
+  invoice_number: string
+  party: number | null
+  party_code: string
+  status: 'DRAFT' | 'GENERATED' | 'CANCELLED'
+  status_display: string
+  supply_type: 'O' | 'I'
+  sub_supply_type: number
+  sub_supply_type_display: string
+  sub_supply_desc: string
+  doc_type: string
+  doc_type_display: string
+  doc_no: string
+  doc_date: string
+  transaction_type: number
+  from_gstin: string
+  from_name: string
+  from_address: string
+  from_place: string
+  from_pincode: string
+  from_state: number
+  to_gstin: string
+  to_name: string
+  to_address: string
+  to_place: string
+  to_pincode: string
+  to_state: number
+  ship_to_state: number | null
+  total_value: Decimal
+  cgst_value: Decimal
+  sgst_value: Decimal
+  igst_value: Decimal
+  cess_value: Decimal
+  other_value: Decimal
+  total_inv_value: Decimal
+  distance_km: number
+  trans_mode: string
+  vehicle_no: string
+  vehicle_type: string
+  transporter_id: string
+  transporter_name: string
+  trans_doc_no: string
+  trans_doc_date: string | null
+  ewb_no: string
+  ewb_date: string | null
+  valid_until: string | null
+  cancelled_at: string | null
+  cancel_reason: string
+  error: string
+  remarks: string
+  created_at: string
+  lines: EwayBillLine[]
+}

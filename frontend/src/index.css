@@ -1,0 +1,72 @@
+@import '@fontsource-variable/inter';
+@import './alignui/theme.css';
+
+@layer base {
+  :root {
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  html {
+    @apply antialiased;
+  }
+  body {
+    @apply m-0 bg-bg-weak-50 font-sans text-paragraph-sm text-text-strong-950;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  /* Amounts and quantities line up in columns */
+  td,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Native date inputs inside AlignUI inputs follow the theme */
+  input[type='date']::-webkit-calendar-picker-indicator,
+  input[type='datetime-local']::-webkit-calendar-picker-indicator {
+    @apply cursor-pointer opacity-60;
+  }
+  .dark input[type='date']::-webkit-calendar-picker-indicator,
+  .dark input[type='datetime-local']::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+  }
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    @apply m-0 appearance-none;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+  }
+  a {
+    @apply text-primary-base;
+  }
+}
+
+@layer components {
+  .data-table > tbody > tr > td {
+    @apply h-12 py-2;
+  }
+  .data-table.dense > tbody > tr > td {
+    @apply h-11 px-2 py-1.5;
+  }
+  .data-table.dense > thead > tr > th {
+    @apply px-2;
+  }
+  .data-table > tbody:last-of-type > tr:last-child > td {
+    @apply border-b-0;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white;
+  }
+  .print-plain {
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

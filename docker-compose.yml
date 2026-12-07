@@ -1,0 +1,62 @@
+name: erp
+
+x-backend: &backend
+  build: ./backend
+  image: erp-backend:latest
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Django API (gunicorn). Runs migrations on start; seeds demo data when SEED_DEMO=1.
+  backend:
+    <<: *backend
+    environment:
+      POSTGRES_HOST: db
+      RUN_MIGRATIONS: "1"
+    volumes:
+      - media:/app/media   # uploaded bill copies
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Background automation: e-invoice / e-way bill generation and invoice emails.
+  worker:
+    <<: *backend
+    command: ["python", "manage.py", "run_automation", "--loop", "--interval", "30"]
+    environment:
+      POSTGRES_HOST: db
+      SEED_DEMO: "0"
+    healthcheck:
+      disable: true
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # React app served by nginx, which also proxies /api, /admin and /static to the backend.
+  frontend:
+    build: ./frontend
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:

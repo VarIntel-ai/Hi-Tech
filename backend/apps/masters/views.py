@@ -1,0 +1,222 @@
+import mimetypes
+
+import django_filters
+from django.http import FileResponse, Http404, HttpResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.parsers import JSONParser, MultiPartParser
+from rest_framework.response import Response
+
+from apps.core import audit
+from apps.core.base import CompanyScopedViewSet
+from apps.core.permissions import require_perm
+from apps.inventory.models import stock_on_hand
+
+from . import serializers as s
+from . import vendor_form
+from .models import Hsn, Item, Location, Party, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+
+DOCUMENT_TYPES = {".pdf", ".jpg", ".jpeg", ".png", ".xlsx", ".xls", ".doc", ".docx"}
+MAX_DOCUMENT = 10 * 1024 * 1024
+
+
+class UomViewSet(CompanyScopedViewSet):
+    queryset = Uom.objects.all()
+    serializer_class = s.UomSerializer
+    search_fields = ["code", "name"]
+
+
+class HsnViewSet(CompanyScopedViewSet):
+    queryset = Hsn.objects.prefetch_related("rates")
+    serializer_class = s.HsnSerializer
+    search_fields = ["code", "description"]
+
+
+class LocationViewSet(CompanyScopedViewSet):
+    queryset = Location.objects.all()
+    serializer_class = s.LocationSerializer
+    search_fields = ["code", "name"]
+
+
+class ItemViewSet(CompanyScopedViewSet):
+    queryset = Item.objects.select_related("uom", "hsn")
+    serializer_class = s.ItemSerializer
+    search_fields = ["code", "name", "drawing_no"]
+    filterset_fields = ["item_type", "is_active", "is_stocked"]
+
+    @action(detail=True)
+    def stock(self, request, pk=None):
+        item = self.get_object()
+        location = request.query_params.get("location")
+        qty = stock_on_hand(item, location=location or None)
+        return Response({"item": item.pk, "location": location, "qty": str(qty)})
+
+
+class SupplierGroupViewSet(CompanyScopedViewSet):
+    queryset = SupplierGroup.objects.all()
+    serializer_class = s.SupplierGroupSerializer
+    search_fields = ["name"]
+    filterset_fields = ["is_active"]
+    pagination_class = None
+
+
+class PartyCategoryViewSet(CompanyScopedViewSet):
+    queryset = PartyCategory.objects.all()
+    serializer_class = s.PartyCategorySerializer
+    search_fields = ["name"]
+    filterset_fields = ["is_active"]
+    pagination_class = None
+
+
+class PartyFilter(django_filters.FilterSet):
+    supplier = django_filters.BooleanFilter(method="filter_supplier", label="Suppliers (and parties that are both)")
+
+    class Meta:
+        model = Party
+        fields = ["party_type", "registration", "is_active", "approval_status", "supplier_group", "category", "msme"]
+
+    def filter_supplier(self, queryset, name, value):
+        kinds = [Party.PartyType.SUPPLIER, Party.PartyType.BOTH]
+        return queryset.filter(party_type__in=kinds) if value else queryset.exclude(party_type__in=kinds)
+
+
+class ApproveInput(s.serializers.Serializer):
+    approval_status = s.serializers.ChoiceField(choices=Party.Approval.choices)
+    registration_no = s.serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
+    approved_items = s.serializers.CharField(required=False, allow_blank=True, default="")
+    yearly_audit = s.serializers.BooleanField(required=False, default=False)
+    approval_remarks = s.serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+
+
+class PartyViewSet(CompanyScopedViewSet):
+    queryset = Party.objects.select_related("state", "supplier_group", "category", "approved_by").prefetch_related(
+        "addresses__state", "documents__uploaded_by")
+    serializer_class = s.PartySerializer
+    search_fields = ["code", "name", "gstin", "city", "registration_no"]
+    filterset_class = PartyFilter
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        """Purchase approves (with a registration no.), rejects or blocks a supplier (form PUR-F-01, page 2)."""
+        require_perm(request, "masters.approve_party")
+        party = self.get_object()
+        data = ApproveInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        d = data.validated_data
+        if d["approval_status"] == Party.Approval.APPROVED and not (d["registration_no"] or party.registration_no):
+            raise ValidationError({"registration_no": "Give the supplier registration no."})
+        if d["approval_status"] in (Party.Approval.REJECTED, Party.Approval.BLOCKED) and not d["approval_remarks"]:
+            raise ValidationError({"approval_remarks": "Give the reason."})
+        before = party.get_approval_status_display()
+        party.approval_status = d["approval_status"]
+        party.registration_no = d["registration_no"] or party.registration_no
+        party.approved_items = d["approved_items"] or party.approved_items
+        party.yearly_audit = d["yearly_audit"]
+        party.approval_remarks = d["approval_remarks"]
+        party.approved_by, party.approved_at = request.user, timezone.now()
+        party.save()
+        audit.record("UPDATE", party, request=request, changes={"approval": [before, party.get_approval_status_display()],
+                                                                "remarks": party.approval_remarks})
+        return Response(self.get_serializer(self.get_queryset().get(pk=party.pk)).data)
+
+    @action(detail=False, url_path="vendor-form")
+    def vendor_form(self, request):
+        """Vendor registration form PUR-F-01 (.xlsx): blank, or filled for ?party=."""
+        company = self.get_company()
+        party = None
+        if request.query_params.get("party"):
+            party = self.get_queryset().filter(pk=request.query_params["party"]).first()
+            if party is None:
+                raise Http404
+        content = vendor_form.build(company, party)
+        name = f"Vendor-registration-{party.code}" if party else "Vendor-registration-form"
+        response = HttpResponse(content, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        response["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+        return response
+
+    @action(detail=False, methods=["post"], url_path="import-vendor-form", parser_classes=[MultiPartParser])
+    def import_vendor_form(self, request):
+        """Read a filled PUR-F-01. Returns the supplier fields to check and save; nothing is saved here."""
+        require_perm(request, "masters.add_party")
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Choose the filled form (.xlsx)."})
+        if upload.size > MAX_DOCUMENT:
+            raise ValidationError({"file": "The file is larger than 10 MB."})
+        try:
+            return Response(vendor_form.parse(self.get_company(), upload))
+        except ValueError as exc:
+            raise ValidationError({"file": str(exc)})
+
+    @action(detail=True, methods=["get", "post"], parser_classes=[MultiPartParser, JSONParser])
+    def documents(self, request, pk=None):
+        party = self.get_object()
+        if request.method == "GET":
+            return Response(s.PartyDocumentSerializer(party.documents.all(), many=True).data)
+        require_perm(request, "masters.change_party")
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Choose a file."})
+        ext = ("." + upload.name.rsplit(".", 1)[-1].lower()) if "." in upload.name else ""
+        if ext not in DOCUMENT_TYPES:
+            raise ValidationError({"file": "Upload a PDF, image, Excel or Word file."})
+        if upload.size > MAX_DOCUMENT:
+            raise ValidationError({"file": "The file is larger than 10 MB."})
+        kind = request.data.get("kind") or PartyDocument.Kind.OTHER
+        if kind not in PartyDocument.Kind.values:
+            raise ValidationError({"kind": "Unknown document type."})
+        doc = PartyDocument(company=party.company, party=party, kind=kind, original_name=upload.name[:200],
+                            remarks=(request.data.get("remarks") or "")[:200], uploaded_by=request.user)
+        doc.file.save(f"{party.company.code}-{party.code}-{kind}{ext}", upload, save=False)
+        doc.save()
+        audit.record("UPDATE", party, request=request, changes={"document": [doc.get_kind_display(), upload.name]})
+        return Response(s.PartyDocumentSerializer(doc).data, status=201)
+
+    @action(detail=True, methods=["get", "delete"], url_path=r"documents/(?P<doc_id>\d+)")
+    def document(self, request, pk=None, doc_id=None):
+        party = self.get_object()
+        doc = party.documents.filter(pk=doc_id).first()
+        if doc is None:
+            raise Http404("No such document.")
+        if request.method == "DELETE":
+            require_perm(request, "masters.change_party")
+            audit.record("UPDATE", party, request=request, changes={"document_removed": [doc.get_kind_display(), doc.original_name]})
+            doc.file.delete(save=False)
+            doc.delete()
+            return Response(status=204)
+        content_type = mimetypes.guess_type(doc.file.name)[0] or "application/octet-stream"
+        response = FileResponse(doc.file.open("rb"), content_type=content_type)
+        name = "".join(c for c in (doc.original_name or doc.file.name.rsplit("/", 1)[-1]) if c.isalnum() or c in " ._-()")[:100] or "document"
+        kind = "inline" if content_type in ("application/pdf", "image/jpeg", "image/png") else "attachment"
+        response["Content-Disposition"] = f'{kind}; filename="{name}"'
+        return response
+
+    @action(detail=True, url_path="item-rate")
+    def item_rate(self, request, pk=None):
+        """Customer-specific rate and part code for an item on a date (rate list lookup)."""
+        party = self.get_object()
+        item = Item.objects.get(company=party.company, pk=request.query_params.get("item"))
+        date = parse_date(request.query_params.get("date", "")) or None
+        from django.utils import timezone
+
+        entry = PartyItem.current(party, item, date or timezone.localdate())
+        if entry is None:
+            return Response({"rate": str(item.sale_rate), "discount_pct": "0", "customer_item_code": "", "source": "item"})
+        return Response(
+            {
+                "rate": str(entry.rate),
+                "discount_pct": str(entry.discount_pct),
+                "customer_item_code": entry.customer_item_code,
+                "customer_item_name": entry.customer_item_name,
+                "source": "rate_list",
+            }
+        )
+
+
+class PartyItemViewSet(CompanyScopedViewSet):
+    queryset = PartyItem.objects.select_related("party", "item")
+    serializer_class = s.PartyItemSerializer
+    search_fields = ["party__name", "item__code", "item__name", "customer_item_code"]
+    filterset_fields = ["party", "item"]

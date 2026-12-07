@@ -1,0 +1,242 @@
+from collections import defaultdict
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from apps.core import audit
+from apps.inventory.models import StockMovement, stock_on_hand
+from apps.sales.models import DocStatus, SalesInvoiceLine
+
+from .models import GateEntry, JobWorkReceipt, JobWorkReceiptLine
+
+ZERO = Decimal(0)
+
+
+def _q3(value):
+    return str(Decimal(value).quantize(Decimal("0.001")))
+
+
+@transaction.atomic
+def cancel_gate_entry(entry, *, reason, user=None, request=None):
+    entry = GateEntry.objects.select_for_update().get(pk=entry.pk)
+    if entry.status == GateEntry.Status.CANCELLED:
+        raise ValidationError("This gate entry is already cancelled.")
+    if not reason:
+        raise ValidationError({"reason": "Give a reason for cancelling."})
+    if entry.receipts.exclude(status=JobWorkReceipt.Status.CANCELLED).exists() or entry.purchase_receipts.exclude(status="X").exists():
+        raise ValidationError("A material receipt exists against this gate entry. Cancel the receipt first.")
+    entry.status = GateEntry.Status.CANCELLED
+    entry.cancel_reason = reason[:200]
+    entry.save(update_fields=["status", "cancel_reason", "updated_at"])
+    audit.record("CANCEL", entry, user=user, request=request, changes={"reason": reason})
+    return entry
+
+
+@transaction.atomic
+def authorise_receipt(receipt, *, user=None, request=None):
+    """Approve a job work receipt: material enters stock and the gate entry is closed."""
+    receipt = JobWorkReceipt.objects.select_for_update().select_related("gate_entry").get(pk=receipt.pk)
+    if receipt.status != JobWorkReceipt.Status.DRAFT:
+        raise ValidationError("Only receipts awaiting authorisation can be authorised.")
+    receipt.financial_year.check_date(receipt.date)
+    if receipt.gate_entry.status == GateEntry.Status.CANCELLED:
+        raise ValidationError("The gate entry has been cancelled.")
+    lines = list(receipt.lines.select_related("item", "location"))
+    if not any(l.received_qty > 0 for l in lines):
+        raise ValidationError("Enter the received quantity for at least one line.")
+    for line in lines:
+        accepted = line.received_qty - line.rejected_qty
+        if accepted > 0 and line.item.is_stocked:
+            StockMovement.objects.create(
+                company=receipt.company, item=line.item, location=line.location, date=receipt.date,
+                qty_in=accepted, rate=line.rate, reference=f"Job work receipt {receipt.number} / challan {receipt.challan_no}",
+                source_model=receipt._meta.label, source_id=receipt.pk,
+            )
+    receipt.status = JobWorkReceipt.Status.AUTHORISED
+    receipt.authorised_by = user
+    receipt.authorised_at = timezone.now()
+    receipt.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
+    GateEntry.objects.filter(pk=receipt.gate_entry_id).update(status=GateEntry.Status.RECEIVED)
+    _refresh_drafts(receipt)
+    audit.record("POST", receipt, user=user, request=request, changes={"authorised": True})
+    return receipt
+
+
+@transaction.atomic
+def cancel_receipt(receipt, *, reason, user=None, request=None):
+    receipt = JobWorkReceipt.objects.select_for_update().get(pk=receipt.pk)
+    if receipt.status == JobWorkReceipt.Status.CANCELLED:
+        raise ValidationError("This receipt is already cancelled.")
+    if not reason:
+        raise ValidationError({"reason": "Give a reason for cancelling."})
+    receipt.financial_year.check_date(receipt.date)
+    if receipt.status == JobWorkReceipt.Status.AUTHORISED:
+        from apps.sales.models import JobWorkReturn
+
+        billed = JobWorkReturn.objects.filter(receipt_line__receipt=receipt, invoice__status=DocStatus.POSTED).select_related("invoice").first()
+        if billed:
+            raise ValidationError(
+                f"Parts from this challan have been sent back on invoice {billed.invoice.number}. Cancel that invoice first."
+            )
+        rlines = list(receipt.lines.all())
+        sent = returned_by_receipt_line(receipt.company, party_ids=[receipt.party_id], item_ids=[l.item_id for l in rlines])
+        if any(sent[l.pk] > 0 for l in rlines):
+            raise ValidationError("Parts from this challan have already been sent back on an invoice, so it can't be cancelled.")
+        movements = StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_in__gt=0)
+        for m in movements:
+            if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
+                raise ValidationError(
+                    f"{m.item.code} from this receipt has already been used or dispatched; it cannot be taken back out of stock."
+                )
+            StockMovement.objects.create(
+                company=m.company, item=m.item, location=m.location, date=m.date, qty_out=m.qty_in, rate=m.rate,
+                reference=f"Cancelled job work receipt {receipt.number}", source_model=m.source_model, source_id=m.source_id,
+            )
+    receipt.status = JobWorkReceipt.Status.CANCELLED
+    receipt.cancel_reason = reason[:200]
+    receipt.save(update_fields=["status", "cancel_reason", "updated_at"])
+    GateEntry.objects.filter(pk=receipt.gate_entry_id, status=GateEntry.Status.RECEIVED).update(status=GateEntry.Status.OPEN)
+    _refresh_drafts(receipt)
+    audit.record("CANCEL", receipt, user=user, request=request, changes={"reason": reason})
+    return receipt
+
+
+def _refresh_drafts(receipt):
+    from apps.sales.services import refresh_job_work_drafts
+
+    refresh_job_work_drafts(receipt.company, receipt.party_id)
+
+
+def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclude_invoice=None):
+    """Quantity already sent back against each job work receipt line, from posted invoices.
+
+    Job work invoices record exactly which challan they return (JobWorkReturn).
+    Older invoices without that record are matched to the oldest open challans."""
+    from apps.sales.models import JobWorkReturn
+
+    explicit = JobWorkReturn.objects.filter(
+        invoice__company=company, invoice__status=DocStatus.POSTED,
+        receipt_line__receipt__party_id__in=party_ids, receipt_line__item_id__in=item_ids,
+    )
+    if as_on:
+        explicit = explicit.filter(invoice__date__lte=as_on)
+    if exclude_invoice is not None:
+        explicit = explicit.exclude(invoice=exclude_invoice)
+    returned = defaultdict(lambda: ZERO)
+    for row in explicit.values("receipt_line_id").annotate(q=Sum("qty")):
+        returned[row["receipt_line_id"]] = row["q"] or ZERO
+
+    implicit = SalesInvoiceLine.objects.filter(
+        invoice__company=company, invoice__status=DocStatus.POSTED, invoice__party_id__in=party_ids,
+        item_id__in=item_ids, job_work_returns__isnull=True,
+    )
+    if as_on:
+        implicit = implicit.filter(invoice__date__lte=as_on)
+    if exclude_invoice is not None:
+        implicit = implicit.exclude(invoice=exclude_invoice)
+    # Each ordinary invoice is set against the challans that had arrived by its date, oldest first.
+    # Anything it despatched beyond those challans is not carried forward onto later ones.
+    pending = list(
+        implicit.values("invoice__party_id", "item_id", "invoice__date").annotate(q=Sum("qty")).order_by("invoice__date")
+    )
+    if pending:
+        by_key = defaultdict(list)
+        lines = JobWorkReceiptLine.objects.filter(
+            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED,
+            receipt__party_id__in=party_ids, item_id__in=item_ids,
+        ).select_related("receipt").order_by("receipt__date", "receipt_id", "line_no")
+        for line in lines:
+            by_key[(line.receipt.party_id, line.item_id)].append(line)
+        for row in pending:
+            left = row["q"] or ZERO
+            for line in by_key[(row["invoice__party_id"], row["item_id"])]:
+                if left <= 0 or line.receipt.date > row["invoice__date"]:
+                    break
+                room = max(line.received_qty - line.rejected_qty - returned[line.pk], ZERO)
+                used = min(left, room)
+                if used:
+                    returned[line.pk] += used
+                    left -= used
+    return returned
+
+
+def open_challan_lines(company, party, item, *, as_on, exclude_invoice=None):
+    """Authorised challan lines of this customer and item with parts still to send back, oldest first."""
+    lines = list(
+        JobWorkReceiptLine.objects.filter(
+            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__party=party,
+            item=item, receipt__date__lte=as_on,
+        ).select_related("receipt").order_by("receipt__date", "receipt_id", "line_no")
+    )
+    returned = returned_by_receipt_line(company, party_ids=[party.pk], item_ids=[item.pk], exclude_invoice=exclude_invoice)
+    out = []
+    for line in lines:
+        balance = line.received_qty - line.rejected_qty - returned[line.pk]
+        if balance > 0:
+            out.append((line, balance))
+    return out
+
+
+def pending_challans(company, *, date_from=None, date_to=None, party=None, item=None, show="pending", as_on=None):
+    """Party and item wise pending job work challans (legacy "F57 pending" report)."""
+    as_on = as_on or timezone.localdate()
+    lines = (
+        JobWorkReceiptLine.objects.filter(
+            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__date__lte=as_on
+        )
+        .select_related("receipt__party", "item", "gate_line__order_line__order")
+        .order_by("receipt__date", "receipt_id", "line_no")
+    )
+    if party:
+        lines = lines.filter(receipt__party_id=party)
+    if item:
+        lines = lines.filter(item_id=item)
+
+    keys = {(l.receipt.party_id, l.item_id) for l in lines}
+    returned = (
+        returned_by_receipt_line(company, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}, as_on=as_on)
+        if keys else defaultdict(lambda: ZERO)
+    )
+
+    rows = []
+    for line in lines:
+        accepted = line.received_qty - line.rejected_qty
+        used = min(returned[line.pk], max(accepted, ZERO))
+        balance = accepted - used
+        receipt = line.receipt
+        challan_date = receipt.f57_date or receipt.challan_date or receipt.date
+        order_line = line.gate_line.order_line if line.gate_line_id else None
+        rows.append({
+            "receipt_id": receipt.pk,
+            "receipt_number": receipt.number,
+            "receipt_date": receipt.date,
+            "party": receipt.party_id,
+            "party_code": receipt.party.code,
+            "party_name": receipt.party.name,
+            "item": line.item_id,
+            "item_code": line.item.code,
+            "item_name": line.item.name,
+            "f57_no": receipt.f57_no or receipt.challan_no,
+            "f57_date": receipt.f57_date or receipt.challan_date,
+            "challan_no": receipt.challan_no,
+            "challan_date": receipt.challan_date,
+            "po_no": order_line.order.customer_po_no or order_line.order.number if order_line else "",
+            "received_qty": _q3(line.received_qty),
+            "dispatched_qty": _q3(used),
+            "rejected_qty": _q3(line.rejected_qty),
+            "balance_qty": _q3(balance),
+            "age_days": (as_on - challan_date).days,
+        })
+
+    if date_from:
+        rows = [r for r in rows if r["receipt_date"] >= date_from]
+    if date_to:
+        rows = [r for r in rows if r["receipt_date"] <= date_to]
+    if show == "pending":
+        rows = [r for r in rows if Decimal(r["balance_qty"]) > 0]
+    elif show == "complete":
+        rows = [r for r in rows if Decimal(r["balance_qty"]) <= 0]
+    return rows

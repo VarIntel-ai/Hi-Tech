@@ -1,0 +1,385 @@
+import {
+  RiBankLine, RiBookletLine, RiCalendarCheckLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPieChartLine, RiScales2Line,
+} from '@remixicon/react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Fragment, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { api, downloadFile, qs } from '../../api/client'
+import type { LedgerAccount } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+} from '../../components/ui'
+import { date, money, today } from '../../format'
+import { useBooks } from './Vouchers'
+
+const num = (v: string | number | null | undefined) => Number(v || 0)
+/** Debit-positive balance shown the accountant's way: 1,000.00 Dr / 500.00 Cr. */
+const drcr = (v: string | number) => (num(v) === 0 ? '—' : `${money(Math.abs(num(v)))} ${num(v) > 0 ? 'Dr' : 'Cr'}`)
+const fyStart = () => {
+  const d = new Date()
+  const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
+  return `${y}-04-01`
+}
+
+function toCsv(rows: Record<string, unknown>[], filename: string) {
+  if (!rows.length) return
+  const cols = Object.keys(rows[0])
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const url = URL.createObjectURL(new Blob([[cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function Period({ from, to, setFrom, setTo }: { from: string; to: string; setFrom: (v: string) => void; setTo: (v: string) => void }) {
+  return <>
+    <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
+    <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+  </>
+}
+
+// ---------------------------------------------------------------- ledger statement
+
+interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; narration: string; debit: string; credit: string; balance: string }[] }
+
+export function LedgerStatement() {
+  const [params, setParams] = useSearchParams()
+  const [ledger, setLedger] = useState<number | null>(Number(params.get('ledger')) || null)
+  const [from, setFrom] = useState(params.get('from') || fyStart())
+  const [to, setTo] = useState(params.get('to') || today())
+  const st = useQuery({
+    queryKey: ['/accounts/ledgers/statement', ledger, from, to],
+    queryFn: () => api<Statement>(`/accounts/ledgers/${ledger}/statement/${qs({ from, to })}`),
+    enabled: Boolean(ledger),
+  })
+  const rows = st.data?.rows ?? []
+  return (
+    <div>
+      <PageHeader title="Ledger statement" icon={RiBookletLine} description="Every entry on one account, with the running balance.">
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `ledger-${ledger}-${from}-${to}.csv`)}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={st.error} />
+      <Card flush>
+        <FilterBar>
+          <div className="w-96"><Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={ledger} display={(a) => `${a.name} (${a.group_name})`} aria-label="Account" placeholder="Choose an account"
+            onChange={(id) => { setLedger(id); setParams(id ? { ledger: String(id) } : {}, { replace: true }) }} /></div>
+          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
+            <tbody>
+              {st.data && <Tr><Td colSpan={6} muted>Opening balance</Td><Td align="right" strong className="tabular-nums">{drcr(st.data.opening)}</Td></Tr>}
+              {rows.map((r, i) => (
+                <Tr key={i}>
+                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td muted>{r.voucher_type}</Td><Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td muted className="max-w-[360px] truncate">{r.narration}</Td>
+                  <Td align="right" className="tabular-nums">{num(r.debit) ? money(r.debit) : ''}</Td>
+                  <Td align="right" className="tabular-nums">{num(r.credit) ? money(r.credit) : ''}</Td>
+                  <Td align="right" className="whitespace-nowrap tabular-nums">{drcr(r.balance)}</Td>
+                </Tr>
+              ))}
+              {!ledger && <EmptyRow colSpan={7} icon={RiBookletLine}>Choose an account.</EmptyRow>}
+              {st.data && rows.length === 0 && <EmptyRow colSpan={7} icon={RiBookletLine}>No entries in this period.</EmptyRow>}
+            </tbody>
+            {st.data && (
+              <tfoot><tr>
+                <Tf colSpan={4}>Closing balance</Tf>
+                <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.debit), 0))}</Tf>
+                <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.credit), 0))}</Tf>
+                <Tf align="right" className="whitespace-nowrap tabular-nums">{drcr(st.data.closing)}</Tf>
+              </tr></tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- day book + Tally export
+
+interface DayVoucher { id: number; date: string; voucher_type: string; voucher_type_display: string; number: string; narration: string; is_cancelled: boolean; amount: string; lines: { account: string; code: string; debit: string; credit: string }[] }
+
+const VOUCHER_TYPES = [
+  { value: 'SAL', label: 'Sales' }, { value: 'PUR', label: 'Purchase' }, { value: 'CRN', label: 'Credit note' }, { value: 'DBN', label: 'Debit note' },
+  { value: 'RCT', label: 'Receipt' }, { value: 'PMT', label: 'Payment' }, { value: 'CTR', label: 'Contra' }, { value: 'JRN', label: 'Journal' },
+]
+
+export function DayBook() {
+  const [from, setFrom] = useState(today())
+  const [to, setTo] = useState(today())
+  const [type, setType] = useState('')
+  const [fileError, setFileError] = useState<unknown>(null)
+  const book = useQuery({
+    queryKey: ['/accounts/reports/day-book', from, to, type],
+    queryFn: () => api<DayVoucher[]>(`/accounts/reports/day-book/${qs({ from, to, voucher_type: type })}`),
+  })
+  const rows = book.data ?? []
+  return (
+    <div>
+      <PageHeader title="Day book" code="S8015" icon={RiCalendarCheckLine} description="Every accounting entry in date order, with its debit and credit lines.">
+        <Button icon={RiDownload2Line} onClick={() => void downloadFile(`/accounts/reports/tally-export/${qs({ from, to })}`, `tally-${from}-${to}.xml`).catch(setFileError)}>
+          Tally XML
+        </Button>
+      </PageHeader>
+      <ErrorBanner error={book.error ?? fileError} />
+      <Card flush>
+        <FilterBar>
+          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
+          <Select aria-label="Type" className="w-44" value={type} placeholder="All types" options={VOUCHER_TYPES} onChange={setType} />
+          <span className="ml-auto text-paragraph-xs text-text-sub-600">Tally XML: import in Tally with Import Data → Vouchers. Ledger names must match Tally’s.</span>
+        </FilterBar>
+        <div className="p-2">
+          <Table dense>
+            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th></tr></thead>
+            <tbody>
+              {rows.map((v) => (
+                <Fragment key={v.id}>
+                  <Tr className={cn(v.is_cancelled && 'opacity-50')}>
+                    <Td className="whitespace-nowrap">{date(v.date)}</Td>
+                    <Td muted>{v.voucher_type_display}</Td>
+                    <Td strong className="whitespace-nowrap">{v.number}{v.is_cancelled && <span className="ml-1.5 text-paragraph-xs text-error-base">cancelled</span>}</Td>
+                    <Td muted className="max-w-[420px] truncate">{v.narration}</Td><Td /><Td />
+                  </Tr>
+                  {v.lines.map((l, i) => (
+                    <Tr key={`${v.id}-${i}`} className={cn(v.is_cancelled && 'opacity-50')}>
+                      <Td /><Td /><Td />
+                      <Td className={cn(num(l.credit) && 'pl-8')}>{l.account}</Td>
+                      <Td align="right" className="tabular-nums">{num(l.debit) ? money(l.debit) : ''}</Td>
+                      <Td align="right" className="tabular-nums">{num(l.credit) ? money(l.credit) : ''}</Td>
+                    </Tr>
+                  ))}
+                </Fragment>
+              ))}
+              {!book.isLoading && rows.length === 0 && <EmptyRow colSpan={6} icon={RiCalendarCheckLine}>No entries in this period.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- trial balance
+
+interface TbRow { account: number; code: string; name: string; group: string; nature: string; opening: string; debit: string; credit: string; closing: string }
+
+export function TrialBalance() {
+  const [from, setFrom] = useState(fyStart())
+  const [to, setTo] = useState(today())
+  const tb = useQuery({
+    queryKey: ['/accounts/reports/trial-balance', from, to],
+    queryFn: () => api<{ rows: TbRow[] }>(`/accounts/reports/trial-balance/${qs({ from, to })}`),
+  })
+  const rows = tb.data?.rows ?? []
+  const groups = [...new Set(rows.map((r) => r.group))]
+  const sum = (k: keyof TbRow, sign?: 1 | -1) => rows.reduce((s, r) => s + (sign ? Math.max(0, sign * num(r[k])) : num(r[k])), 0)
+  const link = (r: TbRow) => `/accounts/ledger?ledger=${r.account}`
+  return (
+    <div>
+      <PageHeader title="Trial balance" code="S7036" icon={RiScales2Line} description="Opening balance, movement in the period and closing balance of every account. Total debit must equal total credit.">
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `trial-balance-${from}-${to}.csv`)}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={tb.error} />
+      <Card flush>
+        <FilterBar><Period from={from} to={to} setFrom={setFrom} setTo={setTo} /></FilterBar>
+        <div className="p-2">
+          <Table dense>
+            <thead><tr><Th>Account</Th><Th align="right">Opening</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Closing Dr</Th><Th align="right">Closing Cr</Th></tr></thead>
+            <tbody>
+              {groups.map((g) => (
+                <Fragment key={g}>
+                  <tr><td colSpan={6} className="px-3 pb-1 pt-4 text-label-xs uppercase tracking-wide text-text-soft-400">{g}</td></tr>
+                  {rows.filter((r) => r.group === g).map((r) => (
+                    <Tr key={r.account}>
+                      <Td><a className="hover:underline" href={link(r)}>{r.name}</a> <span className="text-paragraph-xs text-text-sub-600">{r.code}</span></Td>
+                      <Td align="right" muted className="whitespace-nowrap tabular-nums">{drcr(r.opening)}</Td>
+                      <Td align="right" className="tabular-nums">{num(r.debit) ? money(r.debit) : ''}</Td>
+                      <Td align="right" className="tabular-nums">{num(r.credit) ? money(r.credit) : ''}</Td>
+                      <Td align="right" strong className="tabular-nums">{num(r.closing) > 0 ? money(r.closing) : ''}</Td>
+                      <Td align="right" strong className="tabular-nums">{num(r.closing) < 0 ? money(-num(r.closing)) : ''}</Td>
+                    </Tr>
+                  ))}
+                </Fragment>
+              ))}
+              {!tb.isLoading && rows.length === 0 && <EmptyRow colSpan={6} icon={RiScales2Line}>No balances.</EmptyRow>}
+            </tbody>
+            {rows.length > 0 && (
+              <tfoot><tr>
+                <Tf>Total</Tf><Tf />
+                <Tf align="right" className="tabular-nums">{money(sum('debit'))}</Tf>
+                <Tf align="right" className="tabular-nums">{money(sum('credit'))}</Tf>
+                <Tf align="right" className="tabular-nums">{money(sum('closing', 1))}</Tf>
+                <Tf align="right" className="tabular-nums">{money(sum('closing', -1))}</Tf>
+              </tr></tfoot>
+            )}
+          </Table>
+          {rows.length > 0 && Math.abs(sum('closing')) > 0.005 && <Notice tone="warning" className="mt-3">Debit and credit differ by ₹ {money(Math.abs(sum('closing')))}. Check the opening balances in the ledger master.</Notice>}
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- profit & loss, balance sheet
+
+interface Group { group: string; total: string; ledgers: { code: string; name: string; amount: string; account: number | null }[] }
+
+function GroupList({ groups, total, label }: { groups: Group[]; total: string; label: string }) {
+  return (
+    <Table dense>
+      <tbody>
+        {groups.map((g) => (
+          <Fragment key={g.group}>
+            <Tr><Td strong>{g.group}</Td><Td /><Td align="right" strong className="tabular-nums">{money(g.total)}</Td></Tr>
+            {g.ledgers.map((l, i) => (
+              <Tr key={`${g.group}-${i}`}>
+                <Td className="pl-8">{l.account ? <a className="hover:underline" href={`/accounts/ledger?ledger=${l.account}`}>{l.name}</a> : l.name}</Td>
+                <Td align="right" muted className="tabular-nums">{money(l.amount)}</Td><Td />
+              </Tr>
+            ))}
+          </Fragment>
+        ))}
+        {groups.length === 0 && <EmptyRow colSpan={3}>Nothing in this period.</EmptyRow>}
+      </tbody>
+      <tfoot><tr><Tf colSpan={2}>{label}</Tf><Tf align="right" className="tabular-nums">{money(total)}</Tf></tr></tfoot>
+    </Table>
+  )
+}
+
+export function ProfitLoss() {
+  const [from, setFrom] = useState(fyStart())
+  const [to, setTo] = useState(today())
+  const pl = useQuery({
+    queryKey: ['/accounts/reports/profit-loss', from, to],
+    queryFn: () => api<{ income: Group[]; expense: Group[]; total_income: string; total_expense: string; net_profit: string }>(`/accounts/reports/profit-loss/${qs({ from, to })}`),
+  })
+  const d = pl.data
+  const profit = num(d?.net_profit)
+  return (
+    <div>
+      <PageHeader title="Profit & loss" code="S7016" icon={RiFundsLine} description="Income and expenses for the period, from the posted entries." />
+      <ErrorBanner error={pl.error} />
+      <Card flush className="mb-6"><FilterBar>
+        <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
+        {d && <span className={cn('ml-auto text-label-md', profit >= 0 ? 'text-success-base' : 'text-error-base')}>{profit >= 0 ? 'Profit' : 'Loss'} ₹ {money(Math.abs(profit))}</span>}
+      </FilterBar></Card>
+      <Notice tone="information">Opening and closing stock are not in the books yet, so this is income minus expenses booked, not the final profit.</Notice>
+      {d && (
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <Card title="Expenses" icon={RiPieChartLine} bodyClassName="p-3"><GroupList groups={d.expense} total={d.total_expense} label="Total expenses" /></Card>
+          <Card title="Income" icon={RiFundsLine} bodyClassName="p-3"><GroupList groups={d.income} total={d.total_income} label="Total income" /></Card>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function BalanceSheet() {
+  const [asOn, setAsOn] = useState(today())
+  const bs = useQuery({
+    queryKey: ['/accounts/reports/balance-sheet', asOn],
+    queryFn: () => api<{ assets: Group[]; liabilities: Group[]; total_assets: string; total_liabilities: string; difference: string }>(`/accounts/reports/balance-sheet/${qs({ as_on: asOn })}`),
+  })
+  const d = bs.data
+  return (
+    <div>
+      <PageHeader title="Balance sheet" code="S7015" icon={RiScales2Line} description="What the company owns and owes on a date. Profit to date is shown under liabilities." />
+      <ErrorBanner error={bs.error} />
+      <Card flush className="mb-6"><FilterBar><InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField></FilterBar></Card>
+      {d && num(d.difference) !== 0 && <Notice tone="warning">Assets and liabilities differ by ₹ {money(Math.abs(num(d.difference)))}. Usually an opening balance is missing in the ledger master.</Notice>}
+      {d && (
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <Card title="Liabilities" icon={RiScales2Line} bodyClassName="p-3"><GroupList groups={d.liabilities} total={d.total_liabilities} label="Total" /></Card>
+          <Card title="Assets" icon={RiScales2Line} bodyClassName="p-3"><GroupList groups={d.assets} total={d.total_assets} label="Total" /></Card>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- bank reconciliation
+
+interface RecoRow { account_voucher: number | null; date: string; number: string; voucher_type: string; narration: string; cheque_no: string; cheque_date: string | null; debit: string; credit: string; cleared_on: string | null; pending: boolean }
+interface Reco { book: string; book_balance: string; uncleared_deposits: string; uncleared_payments: string; bank_balance: string; rows: RecoRow[] }
+
+export function BankReconciliation() {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const books = useBooks()
+  const banks = (books.data ?? []).filter((b) => b.kind === 'B')
+  const [bookId, setBookId] = useState<number | null>(null)
+  const [asOn, setAsOn] = useState(today())
+  const [pendingOnly, setPendingOnly] = useState(true)
+  useEffect(() => { if (!bookId && banks.length) setBookId(banks[0].id) }, [bookId, banks])
+  const reco = useQuery({
+    queryKey: ['/accounts/reports/bank-reco', bookId, asOn],
+    queryFn: () => api<Reco>(`/accounts/reports/bank-reco/${qs({ book: bookId, as_on: asOn })}`),
+    enabled: Boolean(bookId),
+  })
+  const clear = useMutation({
+    mutationFn: ({ id, on }: { id: number; on: string }) => api(`/accounts/account-vouchers/${id}/clear/`, { method: 'POST', json: { cleared_on: on } }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/accounts/reports/bank-reco'] }),
+  })
+  const d = reco.data
+  const rows = (d?.rows ?? []).filter((r) => !pendingOnly || r.pending)
+  const editable = can('accounts.reconcile_accountvoucher')
+  return (
+    <div>
+      <PageHeader title="Bank reconciliation" icon={RiBankLine}
+        description="Enter the date the bank cleared each cheque or transfer (from the bank statement). What is not cleared explains the difference between our books and the bank." />
+      <ErrorBanner error={reco.error ?? clear.error} />
+      {d && (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {([
+            ['Balance as per our books', drcr(d.book_balance), true],
+            ['Less: deposits not yet cleared', money(d.uncleared_deposits), false],
+            ['Add: cheques issued, not yet presented', money(d.uncleared_payments), false],
+            ['Balance as per bank', drcr(d.bank_balance), true],
+          ] as const).map(([label, value, strong]) => (
+            <div key={label} className="rounded-xl bg-bg-white-0 px-4 py-3 ring-1 ring-inset ring-stroke-soft-200">
+              <div className="text-paragraph-xs text-text-sub-600">{label}</div>
+              <div className={cn('mt-1 tabular-nums text-text-strong-950', strong ? 'text-label-lg' : 'text-label-md')}>₹ {value}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      <Card flush>
+          <FilterBar>
+            <Select aria-label="Bank" className="w-72" value={bookId ?? ''} onChange={(v) => setBookId(Number(v))} options={banks.map((b) => ({ value: b.id, label: b.name }))} />
+            <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
+            <Select aria-label="Show" className="w-44" value={pendingOnly ? '1' : '0'} onChange={(v) => setPendingOnly(v === '1')}
+              options={[{ value: '1', label: 'Not cleared only' }, { value: '0', label: 'All entries' }]} />
+          </FilterBar>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Date</Th><Th>Number</Th><Th>Narration</Th><Th>Cheque</Th><Th align="right">Deposit</Th><Th align="right">Withdrawal</Th><Th>Cleared on</Th></tr></thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <Tr key={`${r.number}-${i}`}>
+                    <Td className="whitespace-nowrap">{date(r.date)}</Td>
+                    <Td strong className="whitespace-nowrap">{r.number}<div className="text-paragraph-xs font-normal text-text-sub-600">{r.voucher_type}</div></Td>
+                    <Td muted className="max-w-[260px] truncate">{r.narration}</Td>
+                    <Td muted className="whitespace-nowrap">{r.cheque_no}{r.cheque_date ? ` · ${date(r.cheque_date)}` : ''}</Td>
+                    <Td align="right" className="tabular-nums">{num(r.debit) ? money(r.debit) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{num(r.credit) ? money(r.credit) : ''}</Td>
+                    <Td>{r.account_voucher && editable
+                      ? <TextInput size="xsmall" type="date" className="w-36" aria-label={`Cleared date for ${r.number}`} value={r.cleared_on ?? ''}
+                          onChange={(v) => clear.mutate({ id: r.account_voucher as number, on: v })} />
+                      : r.cleared_on ? date(r.cleared_on) : <span className="text-text-soft-400">{r.account_voucher ? 'not cleared' : 'n/a'}</span>}</Td>
+                  </Tr>
+                ))}
+                {d && rows.length === 0 && <EmptyRow colSpan={7} icon={RiBankLine}>{pendingOnly ? 'Everything up to this date is cleared.' : 'No bank entries.'}</EmptyRow>}
+                {!bookId && !books.isLoading && <EmptyRow colSpan={7} icon={RiBankLine}>No bank account. Add one in Ledger accounts under the group “Bank Accounts”.</EmptyRow>}
+              </tbody>
+            </Table>
+          </div>
+      </Card>
+    </div>
+  )
+}

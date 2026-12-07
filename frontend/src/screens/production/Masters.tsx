@@ -1,0 +1,403 @@
+import {
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileCopyLine, RiListCheck3, RiNodeTree, RiSaveLine, RiSearchLine, RiSettings3Line,
+} from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { api, qs, type Page } from '../../api/client'
+import type { Item, Location } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import { MasterScreen, type MasterConfig } from '../../components/MasterScreen'
+import {
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader,
+  Pager, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { date, qty, today } from '../../format'
+import type { Bom, BomLine, CheckSheet, InspectionParameter, Machine, Operator, QualitySettings, Reason, Shift } from './types'
+
+// ---------------------------------------------------------------- simple masters
+
+const machines: MasterConfig<Machine> = {
+  title: 'Machines / lines', code: 'S1034', endpoint: '/production/machines/', perm: 'production.machine',
+  columns: [
+    { label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Line', render: (r) => r.line },
+    { label: 'Department', render: (r) => r.department }, { label: 'Per hour', render: (r) => (Number(r.capacity_per_hour) ? qty(r.capacity_per_hour) : ''), align: 'right' },
+    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+  ],
+  fields: [
+    { name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' }, { name: 'line', label: 'Line / tank' },
+    { name: 'department', label: 'Department' }, { name: 'capacity_per_hour', label: 'Capacity per hour', type: 'number' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' },
+  ],
+  blank: { capacity_per_hour: '0', is_active: true },
+}
+
+const operators: MasterConfig<Operator> = {
+  title: 'Operators', code: 'S1020', endpoint: '/production/operators/', perm: 'production.operator',
+  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Department', render: (r) => r.department },
+    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') }],
+  fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' }, { name: 'department', label: 'Department' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' }],
+  blank: { is_active: true },
+}
+
+const shifts: MasterConfig<Shift> = {
+  title: 'Shifts', code: 'SHIFT', endpoint: '/production/shifts/', perm: 'production.shift',
+  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name },
+    { label: 'From', render: (r) => r.start_time?.slice(0, 5) ?? '' }, { label: 'To', render: (r) => r.end_time?.slice(0, 5) ?? '' }],
+  fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' },
+    { name: 'start_time', label: 'Starts at', hint: 'HH:MM, e.g. 06:00' }, { name: 'end_time', label: 'Ends at', hint: 'HH:MM' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' }],
+  blank: { is_active: true, start_time: null, end_time: null },
+}
+
+const reasons: MasterConfig<Reason> = {
+  title: 'Rejection & breakdown reasons', code: 'S1019', endpoint: '/production/reasons/', perm: 'production.reason',
+  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Kind', render: (r) => r.kind_display },
+    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') }],
+  fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' },
+    { name: 'kind', label: 'Kind', type: 'select', options: [{ value: 'R', label: 'Rejection' }, { value: 'B', label: 'Machine breakdown' }] },
+    { name: 'is_active', label: 'Active', type: 'checkbox' }],
+  blank: { kind: 'R', is_active: true },
+}
+
+export const MachineScreen = () => <MasterScreen config={machines} />
+export const OperatorScreen = () => <MasterScreen config={operators} />
+export const ShiftScreen = () => <MasterScreen config={shifts} />
+export const ReasonScreen = () => <MasterScreen config={reasons} />
+
+export function useLocations() {
+  return useQuery({ queryKey: ['/masters/locations', 'all'], queryFn: () => api<Page<Location> | Location[]>('/masters/locations/?page_size=200&is_active=true'),
+    select: (d) => (Array.isArray(d) ? d : d.results) })
+}
+export const locOptions = (locs?: Location[]) => (locs ?? []).map((l) => ({ value: l.id, label: `${l.code} - ${l.name}` }))
+
+export function useProdList<T>(path: string) {
+  return useQuery({
+    queryKey: [path, 'all'],
+    queryFn: async () => { const d = await api<Page<T> | T[]>(`${path}?page_size=200&is_active=true`); return Array.isArray(d) ? d : d.results },
+    staleTime: 60_000,
+  })
+}
+
+/** Legacy S9036 Item Location Mapping (QC part): default stores for production and inspection. */
+export function ProductionSettings() {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const locs = useLocations()
+  const current = useQuery({ queryKey: ['/production/settings'], queryFn: () => api<QualitySettings>('/production/settings/') })
+  const [form, setForm] = useState<QualitySettings | null>(null)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => { if (current.data) setForm(current.data) }, [current.data])
+  const save = useMutation({
+    mutationFn: () => api<QualitySettings>('/production/settings/', { method: 'PUT', json: form }),
+    onSuccess: (d) => { queryClient.setQueryData(['/production/settings'], d); setSaved(true) },
+  })
+  if (!form) return <Loading />
+  const editable = can('production.change_qualitysettings')
+  const pick = (k: keyof QualitySettings, label: string, hint: string) => (
+    <Field label={label} hint={hint} error={fieldError(save.error, k)}>
+      <Select value={form[k] ?? ''} placeholder="Not set" disabled={!editable} options={locOptions(locs.data)}
+        onChange={(v) => { setSaved(false); setForm({ ...form, [k]: v ? Number(v) : null }) }} />
+    </Field>
+  )
+  return (
+    <div>
+      <PageHeader title="Production settings" code="S9036" icon={RiSettings3Line} description="Which store parts go to after production and inspection.">
+        {editable && <Button tone="primary" icon={RiSaveLine} disabled={save.isPending} onClick={() => save.mutate()}>Save</Button>}
+      </PageHeader>
+      <ErrorBanner error={save.error ?? current.error} />
+      {saved && <Notice tone="success">Saved.</Notice>}
+      <Card>
+        <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+          {pick('qc_hold_location', 'QC hold store', 'Production of items that need inspection waits here.')}
+          {pick('finished_location', 'Finished goods store', 'Accepted parts go here unless the BOM names another store.')}
+          {pick('rejection_location', 'Rejection store', 'Parts rejected in production or at inspection.')}
+          {pick('rework_location', 'Rework store', 'Held parts sent for rework.')}
+        </FormGrid>
+      </Card>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- BOM / process (S1017)
+
+export function BomList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/production/boms', debounced, status, page],
+    queryFn: () => api<Page<Bom>>(`/production/boms/${qs({ search: debounced, status, page })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader title="BOM / process" code="S1017" icon={RiNodeTree}
+        description="What one part needs at each process (anodizing, coating …): materials per piece, the store they come from, cycle time and where good parts go. Approved revisions are locked.">
+        {can('production.add_bom') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/boms/new">New BOM</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Item or process" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <Select aria-label="Status" className="w-40" value={status} placeholder="All" options={[{ value: 'D', label: 'Draft' }, { value: 'A', label: 'Approved' }]} onChange={(v) => { setStatus(v); setPage(1) }} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Item</Th><Th>Process</Th><Th align="right">Rev.</Th><Th>Rev. date</Th><Th>Materials</Th><Th align="right">Cycle (sec)</Th><Th>Job work</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/production/boms/${r.id}`)}>
+                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                  <Td>{r.location_code}</Td>
+                  <Td align="right">{r.rev_no}</Td>
+                  <Td className="whitespace-nowrap">{date(r.rev_date)}</Td>
+                  <Td muted>{r.lines.map((l) => l.component_code).join(', ')}</Td>
+                  <Td align="right">{Number(r.cycle_time_sec) || ''}</Td>
+                  <Td>{r.is_jobwork ? 'Yes' : ''}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiNodeTree}>No BOM yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="BOMs" />}
+      </Card>
+    </div>
+  )
+}
+
+type BomForm = Omit<Partial<Bom>, 'lines'> & { lines: BomLine[] }
+const blankLine = (): BomLine => ({ component: null, qty: '1', waste_pct: '0', is_customer_supplied: false, issue_location: null })
+
+export function BomEditor() {
+  const { id } = useParams()
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { can } = useSession()
+  const locs = useLocations()
+  const [form, setForm] = useState<BomForm>({ rev_date: today(), cycle_time_sec: '0', is_jobwork: false, remarks: '', output_location: null, lines: [blankLine()] })
+  const [notice, setNotice] = useState('')
+  const bom = useQuery({ queryKey: ['/production/boms', id], queryFn: () => api<Bom>(`/production/boms/${id}/`), enabled: !isNew })
+  useEffect(() => { if (bom.data) setForm({ ...bom.data }) }, [bom.data])
+  const status = bom.data?.status ?? 'D'
+  const editable = status === 'D' && can(isNew ? 'production.add_bom' : 'production.change_bom')
+  const set = (patch: Partial<BomForm>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<BomLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  const done = (saved: Bom, msg: string) => {
+    queryClient.setQueryData(['/production/boms', String(saved.id)], saved)
+    void queryClient.invalidateQueries({ queryKey: ['/production/boms'] })
+    setNotice(msg)
+    if (String(saved.id) !== id) navigate(`/production/boms/${saved.id}`, { replace: !isNew ? false : true })
+  }
+  const payload = () => ({ ...form, lines: form.lines.filter((l) => l.component).map(({ component, qty: q, waste_pct, is_customer_supplied, issue_location }) => ({ component, qty: q, waste_pct: waste_pct || '0', is_customer_supplied, issue_location })) })
+  const save = useMutation({
+    mutationFn: () => (isNew ? api<Bom>('/production/boms/', { method: 'POST', json: payload() }) : api<Bom>(`/production/boms/${id}/`, { method: 'PUT', json: payload() })),
+    onSuccess: (b) => done(b, 'Saved as a draft. Approve it to use it in work orders.'),
+  })
+  const act = useMutation({
+    mutationFn: (verb: 'approve' | 'new-revision') => api<Bom>(`/production/boms/${id}/${verb}/`, { method: 'POST', json: {} }),
+    onSuccess: (b, verb) => done(b, verb === 'approve' ? `Revision ${b.rev_no} approved.` : `Revision ${b.rev_no} opened as a draft. Change it, then approve.`),
+  })
+  if (!isNew && bom.isLoading) return <Loading />
+  const err = save.error ?? act.error
+  return (
+    <div>
+      <PageHeader title={isNew ? 'New BOM / process' : `BOM ${bom.data?.item_code} @ ${bom.data?.location_code} · rev ${bom.data?.rev_no}`} code="S1017" icon={RiNodeTree}
+        badge={!isNew ? <StatusBadge status={status} label={bom.data?.status_display} /> : undefined}
+        description="For job work, enter the customer's part itself as a material (tick “customer's”) so it is taken from the job work store.">
+        <ButtonLink icon={RiArrowLeftLine} to="/production/boms">List</ButtonLink>
+        {!isNew && status === 'A' && can('production.add_bom') && <Button icon={RiFileCopyLine} onClick={() => act.mutate('new-revision')} disabled={act.isPending}>New revision</Button>}
+        {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save draft</Button>}
+        {!isNew && status === 'D' && can('production.approve_bom') && <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => act.mutate('approve')} disabled={act.isPending}>Approve</Button>}
+      </PageHeader>
+      <ErrorBanner error={err} />
+      {notice && !err && <Notice tone="success">{notice}</Notice>}
+      <div className="flex flex-col gap-6">
+        <Card title="Item and process">
+          <FormGrid as="fieldset" disabled={!editable}>
+            <Field label="Item made" error={fieldError(err, 'item')} wide>
+              <Lookup<Item> endpoint="/masters/items/" value={form.item ?? null} disabled={!isNew} display={(i) => `${i.code} - ${i.name}`} onChange={(v) => set({ item: v ?? undefined })} aria-label="Item" />
+            </Field>
+            <Field label="Process (location)" error={fieldError(err, 'location')}>
+              <Select value={form.location ?? ''} disabled={!isNew} options={locOptions(locs.data)} onChange={(v) => set({ location: Number(v) })} />
+            </Field>
+            <Field label="Revision date"><TextInput type="date" value={form.rev_date} onChange={(v) => set({ rev_date: v })} /></Field>
+            <Field label="Cycle time (sec / piece)"><TextInput type="number" step="any" align="right" value={form.cycle_time_sec} onChange={(v) => set({ cycle_time_sec: v })} /></Field>
+            <Field label="Good parts go to" hint="Blank = finished goods store from settings">
+              <Select value={form.output_location ?? ''} placeholder="Default" options={locOptions(locs.data)} onChange={(v) => set({ output_location: v ? Number(v) : null })} />
+            </Field>
+            <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
+            <Checkbox label="Job work (customer's material)" checked={Boolean(form.is_jobwork)} onChange={(v) => set({ is_jobwork: v })} className="self-end pb-2" />
+          </FormGrid>
+        </Card>
+        <Card title="Materials per piece" bodyClassName="p-3"
+          actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add material</Button> : undefined}>
+          {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          <Table dense>
+            <thead><tr><Th className="w-8">#</Th><Th className="min-w-[280px]">Material</Th><Th align="right">Qty per piece</Th><Th align="right">Waste %</Th><Th>Taken from</Th><Th>Customer's</Th>{editable && <Th />}</tr></thead>
+            <tbody>
+              {form.lines.map((l, i) => (
+                <Tr key={i}>
+                  <Td muted>{i + 1}</Td>
+                  <Td>{editable
+                    ? <Lookup<Item> endpoint="/masters/items/" size="xsmall" value={l.component} display={(it) => `${it.code} - ${it.name}`} aria-label={`Material ${i + 1}`} onChange={(v) => setLine(i, { component: v })} />
+                    : <span><span className="font-medium">{l.component_code}</span> <span className="text-text-sub-600">{l.component_name}</span></span>}</Td>
+                  <Td align="right">{editable ? <TextInput size="xsmall" className="w-28" align="right" type="number" step="any" aria-label={`Quantity ${i + 1}`} value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : `${Number(l.qty)} ${l.uom ?? ''}`}</Td>
+                  <Td align="right">{editable ? <TextInput size="xsmall" className="w-20" align="right" type="number" step="any" aria-label={`Waste ${i + 1}`} value={l.waste_pct} onChange={(v) => setLine(i, { waste_pct: v })} /> : Number(l.waste_pct) || ''}</Td>
+                  <Td>{editable
+                    ? <Select size="xsmall" className="w-48" aria-label={`Store ${i + 1}`} value={l.issue_location ?? ''} placeholder="Store on the entry" options={locOptions(locs.data)} onChange={(v) => setLine(i, { issue_location: v ? Number(v) : null })} />
+                    : l.issue_location_code || <span className="text-text-sub-600">store on the entry</span>}</Td>
+                  <Td>{editable ? <Checkbox label="" checked={l.is_customer_supplied} onChange={(v) => setLine(i, { is_customer_supplied: v })} /> : (l.is_customer_supplied ? 'Yes' : '')}</Td>
+                  {editable && <Td><IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove material ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} /></Td>}
+                </Tr>
+              ))}
+              {form.lines.length === 0 && <EmptyRow colSpan={7} icon={RiNodeTree}>Add the materials used for one piece.</EmptyRow>}
+            </tbody>
+          </Table>
+        </Card>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- inspection check sheets (S1041)
+
+export function CheckSheetList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/production/check-sheets', debounced, page],
+    queryFn: () => api<Page<CheckSheet>>(`/production/check-sheets/${qs({ search: debounced, page })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader title="Inspection check sheets" code="S1041" icon={RiListCheck3}
+        description="What QC checks on each part, with limits. Readings outside the limits are marked not OK automatically.">
+        {can('production.add_inspectionplan') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/check-sheets/new">New check sheet</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar><TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Item" value={search} onChange={(v) => { setSearch(v); setPage(1) }} /></FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Item</Th><Th align="right">Rev.</Th><Th>Rev. date</Th><Th>Parameters</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/production/check-sheets/${r.id}`)}>
+                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                  <Td align="right">{r.rev_no}</Td><Td>{date(r.rev_date)}</Td>
+                  <Td muted>{r.parameters.map((p) => p.parameter).join(', ')}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiListCheck3}>No check sheets yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="check sheets" />}
+      </Card>
+    </div>
+  )
+}
+
+type SheetForm = Omit<Partial<CheckSheet>, 'parameters'> & { parameters: InspectionParameter[] }
+const blankParam = (): InspectionParameter => ({ parameter: '', method: '', specification: '', instrument: '', target: null, lsl: null, usl: null, sample_size: 1 })
+
+export function CheckSheetEditor() {
+  const { id } = useParams()
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { can } = useSession()
+  const [form, setForm] = useState<SheetForm>({ rev_date: today(), remarks: '', parameters: [blankParam()] })
+  const [notice, setNotice] = useState('')
+  const sheet = useQuery({ queryKey: ['/production/check-sheets', id], queryFn: () => api<CheckSheet>(`/production/check-sheets/${id}/`), enabled: !isNew })
+  useEffect(() => { if (sheet.data) setForm({ ...sheet.data }) }, [sheet.data])
+  const status = sheet.data?.status ?? 'D'
+  const editable = status === 'D' && can(isNew ? 'production.add_inspectionplan' : 'production.change_inspectionplan')
+  const set = (patch: Partial<SheetForm>) => setForm((f) => ({ ...f, ...patch }))
+  const setP = (i: number, patch: Partial<InspectionParameter>) => set({ parameters: form.parameters.map((p, j) => (j === i ? { ...p, ...patch } : p)) })
+  const done = (saved: CheckSheet, msg: string) => {
+    queryClient.setQueryData(['/production/check-sheets', String(saved.id)], saved)
+    void queryClient.invalidateQueries({ queryKey: ['/production/check-sheets'] })
+    setNotice(msg)
+    if (String(saved.id) !== id) navigate(`/production/check-sheets/${saved.id}`, { replace: isNew })
+  }
+  const num = (v: string | null) => (v === '' || v == null ? null : v)
+  const payload = () => ({ ...form, parameters: form.parameters.filter((p) => p.parameter.trim()).map((p) => ({ ...p, target: num(p.target), lsl: num(p.lsl), usl: num(p.usl), sample_size: p.sample_size || 1 })) })
+  const save = useMutation({
+    mutationFn: () => (isNew ? api<CheckSheet>('/production/check-sheets/', { method: 'POST', json: payload() }) : api<CheckSheet>(`/production/check-sheets/${id}/`, { method: 'PUT', json: payload() })),
+    onSuccess: (s) => done(s, 'Saved as a draft. Approve it so QC uses it.'),
+  })
+  const act = useMutation({
+    mutationFn: (verb: 'approve' | 'new-revision') => api<CheckSheet>(`/production/check-sheets/${id}/${verb}/`, { method: 'POST', json: {} }),
+    onSuccess: (s, verb) => done(s, verb === 'approve' ? `Revision ${s.rev_no} approved.` : `Revision ${s.rev_no} opened as a draft.`),
+  })
+  if (!isNew && sheet.isLoading) return <Loading />
+  const err = save.error ?? act.error
+  const cell = (i: number, k: keyof InspectionParameter, w: string, numeric = false) => (
+    <TextInput size="xsmall" className={w} align={numeric ? 'right' : undefined} type={numeric ? 'number' : 'text'} step="any" aria-label={`${k} ${i + 1}`}
+      value={(form.parameters[i][k] ?? '') as string} onChange={(v) => setP(i, { [k]: k === 'sample_size' ? Number(v) || 1 : v } as Partial<InspectionParameter>)} />
+  )
+  return (
+    <div>
+      <PageHeader title={isNew ? 'New check sheet' : `Check sheet ${sheet.data?.item_code} · rev ${sheet.data?.rev_no}`} code="S1041" icon={RiListCheck3}
+        badge={!isNew ? <StatusBadge status={status} label={sheet.data?.status_display} /> : undefined}
+        description="Give lower and upper limits for measured checks; leave them blank for visual checks, which QC marks OK or not OK.">
+        <ButtonLink icon={RiArrowLeftLine} to="/production/check-sheets">List</ButtonLink>
+        {!isNew && status === 'A' && can('production.add_inspectionplan') && <Button icon={RiFileCopyLine} onClick={() => act.mutate('new-revision')} disabled={act.isPending}>New revision</Button>}
+        {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save draft</Button>}
+        {!isNew && status === 'D' && can('production.approve_inspectionplan') && <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => act.mutate('approve')} disabled={act.isPending}>Approve</Button>}
+      </PageHeader>
+      <ErrorBanner error={err} />
+      {notice && !err && <Notice tone="success">{notice}</Notice>}
+      <div className="flex flex-col gap-6">
+        <Card title="Item">
+          <FormGrid as="fieldset" disabled={!editable}>
+            <Field label="Item" error={fieldError(err, 'item')} wide>
+              <Lookup<Item> endpoint="/masters/items/" value={form.item ?? null} disabled={!isNew} display={(i) => `${i.code} - ${i.name}`} onChange={(v) => set({ item: v ?? undefined })} aria-label="Item" />
+            </Field>
+            <Field label="Revision date"><TextInput type="date" value={form.rev_date} onChange={(v) => set({ rev_date: v })} /></Field>
+            <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
+          </FormGrid>
+        </Card>
+        <Card title="Checks" bodyClassName="p-3" actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ parameters: [...form.parameters, blankParam()] })}>Add check</Button> : undefined}>
+          {(fieldError(err, 'parameters') || fieldError(err, 'lsl')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'parameters') ?? fieldError(err, 'lsl')}</p>}
+          <Table dense>
+            <thead><tr><Th className="w-8">#</Th><Th>Check</Th><Th>Method</Th><Th>Specification</Th><Th>Instrument</Th><Th align="right">Lower limit</Th><Th align="right">Upper limit</Th><Th align="right">Samples</Th>{editable && <Th />}</tr></thead>
+            <tbody>
+              {form.parameters.map((p, i) => editable ? (
+                <Tr key={i}>
+                  <Td muted>{i + 1}</Td><Td>{cell(i, 'parameter', 'w-52')}</Td><Td>{cell(i, 'method', 'w-28')}</Td><Td>{cell(i, 'specification', 'w-44')}</Td>
+                  <Td>{cell(i, 'instrument', 'w-36')}</Td><Td align="right">{cell(i, 'lsl', 'w-24', true)}</Td><Td align="right">{cell(i, 'usl', 'w-24', true)}</Td>
+                  <Td align="right">{cell(i, 'sample_size', 'w-16', true)}</Td>
+                  <Td><IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove check ${i + 1}`} onClick={() => set({ parameters: form.parameters.filter((_, j) => j !== i) })} /></Td>
+                </Tr>
+              ) : (
+                <Tr key={i}>
+                  <Td muted>{i + 1}</Td><Td strong>{p.parameter}</Td><Td muted>{p.method}</Td><Td>{p.specification}</Td><Td muted>{p.instrument}</Td>
+                  <Td align="right">{p.lsl != null ? Number(p.lsl) : ''}</Td><Td align="right">{p.usl != null ? Number(p.usl) : ''}</Td><Td align="right">{p.sample_size}</Td>
+                </Tr>
+              ))}
+              {form.parameters.length === 0 && <EmptyRow colSpan={9} icon={RiListCheck3}>Add the checks QC does.</EmptyRow>}
+            </tbody>
+          </Table>
+        </Card>
+      </div>
+    </div>
+  )
+}

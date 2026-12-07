@@ -1,0 +1,309 @@
+from decimal import Decimal
+
+import django_filters
+from django.core.exceptions import ValidationError
+from django.core.mail import EmailMessage
+from django.db import transaction
+from django.db.models import Sum
+from django.http import HttpResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from rest_framework import serializers
+from rest_framework.decorators import action, api_view
+from rest_framework.response import Response
+
+from apps.core import audit
+from apps.core.base import CompanyScopedViewSet
+from apps.core.context import get_company
+from apps.core.models import State
+from apps.core.permissions import require_perm
+from apps.masters.models import Item, Party, PartyAddress, PartyItem
+
+from . import pdf, services, tax
+from .models import CustomerOrder, CustomerOrderLine, DocStatus, SalesInvoice, SalesNote
+from .serializers import CustomerOrderSerializer, SalesInvoiceSerializer, SalesNoteSerializer
+
+
+class DocumentFilter(django_filters.FilterSet):
+    date_from = django_filters.DateFilter(field_name="date", lookup_expr="gte")
+    date_to = django_filters.DateFilter(field_name="date", lookup_expr="lte")
+
+
+class InvoiceFilter(DocumentFilter):
+    class Meta:
+        model = SalesInvoice
+        fields = ["status", "party", "invoice_type", "series", "order"]
+
+
+class NoteFilter(DocumentFilter):
+    class Meta:
+        model = SalesNote
+        fields = ["status", "party", "note_type", "series", "against_invoice"]
+
+
+class OrderFilter(DocumentFilter):
+    class Meta:
+        model = CustomerOrder
+        fields = ["status", "party", "series"]
+
+
+class DraftOnlyMixin:
+    """Posted documents are immutable; only drafts can be edited or deleted."""
+
+    def perform_destroy(self, instance):
+        if instance.status != DocStatus.DRAFT:
+            raise ValidationError("Only drafts can be deleted. Cancel posted documents instead.")
+        super().perform_destroy(instance)
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+        audit.record("CREATE", serializer.instance, request=self.request)
+
+    def _pdf_response(self, doc, filename):
+        copies = self.request.query_params.get("copies")
+        copy_list = None
+        if copies == "1":
+            copy_list = ["ORIGINAL FOR BUYER"] if isinstance(doc, SalesInvoice) else ["ORIGINAL"]
+        response = HttpResponse(pdf.render(doc, copy_list), content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="{filename}.pdf"'
+        return response
+
+
+class CustomerOrderViewSet(CompanyScopedViewSet):
+    queryset = CustomerOrder.objects.select_related("party").prefetch_related("lines__item")
+    serializer_class = CustomerOrderSerializer
+    filterset_class = OrderFilter
+    search_fields = ["number", "party__name", "customer_po_no"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+        audit.record("CREATE", serializer.instance, request=self.request)
+
+    def perform_destroy(self, instance):
+        if any(line.invoiced_qty() for line in instance.lines.all()):
+            raise ValidationError("This order has invoices against it. Close or cancel it instead.")
+        super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        require_perm(request, "sales.change_customerorder")
+        order = self.get_object()
+        order.status = CustomerOrder.Status.CLOSED
+        order.save(update_fields=["status"])
+        audit.record("UPDATE", order, request=request, changes={"status": "closed"})
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=False, url_path="pending-lines")
+    def pending_lines(self, request):
+        """Open order lines with a balance to invoice, for 'fill from order' on the invoice screen."""
+        party = request.query_params.get("party")
+        lines = CustomerOrderLine.objects.filter(
+            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
+        ).select_related("order", "item")
+        if party:
+            lines = lines.filter(order__party_id=party)
+        rows = []
+        for line in lines.order_by("order__date", "line_no"):
+            balance = line.qty - line.invoiced_qty()
+            if balance > 0:
+                rows.append({
+                    "order_line": line.pk, "order": line.order_id, "order_number": line.order.number,
+                    "order_date": line.order.date, "customer_po_no": line.order.customer_po_no,
+                    "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
+                    "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
+                    "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,
+                })
+        return Response(rows)
+
+
+class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+    queryset = SalesInvoice.objects.select_related(
+        "party", "series", "location", "place_of_supply", "order", "einvoice"
+    ).prefetch_related("lines__item")
+    serializer_class = SalesInvoiceSerializer
+    filterset_class = InvoiceFilter
+    search_fields = ["number", "bill_name", "bill_gstin", "customer_po_no", "vehicle_no"]
+    ordering_fields = ["date", "number", "grand_total"]
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_invoice(self, request, pk=None):
+        require_perm(request, "sales.post_salesinvoice")
+        invoice = services.post_invoice(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "sales.cancel_salesinvoice")
+        invoice = services.cancel_invoice(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+
+    @action(detail=True, url_path="pdf")
+    def pdf(self, request, pk=None):
+        invoice = self.get_object()
+        return self._pdf_response(invoice, f"invoice-{invoice.number or invoice.pk}")
+
+    @action(detail=True, methods=["post"])
+    def email(self, request, pk=None):
+        require_perm(request, "sales.change_salesinvoice")
+        invoice = self.get_object()
+        to = request.data.get("to") or invoice.party.email
+        if invoice.status != DocStatus.POSTED:
+            raise ValidationError("Only posted invoices can be emailed.")
+        if not to:
+            raise ValidationError({"to": "The party has no email address. Enter one."})
+        send_invoice_email(invoice, [to], user=request.user)
+        return Response({"sent_to": to, "emailed_at": invoice.emailed_at})
+
+    @action(detail=False, methods=["post"])
+    def calculate(self, request):
+        """Preview GST and totals for an unsaved invoice."""
+        return Response(preview_totals(self.get_company(), request.data))
+
+
+class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+    queryset = SalesNote.objects.select_related(
+        "party", "series", "place_of_supply", "against_invoice", "einvoice"
+    ).prefetch_related("lines__item")
+    serializer_class = SalesNoteSerializer
+    filterset_class = NoteFilter
+    search_fields = ["number", "bill_name", "bill_gstin"]
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_note(self, request, pk=None):
+        require_perm(request, "sales.post_salesnote")
+        note = services.post_note(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=note.pk)).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "sales.cancel_salesnote")
+        note = services.cancel_note(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=note.pk)).data)
+
+    @action(detail=True, url_path="pdf")
+    def pdf(self, request, pk=None):
+        note = self.get_object()
+        return self._pdf_response(note, f"{note.note_type.lower()}-{note.number or note.pk}")
+
+
+def send_invoice_email(invoice, recipients, user=None):
+    company = invoice.company
+    message = EmailMessage(
+        subject=f"Invoice {invoice.number} from {company.name}",
+        body=(
+            f"Dear {invoice.party.contact_person or 'Sir/Madam'},\n\n"
+            f"Please find attached invoice {invoice.number} dated {invoice.date:%d-%m-%Y} "
+            f"for Rs. {invoice.grand_total:,.2f}.\n\nRegards,\n{company.name}"
+        ),
+        to=recipients,
+    )
+    message.attach(f"Invoice-{invoice.number.replace('/', '-')}.pdf", pdf.render(invoice, ["ORIGINAL FOR BUYER"]), "application/pdf")
+    message.send()
+    invoice.emailed_at = timezone.now()
+    invoice.save(update_fields=["emailed_at"])
+    audit.record("EMAIL", invoice, user=user, changes={"to": recipients})
+
+
+class PreviewLine(serializers.Serializer):
+    item = serializers.IntegerField()
+    qty = serializers.DecimalField(max_digits=14, decimal_places=3)
+    rate = serializers.DecimalField(max_digits=14, decimal_places=4)
+    discount_pct = serializers.DecimalField(max_digits=5, decimal_places=2, default=Decimal(0))
+
+
+class PreviewInput(serializers.Serializer):
+    date = serializers.DateField()
+    party = serializers.IntegerField()
+    ship_to = serializers.IntegerField(required=False, allow_null=True)
+    place_of_supply = serializers.IntegerField(required=False, allow_null=True)
+    invoice_type = serializers.CharField(required=False, allow_blank=True)
+    freight_amount = serializers.DecimalField(max_digits=14, decimal_places=2, default=Decimal(0))
+    tcs_rate = serializers.DecimalField(max_digits=5, decimal_places=3, default=Decimal(0))
+    lines = PreviewLine(many=True)
+
+
+def preview_totals(company, data):
+    data_in = PreviewInput(data=data)
+    data_in.is_valid(raise_exception=True)
+    d = data_in.validated_data
+    party = Party.objects.select_related("state").get(company=company, pk=d["party"])
+    invoice_type = d.get("invoice_type") or services.default_invoice_type(party)
+    if d.get("place_of_supply"):
+        pos = State.objects.get(pk=d["place_of_supply"])
+    elif d.get("ship_to"):
+        pos = PartyAddress.objects.get(company=company, pk=d["ship_to"]).state
+    else:
+        pos = party.state
+    items = {i.pk: i for i in Item.objects.filter(company=company, pk__in=[l["item"] for l in d["lines"]]).select_related("hsn", "uom")}
+    inputs, info = [], []
+    for line in d["lines"]:
+        item = items.get(line["item"])
+        if item is None:
+            raise ValidationError({"lines": "Unknown item."})
+        rate = item.hsn.rate_on(d["date"])
+        inputs.append(tax.LineIn(line["qty"], line["rate"], rate.gst_rate, line["discount_pct"], rate.cess_rate))
+        info.append({"hsn_code": item.hsn.code, "uqc": item.uom.gst_uqc, "gst_rate": str(rate.gst_rate), "cess_rate": str(rate.cess_rate)})
+    kind = tax.supply_kind(company.state.code, pos.code, invoice_type)
+    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice)
+    return {
+        "invoice_type": invoice_type,
+        "place_of_supply": pos.pk,
+        "supply_kind": kind,
+        "lines": [
+            {**meta, **{k: str(getattr(out, k)) for k in out.__dataclass_fields__}} for meta, out in zip(info, t.lines)
+        ],
+        **{k: str(getattr(t, k)) for k in t.__dataclass_fields__ if k != "lines"},
+    }
+
+
+@api_view(["GET"])
+def sales_register(request):
+    """Posted invoices and notes for a period, with tax break-up (legacy sales register)."""
+    require_perm(request, "sales.view_salesinvoice")
+    company = get_company(request)
+    start = parse_date(request.query_params.get("from", "")) or timezone.localdate().replace(day=1)
+    end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
+    rows = []
+    fields = ["taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total"]
+    for model, label, sign in ((SalesInvoice, "Invoice", 1), (SalesNote, None, None)):
+        qs = model.objects.filter(company=company, date__range=(start, end), status=DocStatus.POSTED).order_by("date", "number")
+        for doc in qs:
+            s = sign if sign is not None else (-1 if doc.note_type == "CN" else 1)
+            rows.append({
+                "id": doc.pk, "kind": "invoice" if model is SalesInvoice else "note",
+                "type": label or doc.get_note_type_display(), "number": doc.number, "date": doc.date,
+                "party": doc.bill_name, "gstin": doc.bill_gstin, "invoice_type": doc.invoice_type,
+                **{f: str(getattr(doc, f) * s) for f in fields},
+            })
+    totals = {f: str(sum(Decimal(r[f]) for r in rows)) for f in fields}
+    return Response({"from": start, "to": end, "rows": rows, "totals": totals})
+
+
+@api_view(["GET"])
+def dashboard(request):
+    """Headline numbers for the home screen."""
+    company = get_company(request)
+    if not request.user.has_perm("sales.view_salesinvoice"):
+        # Gate, stores and shop-floor users see the home screen without the money figures.
+        return Response({"restricted": True, **{k: "0" for k in ("sales_today", "sales_month", "receivable", "overdue")},
+                         **{k: 0 for k in ("invoices_month", "drafts", "einvoice_pending", "einvoice_failed", "open_orders")}})
+    today = timezone.localdate()
+    month_start = today.replace(day=1)
+    posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
+    from apps.accounts.models import OpenItem
+    from apps.gst.models import EInvoice
+
+    receivables = OpenItem.objects.filter(company=company, side=OpenItem.Side.RECEIVABLE, is_cancelled=False)
+    open_items = receivables.aggregate(a=Sum("amount"), s=Sum("settled"))
+    overdue = receivables.filter(due_date__lt=today)
+    return Response({
+        "sales_today": str(posted.filter(date=today).aggregate(t=Sum("grand_total"))["t"] or 0),
+        "sales_month": str(posted.filter(date__gte=month_start).aggregate(t=Sum("grand_total"))["t"] or 0),
+        "invoices_month": posted.filter(date__gte=month_start).count(),
+        "drafts": SalesInvoice.objects.filter(company=company, status=DocStatus.DRAFT).count(),
+        "receivable": str((open_items["a"] or 0) - (open_items["s"] or 0)),
+        "overdue": str(sum((i.outstanding for i in overdue), Decimal(0))),
+        "einvoice_pending": EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING).count(),
+        "einvoice_failed": EInvoice.objects.filter(company=company, status=EInvoice.Status.FAILED).count(),
+        "open_orders": CustomerOrder.objects.filter(company=company, status=CustomerOrder.Status.OPEN).count(),
+    })

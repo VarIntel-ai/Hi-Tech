@@ -1,0 +1,310 @@
+from decimal import Decimal
+
+import django_filters
+from django.core.exceptions import ValidationError
+from django.db.models import F, Q, Sum
+from django.http import HttpResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from rest_framework import mixins, viewsets
+from rest_framework.decorators import action, api_view
+from rest_framework.response import Response
+
+from apps.core import audit
+from apps.core.base import CompanyScopedViewSet
+from apps.core.context import get_company
+from apps.core.models import FinancialYear
+from apps.core.permissions import require_perm
+from apps.masters.models import Party
+
+from . import reports
+from . import serializers as s
+from . import vouchers as voucher_services
+from .models import AccountGroup, AccountVoucher, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
+
+
+class AccountGroupViewSet(CompanyScopedViewSet):
+    queryset = AccountGroup.objects.all()
+    serializer_class = s.AccountGroupSerializer
+    pagination_class = None
+
+
+class LedgerAccountViewSet(CompanyScopedViewSet):
+    queryset = LedgerAccount.objects.select_related("group")
+    serializer_class = s.LedgerAccountSerializer
+    search_fields = ["code", "name"]
+    filterset_fields = ["group", "is_active"]
+
+    @action(detail=True)
+    def statement(self, request, pk=None):
+        """Ledger statement with running balance (debit positive)."""
+        account = self.get_object()
+        start = parse_date(request.query_params.get("from", "")) or None
+        end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
+        lines = VoucherLine.objects.filter(account=account, voucher__is_cancelled=False, voucher__date__lte=end)
+        opening = account.opening_balance
+        if start:
+            before = lines.filter(voucher__date__lt=start).aggregate(dr=Sum("debit"), cr=Sum("credit"))
+            opening += (before["dr"] or Decimal(0)) - (before["cr"] or Decimal(0))
+            lines = lines.filter(voucher__date__gte=start)
+        balance = opening
+        rows = []
+        for line in lines.select_related("voucher").order_by("voucher__date", "voucher_id"):
+            balance += line.debit - line.credit
+            rows.append(
+                {
+                    "date": line.voucher.date,
+                    "voucher_type": line.voucher.get_voucher_type_display(),
+                    "number": line.voucher.number,
+                    "narration": line.narration or line.voucher.narration,
+                    "debit": str(line.debit),
+                    "credit": str(line.credit),
+                    "balance": str(balance),
+                }
+            )
+        return Response({"account": str(account), "opening": str(opening), "closing": str(balance), "rows": rows})
+
+
+class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    queryset = Voucher.objects.prefetch_related("lines__account")
+    serializer_class = s.VoucherSerializer
+    filterset_fields = ["voucher_type", "is_cancelled", "source_model", "source_id"]
+    search_fields = ["number", "narration"]
+
+    def get_queryset(self):
+        return super().get_queryset().filter(company=get_company(self.request))
+
+
+class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Outstanding bills (legacy pending bills / ageing). ?side=P lists payables; receivables by default."""
+
+    queryset = OpenItem.objects.select_related("party")
+    serializer_class = s.OpenItemSerializer
+    filterset_fields = ["party"]
+    search_fields = ["doc_number", "party__name"]
+
+    def get_queryset(self):
+        side = OpenItem.Side.PAYABLE if self.request.query_params.get("side") == "P" else OpenItem.Side.RECEIVABLE
+        qs = super().get_queryset().filter(company=get_company(self.request), side=side, is_cancelled=False)
+        if self.request.query_params.get("all") != "1":
+            qs = qs.exclude(amount=F("settled"))
+        return qs
+
+    @action(detail=False)
+    def ageing(self, request):
+        today = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
+        buckets = [("not_due", None, 0), ("0_30", 1, 30), ("31_60", 31, 60), ("61_90", 61, 90), ("over_90", 91, None)]
+        result = {}
+        for item in self.get_queryset():
+            row = result.setdefault(
+                item.party_id, {"party": item.party_id, "party_name": item.party.name, **{b[0]: Decimal(0) for b in buckets}, "total": Decimal(0)}
+            )
+            days = (today - item.due_date).days
+            for key, low, high in buckets:
+                if (low is None and days <= 0) or (low is not None and days >= low and (high is None or days <= high)):
+                    row[key] += item.outstanding
+                    break
+            row["total"] += item.outstanding
+        rows = sorted(result.values(), key=lambda r: -r["total"])
+        return Response([{k: (str(v) if isinstance(v, Decimal) else v) for k, v in r.items()} for r in rows])
+
+
+# ---------------------------------------------------------------- cash / bank / journal vouchers
+
+
+class AccountVoucherFilter(django_filters.FilterSet):
+    date_from = django_filters.DateFilter(field_name="date", lookup_expr="gte")
+    date_to = django_filters.DateFilter(field_name="date", lookup_expr="lte")
+
+    class Meta:
+        model = AccountVoucher
+        fields = ["kind", "status", "book", "series", "is_pdc"]
+
+
+class AccountVoucherViewSet(CompanyScopedViewSet):
+    """Cash voucher (legacy S7003), bank voucher (S7004), journal voucher (S7002)."""
+
+    queryset = AccountVoucher.objects.select_related("book", "series", "voucher").prefetch_related(
+        "lines__account__party", "lines__allocations__open_item", "lines__on_account_item")
+    serializer_class = s.AccountVoucherSerializer
+    filterset_class = AccountVoucherFilter
+    search_fields = ["number", "narration", "cheque_no", "utr_no", "lines__account__name"]
+    ordering_fields = ["date", "number"]
+
+    def get_queryset(self):
+        return super().get_queryset().distinct()
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+        audit.record("CREATE", serializer.instance, request=self.request)
+
+    def perform_destroy(self, instance):
+        if instance.status != AccountVoucher.Status.DRAFT:
+            raise ValidationError("Only drafts can be deleted. Cancel a posted voucher instead.")
+        super().perform_destroy(instance)
+
+    def _fresh(self, obj):
+        return Response(self.get_serializer(self.get_queryset().get(pk=obj.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_voucher(self, request, pk=None):
+        require_perm(request, "accounts.post_accountvoucher")
+        return self._fresh(voucher_services.post_account_voucher(self.get_object(), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "accounts.cancel_accountvoucher")
+        return self._fresh(voucher_services.cancel_account_voucher(
+            self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def clear(self, request, pk=None):
+        """Bank reconciliation: the date the bank cleared this entry (empty to un-clear)."""
+        require_perm(request, "accounts.reconcile_accountvoucher")
+        voucher = self.get_object()
+        if voucher.status != AccountVoucher.Status.POSTED or voucher.kind != AccountVoucher.Kind.BANK:
+            raise ValidationError("Only posted bank vouchers can be reconciled.")
+        raw = request.data.get("cleared_on") or ""
+        cleared = parse_date(raw) if raw else None
+        if raw and cleared is None:
+            raise ValidationError({"cleared_on": "Enter a valid date."})
+        if cleared and cleared < voucher.date:
+            raise ValidationError({"cleared_on": "The bank cannot clear it before the voucher date."})
+        voucher.cleared_on = cleared
+        voucher.save(update_fields=["cleared_on"])
+        audit.record("UPDATE", voucher, request=request, changes={"cleared_on": raw})
+        return self._fresh(voucher)
+
+
+def _item_row(i):
+    return {"id": i.pk, "side": i.side, "doc_type": i.doc_type, "doc_number": i.doc_number, "doc_date": i.doc_date.isoformat(),
+            "due_date": i.due_date.isoformat(), "amount": str(i.amount), "settled": str(i.settled), "outstanding": str(i.amount - i.settled)}
+
+
+@api_view(["GET"])
+def party_bills(request):
+    """Open bills of the party behind a ledger (?ledger=) or a party (?party=), both sides, for adjusting."""
+    require_perm(request, "accounts.view_openitem")
+    company = get_company(request)
+    party = None
+    if request.query_params.get("ledger"):
+        party = Party.objects.filter(company=company, ledger_id=request.query_params["ledger"]).first()
+    elif request.query_params.get("party"):
+        party = Party.objects.filter(company=company, pk=request.query_params["party"]).first()
+    if party is None:
+        return Response({"party": None, "bills": []})
+    items = OpenItem.objects.filter(company=company, party=party, is_cancelled=False).exclude(amount=F("settled"))
+    if request.query_params.get("side") in ("R", "P"):
+        items = items.filter(side=request.query_params["side"])
+    return Response({"party": {"id": party.pk, "name": party.name, "party_type": party.party_type},
+                     "bills": [_item_row(i) for i in items.order_by("doc_date", "id")]})
+
+
+@api_view(["GET"])
+def books(request):
+    """Cash and bank ledgers, with today's balance."""
+    require_perm(request, "accounts.view_voucher")
+    company = get_company(request)
+    qs = LedgerAccount.objects.filter(company=company, is_active=True).filter(
+        Q(group__name__in=voucher_services.BOOK_GROUPS) | Q(system_key=LedgerAccount.SystemKey.CASH)).select_related("group")
+    today = timezone.localdate()
+    return Response([{"id": a.pk, "code": a.code, "name": a.name, "kind": "B" if a.group.name == "Bank Accounts" else "C",
+                      "balance": str(voucher_services.ledger_balance(a, today))} for a in qs.order_by("name")])
+
+
+class AdjustmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Payment allocation (legacy S7061)."""
+
+    queryset = Adjustment.objects.select_related("party").prefetch_related("lines__open_item")
+    serializer_class = s.AdjustmentSerializer
+    filterset_fields = ["party", "side", "is_cancelled"]
+
+    def get_queryset(self):
+        return super().get_queryset().filter(company=get_company(self.request))
+
+    def create(self, request):
+        require_perm(request, "accounts.add_adjustment")
+        company = get_company(request)
+        party = Party.objects.filter(company=company, pk=request.data.get("party") or 0).first()
+        if party is None:
+            raise ValidationError({"party": "Choose a party."})
+        side = request.data.get("side")
+        if side not in ("R", "P"):
+            raise ValidationError({"side": "Choose customer or supplier bills."})
+        when = parse_date(request.data.get("date") or "") or timezone.localdate()
+        FinancialYear.for_date(company, when).check_date(when)
+        try:
+            lines = [(int(l["open_item"]), Decimal(str(l["amount"]))) for l in request.data.get("lines", []) if Decimal(str(l.get("amount") or 0))]
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            raise ValidationError({"lines": "Lines need a bill and an amount."})
+        adj = voucher_services.create_adjustment(company, party=party, side=side, when=when, lines=lines,
+                                                 remarks=request.data.get("remarks", ""), user=request.user, request=request)
+        return Response(self.get_serializer(adj).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "accounts.delete_adjustment")
+        return Response(self.get_serializer(voucher_services.cancel_adjustment(self.get_object(), user=request.user, request=request)).data)
+
+
+# ---------------------------------------------------------------- books of account
+
+
+def _period(request):
+    company = get_company(request)
+    end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
+    start = parse_date(request.query_params.get("from", ""))
+    if start is None:
+        start = FinancialYear.for_date(company, end).start_date
+    if start > end:
+        raise ValidationError({"from": "The start date is after the end date."})
+    return company, start, end
+
+
+@api_view(["GET"])
+def trial_balance(request):
+    require_perm(request, "accounts.view_voucher")
+    company, start, end = _period(request)
+    return Response({"from": start, "to": end, "rows": reports.trial_balance(company, start, end)})
+
+
+@api_view(["GET"])
+def profit_loss(request):
+    require_perm(request, "accounts.view_voucher")
+    company, start, end = _period(request)
+    return Response({"from": start, "to": end, **reports.profit_and_loss(company, start, end)})
+
+
+@api_view(["GET"])
+def balance_sheet(request):
+    require_perm(request, "accounts.view_voucher")
+    company = get_company(request)
+    as_on = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
+    return Response({"as_on": as_on, **reports.balance_sheet(company, as_on)})
+
+
+@api_view(["GET"])
+def day_book(request):
+    require_perm(request, "accounts.view_voucher")
+    company, start, end = _period(request)
+    return Response(reports.day_book(company, start, end, request.query_params.get("voucher_type") or None))
+
+
+@api_view(["GET"])
+def bank_reco(request):
+    require_perm(request, "accounts.view_accountvoucher")
+    company = get_company(request)
+    book = LedgerAccount.objects.filter(company=company, pk=request.query_params.get("book") or 0, group__name="Bank Accounts").first()
+    if book is None:
+        raise ValidationError({"book": "Choose a bank account."})
+    as_on = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
+    return Response({"book": book.name, "as_on": as_on, **reports.bank_reconciliation(book, as_on)})
+
+
+@api_view(["GET"])
+def tally_export(request):
+    require_perm(request, "accounts.view_voucher")
+    company, start, end = _period(request)
+    response = HttpResponse(reports.tally_xml(company, start, end), content_type="application/xml")
+    response["Content-Disposition"] = f'attachment; filename="tally-{company.code}-{start:%Y%m%d}-{end:%Y%m%d}.xml"'
+    return response

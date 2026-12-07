@@ -1,0 +1,290 @@
+"""E-way bills made directly on the e-way bill system (no IRN).
+
+Used for job work invoices (every line is a service, so the IRN route is refused),
+delivery challans and goods sent out for job work. For a job work invoice the
+goods moving are the customer's own parts, so the e-way bill carries their value
+(from the 57F4 challans) plus the invoice total, as High Tech files them today.
+"""
+
+from collections import OrderedDict
+from datetime import timedelta
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from apps.core import audit
+
+from .models import EwayBill, EwayBillLine
+from .providers import ProviderError, get_provider
+from .services import EWB_CANCEL_REASONS, VEHICLE_REASONS, _clean_vehicle
+
+CANCEL_WINDOW = timedelta(hours=24)
+TOLERANCE = Decimal("1.00")
+ZERO = Decimal(0)
+
+
+def _money(value):
+    return Decimal(value or 0).quantize(Decimal("0.01"))
+
+
+def _goods_hsn(item):
+    """The item's HSN, or for a service code (job work SAC 99...) the goods HSN used on its last e-way bill."""
+    code = item.hsn.code if item.hsn_id else ""
+    if code and not item.hsn.is_service:
+        return code
+    last = (EwayBillLine.objects.filter(item=item, ewb__status=EwayBill.Status.GENERATED)
+            .exclude(hsn_code__startswith="99").order_by("-ewb__ewb_date").values_list("hsn_code", flat=True).first())
+    return last or ""
+
+
+def _rates(invoice, gst_rate):
+    if invoice.igst_amount > 0:
+        return {"cgst_rate": ZERO, "sgst_rate": ZERO, "igst_rate": gst_rate}
+    half = (Decimal(gst_rate) / 2).quantize(Decimal("0.01"))
+    return {"cgst_rate": half, "sgst_rate": half, "igst_rate": ZERO}
+
+
+def _from_company(company):
+    return {
+        "from_gstin": company.gstin, "from_name": (company.legal_name or company.name)[:100],
+        "from_address": ", ".join(p for p in [company.address1, company.address2] if p)[:120],
+        "from_place": company.city[:50], "from_pincode": company.pincode, "from_state": company.state_id,
+    }
+
+
+def prefill_from_party(company, party):
+    """Part A for a challan or other document to a party, with no lines yet."""
+    data = {
+        "supply_type": "O", "sub_supply_type": 4, "doc_type": "CHL", "doc_no": "", "doc_date": timezone.localdate(),
+        "transaction_type": 1, **_from_company(company), "party": party.pk if party else None, "lines": [],
+        "total_value": "0.00", "cgst_value": "0.00", "sgst_value": "0.00", "igst_value": "0.00", "cess_value": "0.00",
+        "other_value": "0.00", "total_inv_value": "0.00", "trans_mode": "1", "distance_km": 0,
+    }
+    if party is not None:
+        data.update({
+            "to_gstin": party.gstin or "URP", "to_name": party.name[:100],
+            "to_address": ", ".join(p for p in [party.address1, party.address2] if p)[:120],
+            "to_place": party.city[:50], "to_pincode": party.pincode, "to_state": party.state_id,
+        })
+    return data
+
+
+def prefill_from_invoice(invoice):
+    """Part A and B from a posted invoice. Job work: the customer's parts (value from their
+    challans) are the goods; the invoice total is added on top."""
+    data = prefill_from_party(invoice.company, invoice.party)
+    data.update({
+        "invoice": invoice.pk, "doc_type": "INV", "doc_no": invoice.number, "doc_date": invoice.date,
+        "to_gstin": invoice.bill_gstin or "URP", "to_name": (invoice.bill_name or invoice.party.name)[:100],
+        "distance_km": invoice.distance_km, "trans_mode": invoice.transport_mode or "1",
+        "vehicle_no": invoice.vehicle_no, "transporter_id": invoice.transporter_gstin,
+        "transporter_name": invoice.transporter_name, "trans_doc_no": invoice.lr_no, "trans_doc_date": invoice.lr_date,
+    })
+    ship = invoice.ship_to
+    if ship is not None:
+        data.update({
+            "transaction_type": 2, "to_address": ", ".join(p for p in [ship.address1, getattr(ship, "address2", "")] if p)[:120],
+            "to_place": ship.city[:50], "to_pincode": ship.pincode, "ship_to_state": ship.state_id,
+        })
+    taxes = {"cgst_value": invoice.cgst_amount, "sgst_value": invoice.sgst_amount,
+             "igst_value": invoice.igst_amount, "cess_value": invoice.cess_amount}
+    tax_total = sum(taxes.values(), ZERO)
+    lines = []
+    if invoice.job_work:
+        grouped = OrderedDict()
+        for r in invoice.job_work_returns.select_related("receipt_line__item__hsn", "receipt_line__item__uom", "invoice_line"):
+            item = r.receipt_line.item
+            row = grouped.setdefault(item.pk, {
+                "item": item.pk, "product_name": item.name[:100], "product_desc": item.code[:100],
+                "hsn_code": _goods_hsn(item), "qty": ZERO, "unit": item.uom.gst_uqc if item.uom_id else "NOS",
+                "taxable_value": ZERO, **_rates(invoice, r.invoice_line.gst_rate), "cess_rate": ZERO,
+            })
+            row["qty"] += r.qty
+            row["taxable_value"] += r.value
+        lines = list(grouped.values())
+        goods = sum((l["taxable_value"] for l in lines), ZERO)
+        data.update({"total_value": goods, "other_value": invoice.grand_total - tax_total,
+                     "total_inv_value": goods + invoice.grand_total,
+                     "remarks": "Customer's parts returned after job work, with job work invoice"})
+    else:
+        for line in invoice.lines.select_related("item__hsn", "item__uom"):
+            if line.item.hsn.is_service:
+                continue
+            lines.append({
+                "item": line.item_id, "product_name": (line.description or line.item.name)[:100], "product_desc": "",
+                "hsn_code": line.hsn_code, "qty": line.qty, "unit": line.uqc or "NOS", "taxable_value": line.taxable_value,
+                **_rates(invoice, line.gst_rate), "cess_rate": line.cess_rate,
+            })
+        goods = sum((l["taxable_value"] for l in lines), ZERO)
+        data.update({"total_value": goods, "other_value": invoice.grand_total - goods - tax_total,
+                     "total_inv_value": invoice.grand_total})
+    data.update(taxes)
+    data["lines"] = lines
+    return data
+
+
+def check(ewb):
+    """Rules the e-way bill system applies, checked here so the clerk gets a clear message."""
+    errors = {}
+    lines = list(ewb.lines.all())
+    if not lines:
+        errors["lines"] = "Add at least one item."
+    elif all(l.hsn_code.startswith("99") for l in lines):
+        errors["lines"] = "At least one item must have the HSN code of goods (not a 99... service code)."
+    for l in lines:
+        if not l.hsn_code or not l.hsn_code.isdigit():
+            errors["lines"] = f"Line {l.line_no}: give the HSN code of {l.product_name}."
+    line_sum = sum((l.taxable_value for l in lines), ZERO)
+    if abs(line_sum - ewb.total_value) > TOLERANCE:
+        errors["total_value"] = f"Taxable value {ewb.total_value} does not match the items ({line_sum})."
+    parts = ewb.total_value + ewb.cgst_value + ewb.sgst_value + ewb.igst_value + ewb.cess_value + ewb.other_value
+    if abs(parts - ewb.total_inv_value) > TOLERANCE:
+        errors["total_inv_value"] = f"Total {ewb.total_inv_value} should be taxable value + taxes + other ({parts})."
+    if ewb.trans_mode == "1" and not ewb.vehicle_no and not ewb.transporter_id:
+        errors["vehicle_no"] = "Give the vehicle number, or the transporter's GSTIN to let them fill it in."
+    if ewb.trans_mode in ("2", "3", "4") and not ewb.trans_doc_no:
+        errors["trans_doc_no"] = "Rail, air and ship need the transport document number."
+    if ewb.distance_km > 4000:
+        errors["distance_km"] = "Distance must be at most 4000 km."
+    if ewb.sub_supply_type == 1 and ewb.doc_type not in ("INV", "BIL"):
+        errors["doc_type"] = "A supply needs a tax invoice or bill of supply. For a challan choose the sub type Job work, Own use or Others."
+    if ewb.supply_type == "O" and ewb.sub_supply_type in (2, 6, 7):
+        errors["sub_supply_type"] = "This sub type is only for inward movement."
+    if ewb.invoice_id and getattr(getattr(ewb.invoice, "einvoice", None), "ewb_active", False):
+        errors["invoice"] = "This invoice already has an e-way bill made with its e-invoice."
+    if ewb.sub_supply_type == 8 and not ewb.sub_supply_desc:
+        errors["sub_supply_desc"] = "Describe the sub type when it is Others."
+    if not ewb.from_pincode or not ewb.to_pincode:
+        errors["to_pincode"] = "Both PIN codes are needed."
+    if ewb.invoice_id and ewb.invoice.status != "P":
+        errors["invoice"] = "The invoice must be posted first."
+    if ewb.invoice_id and EwayBill.objects.filter(invoice=ewb.invoice, status=EwayBill.Status.GENERATED).exclude(pk=ewb.pk).exists():
+        errors["invoice"] = "This invoice already has an active e-way bill."
+    if errors:
+        raise ValidationError(errors)
+
+
+def _num(value):
+    return float(_money(value))
+
+
+def _pin(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 999999
+
+
+def build(ewb):
+    """The request in the NIC e-way bill schema."""
+    body = {
+        "supplyType": ewb.supply_type, "subSupplyType": str(ewb.sub_supply_type), "subSupplyDesc": ewb.sub_supply_desc,
+        "docType": ewb.doc_type, "docNo": ewb.doc_no, "docDate": ewb.doc_date.strftime("%d/%m/%Y"),
+        "fromGstin": ewb.from_gstin, "fromTrdName": ewb.from_name, "fromAddr1": ewb.from_address[:120],
+        "fromPlace": ewb.from_place, "fromPincode": _pin(ewb.from_pincode),
+        "fromStateCode": int(ewb.from_state.code), "actFromStateCode": int(ewb.from_state.code),
+        "toGstin": ewb.to_gstin or "URP", "toTrdName": ewb.to_name, "toAddr1": ewb.to_address[:120],
+        "toPlace": ewb.to_place, "toPincode": _pin(ewb.to_pincode), "toStateCode": int(ewb.to_state.code),
+        "actToStateCode": int((ewb.ship_to_state or ewb.to_state).code),
+        "transactionType": ewb.transaction_type,
+        "totalValue": _num(ewb.total_value), "cgstValue": _num(ewb.cgst_value), "sgstValue": _num(ewb.sgst_value),
+        "igstValue": _num(ewb.igst_value), "cessValue": _num(ewb.cess_value), "cessNonAdvolValue": 0,
+        "otherValue": _num(ewb.other_value), "totInvValue": _num(ewb.total_inv_value),
+        "transMode": ewb.trans_mode, "transDistance": str(ewb.distance_km),
+        "transporterId": ewb.transporter_id.upper(), "transporterName": ewb.transporter_name,
+        "transDocNo": ewb.trans_doc_no, "transDocDate": ewb.trans_doc_date.strftime("%d/%m/%Y") if ewb.trans_doc_date else "",
+        "vehicleNo": _clean_vehicle(ewb.vehicle_no), "vehicleType": ewb.vehicle_type if ewb.vehicle_no else "",
+        "itemList": [
+            {
+                "productName": l.product_name, "productDesc": l.product_desc or l.product_name, "hsnCode": int(l.hsn_code),
+                "quantity": float(l.qty), "qtyUnit": l.unit or "NOS", "taxableAmount": _num(l.taxable_value),
+                "cgstRate": float(l.cgst_rate), "sgstRate": float(l.sgst_rate), "igstRate": float(l.igst_rate),
+                "cessRate": float(l.cess_rate), "cessNonadvol": 0,
+            }
+            for l in ewb.lines.all()
+        ],
+    }
+    return {k: v for k, v in body.items() if v not in ("", None)}
+
+
+@transaction.atomic
+def generate(ewb, *, user=None):
+    ewb = EwayBill.objects.select_for_update(of=("self",)).select_related("company", "from_state", "to_state", "ship_to_state", "invoice").get(pk=ewb.pk)
+    if ewb.status != EwayBill.Status.DRAFT:
+        raise ValidationError("This e-way bill has already been generated.")
+    check(ewb)
+    body = build(ewb)
+    ewb.request_payload = body
+    try:
+        result = get_provider().generate_bill(ewb.company.gstin, body)
+    except ProviderError as exc:
+        raise ValidationError(f"E-way bill not generated: {exc}")
+    ewb.status = EwayBill.Status.GENERATED
+    ewb.ewb_no, ewb.ewb_date, ewb.valid_until = result.ewb_no, result.ewb_date, result.valid_until
+    ewb.vehicle_no = _clean_vehicle(ewb.vehicle_no)
+    ewb.response, ewb.error = result.raw, ""
+    ewb.save()
+    audit.record("EWAYBILL", ewb, user=user, changes={"result": "generated", "ewb_no": ewb.ewb_no})
+    return ewb
+
+
+def check_cancellable(ewb):
+    if ewb.ewb_date and timezone.now() - ewb.ewb_date > CANCEL_WINDOW:
+        raise ValidationError(f"E-way bill {ewb.ewb_no} is more than 24 hours old and cannot be cancelled on the portal.")
+
+
+def check_invoice_cancellable(invoice):
+    for ewb in EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED):
+        check_cancellable(ewb)
+
+
+def cancel(ewb, *, reason_code=2, remarks="", user=None):
+    if ewb.status != EwayBill.Status.GENERATED:
+        raise ValidationError("Only a generated e-way bill can be cancelled.")
+    check_cancellable(ewb)
+    reason = EWB_CANCEL_REASONS.get(int(reason_code), "")
+    try:
+        result = get_provider().cancel_ewb(ewb.company.gstin, ewb.ewb_no, int(reason_code), remarks or reason)
+    except ProviderError as exc:
+        raise ValidationError(f"E-way bill not cancelled: {exc}")
+    ewb.status, ewb.cancelled_at = EwayBill.Status.CANCELLED, timezone.now()
+    ewb.cancel_reason = (f"{reason}: {remarks}" if remarks else reason)[:60]
+    ewb.response = {**ewb.response, "cancel": result}
+    ewb.save()
+    audit.record("EWAYBILL", ewb, user=user, changes={"result": "cancelled", "ewb_no": ewb.ewb_no})
+    return ewb
+
+
+def update_vehicle(ewb, *, vehicle_no, from_place, reason_code="1", reason_remarks="", trans_mode="1",
+                   trans_doc_no="", trans_doc_date=None, user=None):
+    if ewb.status != EwayBill.Status.GENERATED:
+        raise ValidationError("Only a generated e-way bill can have its vehicle changed.")
+    vehicle_no = _clean_vehicle(vehicle_no)
+    if not vehicle_no:
+        raise ValidationError({"vehicle_no": "Give the new vehicle number."})
+    details = {
+        "vehicleNo": vehicle_no, "fromPlace": from_place[:50], "fromState": int(ewb.from_state.code),
+        "reasonCode": str(reason_code), "reasonRem": (reason_remarks or VEHICLE_REASONS.get(str(reason_code), ""))[:50],
+        "transMode": trans_mode, "transDocNo": trans_doc_no,
+        "transDocDate": trans_doc_date.strftime("%d/%m/%Y") if trans_doc_date else "", "vehicleType": "R",
+    }
+    try:
+        result = get_provider().update_vehicle(ewb.company.gstin, ewb.ewb_no, details)
+    except ProviderError as exc:
+        raise ValidationError(f"Vehicle not updated: {exc}")
+    old = ewb.vehicle_no
+    ewb.vehicle_no, ewb.trans_mode = vehicle_no, trans_mode
+    if result.valid_until:
+        ewb.valid_until = result.valid_until
+    ewb.response = {**ewb.response, "vehicle": result.raw}
+    ewb.save()
+    audit.record("EWAYBILL", ewb, user=user, changes={"vehicle": [old, vehicle_no]})
+    return ewb
+
+
+def cancel_for_invoice(invoice, *, user=None):
+    """When an invoice is cancelled, its active stand-alone e-way bills go too."""
+    for ewb in EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED):
+        cancel(ewb, reason_code=2, remarks=f"Invoice {invoice.number} cancelled", user=user)

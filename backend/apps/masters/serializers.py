@@ -1,0 +1,216 @@
+from django.db import transaction
+from rest_framework import serializers
+
+from apps.core.base import CompanyScopedSerializer
+
+from .models import Hsn, HsnRate, Item, Location, Party, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+
+
+class UomSerializer(CompanyScopedSerializer):
+    class Meta:
+        model = Uom
+        fields = ["id", "code", "name", "gst_uqc", "decimals"]
+
+
+class HsnRateSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+
+    class Meta:
+        model = HsnRate
+        fields = ["id", "effective_from", "gst_rate", "cess_rate"]
+
+    def validate(self, attrs):
+        HsnRate(**{k: v for k, v in attrs.items() if k != "id"}).clean()
+        return attrs
+
+
+class HsnSerializer(CompanyScopedSerializer):
+    rates = HsnRateSerializer(many=True)
+    current_rate = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Hsn
+        fields = ["id", "code", "description", "is_service", "rates", "current_rate"]
+
+    def get_current_rate(self, obj):
+        from django.utils import timezone
+
+        rate = obj.rates.filter(effective_from__lte=timezone.localdate()).order_by("-effective_from").first()
+        return str(rate.gst_rate) if rate else None
+
+    def validate_rates(self, rates):
+        if not rates:
+            raise serializers.ValidationError("Add at least one GST rate.")
+        dates = [r["effective_from"] for r in rates]
+        if len(dates) != len(set(dates)):
+            raise serializers.ValidationError("Two rates have the same effective date.")
+        return rates
+
+    @transaction.atomic
+    def create(self, validated):
+        rates = validated.pop("rates")
+        hsn = Hsn.objects.create(**validated)
+        HsnRate.objects.bulk_create(HsnRate(hsn=hsn, **{k: v for k, v in r.items() if k != "id"}) for r in rates)
+        return hsn
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        rates = validated.pop("rates", None)
+        instance = super().update(instance, validated)
+        if rates is not None:
+            instance.rates.all().delete()
+            HsnRate.objects.bulk_create(
+                HsnRate(hsn=instance, **{k: v for k, v in r.items() if k != "id"}) for r in rates
+            )
+        return instance
+
+
+class LocationSerializer(CompanyScopedSerializer):
+    class Meta:
+        model = Location
+        fields = ["id", "code", "name", "is_active"]
+
+
+class ItemSerializer(CompanyScopedSerializer):
+    uom_code = serializers.CharField(source="uom.code", read_only=True)
+    hsn_code = serializers.CharField(source="hsn.code", read_only=True)
+    item_type_display = serializers.CharField(source="get_item_type_display", read_only=True)
+
+    class Meta:
+        model = Item
+        fields = [
+            "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
+            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "needs_inspection", "is_active",
+        ]
+
+
+class PartyAddressSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+    state_name = serializers.CharField(source="state.name", read_only=True)
+
+    class Meta:
+        model = PartyAddress
+        fields = ["id", "name", "gstin", "address1", "address2", "city", "state", "state_name", "pincode"]
+
+
+class SupplierGroupSerializer(CompanyScopedSerializer):
+    class Meta:
+        model = SupplierGroup
+        fields = ["id", "name", "is_active"]
+
+
+class PartyCategorySerializer(CompanyScopedSerializer):
+    class Meta:
+        model = PartyCategory
+        fields = ["id", "name", "is_active"]
+
+
+class PartyDocumentSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    uploaded_by_name = serializers.CharField(source="uploaded_by.username", read_only=True, default="")
+
+    class Meta:
+        model = PartyDocument
+        fields = ["id", "kind", "kind_display", "original_name", "remarks", "uploaded_by_name", "created_at"]
+
+
+SUPPLIER_FIELDS = [
+    "supplier_group", "supplier_group_name", "category", "category_name", "organisation_type", "organisation_other",
+    "msme", "udyam_no", "landline", "website", "contact_designation", "contact2_name", "contact2_designation",
+    "contact2_phone", "contact2_email", "factory_address1", "factory_address2", "factory_city", "factory_state",
+    "factory_pincode", "quality_certification", "bank_account_name", "bank_account_no", "bank_name", "bank_branch",
+    "bank_ifsc", "approval_status", "approval_status_display", "registration_no", "approved_items", "yearly_audit",
+    "approval_remarks", "approved_by_name", "approved_at", "documents",
+]
+
+
+class PartySerializer(CompanyScopedSerializer):
+    addresses = PartyAddressSerializer(many=True, required=False)
+    state_name = serializers.CharField(source="state.name", read_only=True)
+    state_code = serializers.CharField(source="state.code", read_only=True)
+    registration_display = serializers.CharField(source="get_registration_display", read_only=True)
+    party_type_display = serializers.CharField(source="get_party_type_display", read_only=True)
+    supplier_group_name = serializers.CharField(source="supplier_group.name", read_only=True, default="")
+    category_name = serializers.CharField(source="category.name", read_only=True, default="")
+    approval_status_display = serializers.CharField(source="get_approval_status_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
+    documents = PartyDocumentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Party
+        fields = [
+            "id", "code", "name", "party_type", "party_type_display", "registration", "registration_display",
+            "gstin", "pan", "address1", "address2", "city", "state", "state_name", "state_code", "pincode",
+            "contact_person", "phone", "email", "vendor_code", "credit_days", "credit_limit", "is_active",
+            "ledger", "addresses", *SUPPLIER_FIELDS,
+        ]
+        # Approval is changed only through the approve action, by someone with the right.
+        read_only_fields = ["ledger", "approval_status", "registration_no", "approved_by", "approved_at", "approval_remarks"]
+
+    def validate(self, attrs):
+        for key in ("bank_ifsc", "udyam_no", "pan", "gstin"):
+            if attrs.get(key):
+                attrs[key] = attrs[key].strip().upper()
+        return super().validate(attrs)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is not None and not (user.has_perm("masters.change_party") or user.has_perm("masters.approve_party")):
+            for key in ("bank_account_no", "bank_ifsc", "bank_name", "bank_account_name", "bank_branch"):
+                if data.get(key):
+                    data[key] = ""
+        return data
+
+    @transaction.atomic
+    def create(self, validated):
+        addresses = validated.pop("addresses", [])
+        if validated.get("party_type") in (Party.PartyType.SUPPLIER, Party.PartyType.BOTH):
+            validated["approval_status"] = Party.Approval.PENDING  # new suppliers wait for purchase approval
+        party = Party.objects.create(**validated)
+        self._save_addresses(party, addresses)
+        return party
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        addresses = validated.pop("addresses", None)
+        # A supplier whose bank account changes, or a customer that becomes a supplier, goes back for approval.
+        was_supplier = instance.party_type in (Party.PartyType.SUPPLIER, Party.PartyType.BOTH)
+        now_supplier = validated.get("party_type", instance.party_type) in (Party.PartyType.SUPPLIER, Party.PartyType.BOTH)
+        bank_changed = any(k in validated and validated[k] != getattr(instance, k)
+                           for k in ("bank_account_no", "bank_ifsc", "bank_name"))
+        if now_supplier and instance.approval_status == Party.Approval.APPROVED and (not was_supplier or (bank_changed and instance.bank_account_no)):
+            validated["approval_status"] = Party.Approval.PENDING
+            validated["approval_remarks"] = ("Bank details changed" if was_supplier else "Became a supplier") + "; approve again."
+        instance = super().update(instance, validated)
+        if addresses is not None:
+            self._save_addresses(instance, addresses)
+        return instance
+
+    def _save_addresses(self, party, addresses):
+        keep = []
+        for data in addresses:
+            pk = data.pop("id", None)
+            obj = party.addresses.filter(pk=pk).first() if pk else None
+            if obj is None:
+                obj = PartyAddress(party=party, company=party.company)
+            for k, v in data.items():
+                setattr(obj, k, v)
+            obj.full_clean(exclude=["party", "company"])
+            obj.save()
+            keep.append(obj.pk)
+        party.addresses.exclude(pk__in=keep).delete()
+
+
+class PartyItemSerializer(CompanyScopedSerializer):
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+
+    class Meta:
+        model = PartyItem
+        fields = [
+            "id", "party", "party_name", "item", "item_code", "item_name", "customer_item_code",
+            "customer_item_name", "rate", "discount_pct", "valid_from",
+        ]

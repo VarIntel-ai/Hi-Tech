@@ -1,0 +1,179 @@
+import { RiArchive2Line, RiFileExcel2Line, RiLineChartLine, RiRoadMapLine } from '@remixicon/react'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { api, qs } from '../../api/client'
+import type { Party } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+} from '../../components/ui'
+import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+
+function toCsv(rows: Record<string, unknown>[], filename: string) {
+  if (!rows.length) return
+  const cols = Object.keys(rows[0])
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const text = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+interface PlanRow {
+  di: number; di_line: number; party: number; party_name: string; di_date: string; di_no: string; removal_at: string | null; unload_time: string
+  item: number; item_code: string; item_name: string; uom: string; di_qty: string; packed_qty: string; invoiced_qty: string; balance_qty: string; free_stock: string
+}
+
+/** Legacy S5032: DI quantity against what is packed and invoiced, with free stock, in despatch order. */
+export function DespatchPlanning() {
+  const { can } = useSession()
+  const [from, setFrom] = useState(firstOfMonth())
+  const [to, setTo] = useState(today())
+  const [partyId, setPartyId] = useState<number | null>(null)
+  const [pending, setPending] = useState(true)
+  const plan = useQuery({
+    queryKey: ['/despatch/planning', from, to, partyId, pending],
+    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`),
+  })
+  const rows = plan.data ?? []
+  const sum = (k: keyof PlanRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
+  return (
+    <div>
+      <PageHeader title="Despatch planning" code="S5032" icon={RiRoadMapLine}
+        description="What customers asked for (DI), what is packed and invoiced, what is still to go, and whether free stock covers it. Earliest despatch time first.">
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `despatch-plan-${from}-${to}.csv`)}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={plan.error} />
+      <Card flush>
+        <FilterBar>
+          <InlineField label="DI from"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+          <div className="w-72"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
+          <Checkbox label="Pending only" checked={pending} onChange={setPending} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr>
+              <Th>Despatch by</Th><Th>Customer</Th><Th>DI no.</Th><Th>DI date</Th><Th className="min-w-[200px]">Item</Th>
+              <Th align="right">DI qty</Th><Th align="right">Packed</Th><Th align="right">Invoiced</Th><Th align="right">To pack</Th><Th align="right">Free stock</Th><Th />
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const short = Number(r.balance_qty) > 0 && Number(r.free_stock) < Number(r.balance_qty)
+                return (
+                  <Tr key={r.di_line}>
+                    <Td className="whitespace-nowrap">{r.removal_at ? dateTime(r.removal_at) : <span className="text-text-sub-600">{r.unload_time || '—'}</span>}</Td>
+                    <Td>{r.party_name}</Td>
+                    <Td strong>{r.di_no}</Td>
+                    <Td className="whitespace-nowrap">{date(r.di_date)}</Td>
+                    <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                    <Td align="right" className="tabular-nums">{qty(r.di_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{qty(r.packed_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{qty(r.invoiced_qty)}</Td>
+                    <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
+                    <Td align="right" className={cn('tabular-nums', short && 'font-medium text-error-base')} title={short ? 'Free stock does not cover the quantity still to pack' : undefined}>{qty(r.free_stock)}</Td>
+                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={`/despatch/packing-lists/new?party=${r.party}`}>Pack</ButtonLink>}</Td>
+                  </Tr>
+                )
+              })}
+              {!plan.isLoading && rows.length === 0 && <EmptyRow colSpan={11} icon={RiRoadMapLine}>{pending ? 'Nothing pending: every DI in this period is packed.' : 'No DI in this period.'}</EmptyRow>}
+            </tbody>
+            {rows.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={5}>Total</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('di_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('packed_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('invoiced_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('balance_qty'))}</Tf>
+                <Tf colSpan={2} />
+              </tr></tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+interface PerfRow {
+  party: number; party_name: string; item: number; item_code: string; item_name: string; uom: string; scheduled_qty: string; despatched_qty: string
+  balance_qty: string; excess_qty: string; achieved_pct: string | null; despatched_value: string; tentative_1: string; tentative_2: string
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** Legacy S5006 Sale Schedule Performance: monthly schedule against posted invoices. */
+export function SchedulePerformance() {
+  const now = new Date()
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [partyId, setPartyId] = useState<number | null>(null)
+  const [pendingOnly, setPendingOnly] = useState(false)
+  const perf = useQuery({
+    queryKey: ['/despatch/schedule-performance', year, month, partyId],
+    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`),
+  })
+  const rows = (perf.data ?? []).filter((r) => !pendingOnly || Number(r.balance_qty) > 0)
+  const sum = (k: keyof PerfRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
+  const sched = sum('scheduled_qty')
+  return (
+    <div>
+      <PageHeader title="Schedule performance" code="S5006" icon={RiLineChartLine}
+        description="How much of each customer's monthly schedule was despatched (posted invoices in that month).">
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `schedule-performance-${year}-${month}.csv`)}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={perf.error} />
+      <Card flush>
+        <FilterBar>
+          <Select aria-label="Month" className="w-40" value={month} onChange={(v) => setMonth(Number(v))} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
+          <TextInput aria-label="Year" type="number" className="w-28" value={String(year)} onChange={(v) => setYear(Number(v) || now.getFullYear())} />
+          <div className="w-72"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
+          <Checkbox label="Pending only" checked={pendingOnly} onChange={setPendingOnly} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr>
+              <Th>Customer</Th><Th className="min-w-[200px]">Item</Th><Th align="right">Scheduled</Th><Th align="right">Despatched</Th><Th align="right">Balance</Th>
+              <Th align="right">Excess</Th><Th align="right">Achieved</Th><Th align="right">Value despatched</Th><Th align="right">Next 2 months (tent.)</Th>
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
+                return (
+                  <Tr key={`${r.party}-${r.item}`}>
+                    <Td>{r.party_name}</Td>
+                    <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                    <Td align="right" className="tabular-nums">{qty(r.scheduled_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{qty(r.despatched_qty)}</Td>
+                    <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{Number(r.excess_qty) ? qty(r.excess_qty) : ''}</Td>
+                    <Td align="right" className={cn('tabular-nums', pct != null && (pct >= 100 ? 'text-success-base' : pct < 50 ? 'text-error-base' : 'text-warning-base'))}>{pct == null ? '—' : `${pct}%`}</Td>
+                    <Td align="right" className="tabular-nums">{money(r.despatched_value)}</Td>
+                    <Td align="right" muted className="tabular-nums">{qty(r.tentative_1)} / {qty(r.tentative_2)}</Td>
+                  </Tr>
+                )
+              })}
+              {!perf.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiLineChartLine}>No schedule entered for this month.</EmptyRow>}
+            </tbody>
+            {rows.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={2}>Total</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sched)}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('despatched_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('balance_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{qty(sum('excess_qty'))}</Tf>
+                <Tf align="right" className="tabular-nums">{sched ? `${((sum('despatched_qty') * 100) / sched).toFixed(1)}%` : ''}</Tf>
+                <Tf align="right" className="tabular-nums">{money(sum('despatched_value'))}</Tf>
+                <Tf />
+              </tr></tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}

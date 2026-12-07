@@ -1,0 +1,367 @@
+import {
+  RiAddLine, RiArrowLeftLine, RiBankLine, RiBuilding2Line, RiCheckboxCircleLine, RiCloseCircleLine, RiContactsLine, RiDeleteBinLine,
+  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiSaveLine, RiSearchLine, RiUpload2Line,
+} from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
+import type { NamedRow, Party } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { useStates } from '../../components/MasterScreen'
+import {
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Modal,
+  Notice, PageHeader, Pager, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { dateTime } from '../../format'
+
+const ORG_TYPES = [
+  { value: 'PUB', label: 'Public Ltd.' }, { value: 'PVT', label: 'Pvt. Ltd.' }, { value: 'PART', label: 'Partnership' },
+  { value: 'LLP', label: 'LLP' }, { value: 'PROP', label: 'Proprietorship' }, { value: 'OTH', label: 'Other' },
+]
+const MSME = [{ value: 'MICRO', label: 'Micro' }, { value: 'SMALL', label: 'Small' }, { value: 'MEDIUM', label: 'Medium' }]
+const REGISTRATION = [
+  { value: 'REG', label: 'Registered (regular)' }, { value: 'COM', label: 'Composition' }, { value: 'URP', label: 'Unregistered' },
+  { value: 'SEZ', label: 'SEZ unit / developer' }, { value: 'OVS', label: 'Overseas' },
+]
+const APPROVAL = [
+  { value: 'P', label: 'Pending approval' }, { value: 'A', label: 'Approved' }, { value: 'R', label: 'Not approved' }, { value: 'B', label: 'Blocked' },
+]
+const DOC_KINDS = [
+  { value: 'FORM', label: 'Vendor registration form' }, { value: 'CHQ', label: 'Cancelled cheque' }, { value: 'GST', label: 'GST certificate' },
+  { value: 'PAN', label: 'PAN card' }, { value: 'MSME', label: 'MSME / Udyam certificate' }, { value: 'QC', label: 'Quality certificate' },
+  { value: 'AGR', label: 'Agreement' }, { value: 'OTH', label: 'Other' },
+]
+/** Approval status → badge colour key. */
+const BADGE: Record<string, string> = { P: 'PENDING', A: 'A', R: 'FAILED', B: 'X' }
+const IMPORT_KEY = 'supplier-import'
+
+function useLists() {
+  const groups = useQuery({ queryKey: ['/masters/supplier-groups'], queryFn: () => api<NamedRow[]>('/masters/supplier-groups/?is_active=true') })
+  const categories = useQuery({ queryKey: ['/masters/party-categories'], queryFn: () => api<NamedRow[]>('/masters/party-categories/?is_active=true') })
+  return {
+    groups: (groups.data ?? []).map((g) => ({ value: g.id, label: g.name })),
+    categories: (categories.data ?? []).map((c) => ({ value: c.id, label: c.name })),
+  }
+}
+
+/** Read a filled PUR-F-01 and open a new supplier with its details. */
+function ImportButton() {
+  const navigate = useNavigate()
+  const input = useRef<HTMLInputElement>(null)
+  const read = useMutation({
+    mutationFn: (file: File) => {
+      const data = new FormData()
+      data.append('file', file)
+      return api<{ fields: Partial<Party>; warnings: string[] }>('/masters/parties/import-vendor-form/', { method: 'POST', body: data })
+    },
+    onSuccess: (res, file) => {
+      sessionStorage.setItem(IMPORT_KEY, JSON.stringify({ ...res, filename: file.name }))
+      navigate('/purchase/suppliers/new?import=1')
+    },
+  })
+  return (
+    <>
+      <input ref={input} type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) read.mutate(f); e.target.value = '' }} />
+      <Button icon={RiUpload2Line} onClick={() => input.current?.click()} disabled={read.isPending}>{read.isPending ? 'Reading…' : 'Import filled form'}</Button>
+      {read.error && <ErrorBanner error={read.error} />}
+    </>
+  )
+}
+
+export function SupplierList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const lists = useLists()
+  const [search, setSearch] = useState('')
+  const [approval, setApproval] = useState('')
+  const [group, setGroup] = useState('')
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
+    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`),
+    placeholderData: keepPreviousData,
+  })
+  return (
+    <div>
+      <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval.">
+        <Button icon={RiFileExcel2Line} onClick={() => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx')}>Blank vendor form</Button>
+        {can('masters.add_party') && <ImportButton />}
+        {can('masters.add_party') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/suppliers/new">New supplier</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" placeholder="Code, name, GSTIN, city, registration no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <Select aria-label="Approval" className="w-48" value={approval} placeholder="Any approval" options={APPROVAL} onChange={(v) => { setApproval(v); setPage(1) }} />
+          <Select aria-label="Group" className="w-80" value={group} placeholder="All groups" options={lists.groups} onChange={(v) => { setGroup(v); setPage(1) }} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Code</Th><Th>Name</Th><Th>Group</Th><Th>Category</Th><Th>GSTIN</Th><Th>MSME</Th><Th align="right">Credit days</Th><Th>Approval</Th></tr></thead>
+            <tbody>
+              {(list.data?.results ?? []).map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/purchase/suppliers/${r.id}`)}>
+                  <Td strong>{r.code}</Td><Td>{r.name}</Td><Td muted>{r.supplier_group_name}</Td><Td muted>{r.category_name}</Td>
+                  <Td className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</Td>
+                  <Td muted className="capitalize">{r.msme?.toLowerCase()}</Td>
+                  <Td align="right">{r.credit_days || 'Advance'}</Td>
+                  <Td><StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} /></Td>
+                </Tr>
+              ))}
+              {list.data?.results.length === 0 && <EmptyRow colSpan={8} icon={RiBuilding2Line}>No suppliers found.</EmptyRow>}
+            </tbody>
+          </Table>
+          {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="suppliers" />}
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+type Form = Partial<Party>
+
+const blank = (): Form => ({
+  party_type: 'S', registration: 'REG', credit_days: 30, credit_limit: '0', is_active: true, addresses: [], state: null,
+  code: '', name: '', gstin: '', pan: '', address1: '', address2: '', city: '', pincode: '', contact_person: '', phone: '', email: '',
+  vendor_code: '', organisation_type: '', organisation_other: '', msme: '', udyam_no: '', landline: '', website: '',
+  contact_designation: '', contact2_name: '', contact2_designation: '', contact2_phone: '', contact2_email: '',
+  factory_address1: '', factory_address2: '', factory_city: '', factory_state: null, factory_pincode: '', quality_certification: '',
+  bank_account_name: '', bank_account_no: '', bank_name: '', bank_branch: '', bank_ifsc: '', supplier_group: null, category: null,
+})
+
+export function SupplierEditor() {
+  const { id } = useParams()
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { can } = useSession()
+  const states = useStates()
+  const lists = useLists()
+  const [form, setForm] = useState<Form>(blank)
+  const [notice, setNotice] = useState('')
+  const [warnings, setWarnings] = useState<string[]>([])
+  const [importFile, setImportFile] = useState('')
+  const [approving, setApproving] = useState(false)
+
+  const party = useQuery({ queryKey: ['/masters/parties', id], queryFn: () => api<Party>(`/masters/parties/${id}/`), enabled: !isNew })
+  useEffect(() => { if (party.data) setForm({ ...party.data }) }, [party.data])
+  // Details read from an imported vendor form
+  useEffect(() => {
+    if (!isNew) return
+    const raw = sessionStorage.getItem(IMPORT_KEY)
+    if (!raw) return
+    sessionStorage.removeItem(IMPORT_KEY)
+    const data = JSON.parse(raw) as { fields: Form; warnings: string[]; filename: string }
+    setForm((f) => ({ ...f, ...data.fields }))
+    setWarnings(data.warnings)
+    setImportFile(data.filename)
+  }, [isNew])
+
+  const editable = isNew ? can('masters.add_party') : can('masters.change_party')
+  const set = (patch: Form) => setForm((f) => ({ ...f, ...patch }))
+  const stateOptions = (states.data ?? []).map((s) => ({ value: s.id, label: `${s.code} - ${s.name}` }))
+
+  const save = useMutation({
+    mutationFn: () => {
+      const { documents: _d, ...body } = form
+      return isNew ? api<Party>('/masters/parties/', { method: 'POST', json: body }) : api<Party>(`/masters/parties/${id}/`, { method: 'PUT', json: body })
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['/masters/parties', String(saved.id)], saved)
+      void queryClient.invalidateQueries({ queryKey: ['/masters/parties'] })
+      setNotice(isNew ? `Supplier ${saved.code} saved. It waits for approval by the purchase head.` : 'Saved.')
+      setWarnings([])
+      if (isNew) navigate(`/purchase/suppliers/${saved.id}`, { replace: true })
+    },
+  })
+
+  if (!isNew && party.isLoading) return <Loading />
+  const err = save.error
+  const p = party.data
+  const f = (name: keyof Party) => fieldError(err, name)
+
+  return (
+    <div>
+      <PageHeader title={isNew ? 'New supplier' : `${p?.code} - ${p?.name}`} code="S1014S" icon={RiBuilding2Line}
+        description="Details as on the vendor registration form PUR-F-01."
+        badge={p ? <StatusBadge status={BADGE[p.approval_status ?? 'A']} label={p.approval_status_display} /> : undefined}>
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/suppliers">List</ButtonLink>
+        {p && <Button icon={RiDownload2Line} onClick={() => void downloadFile(`/masters/parties/vendor-form/?party=${p.id}`, `Vendor-registration-${p.code}.xlsx`)}>Download filled form</Button>}
+        {p && can('masters.approve_party') && <Button icon={RiCheckboxCircleLine} onClick={() => setApproving(true)}>Approval</Button>}
+        {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}
+      </PageHeader>
+      <ErrorBanner error={err} />
+      {notice && !err && <Notice tone="success">{notice}</Notice>}
+      {importFile && (
+        <Notice tone="warning">
+          Filled in from {importFile}. Check the details and press Save; then attach the form under Documents.
+          {warnings.length > 0 && <ul className="m-0 mt-1 pl-5">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+        </Notice>
+      )}
+      {p?.approval_status === 'B' || p?.approval_status === 'R' ? <Notice tone="warning">{p.approval_status_display}: {p.approval_remarks}. Purchase orders to this supplier can't be authorised.</Notice> : null}
+
+      <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
+        <Card title="Company" icon={RiBuilding2Line}>
+          <FormGrid>
+            <Field label="Code" required error={f('code')}><TextInput value={form.code} maxLength={20} onChange={(v) => set({ code: v.toUpperCase() })} /></Field>
+            <Field label="Name of supplier" required wide error={f('name')}><TextInput value={form.name} maxLength={200} onChange={(v) => set({ name: v })} /></Field>
+            <Field label="Type"><Select value={form.party_type ?? 'S'} options={[{ value: 'S', label: 'Supplier' }, { value: 'B', label: 'Customer and supplier' }]} onChange={(v) => set({ party_type: v as 'S' | 'B' })} /></Field>
+            <Field label="Supplier group" error={f('supplier_group')}><Select value={form.supplier_group ?? ''} placeholder="Choose" options={lists.groups} onChange={(v) => set({ supplier_group: v ? Number(v) : null })} /></Field>
+            <Field label="Category" error={f('category')}><Select value={form.category ?? ''} placeholder="Choose" options={lists.categories} onChange={(v) => set({ category: v ? Number(v) : null })} /></Field>
+            <Field label="Type of organisation"><Select value={form.organisation_type ?? ''} placeholder="Choose" options={ORG_TYPES} onChange={(v) => set({ organisation_type: v as Party['organisation_type'] })} /></Field>
+            {form.organisation_type === 'OTH' && <Field label="Other (say what)" error={f('organisation_other')}><TextInput value={form.organisation_other} maxLength={60} onChange={(v) => set({ organisation_other: v })} /></Field>}
+            <Field label="GST registration" error={f('registration')}><Select value={form.registration ?? 'REG'} options={REGISTRATION} onChange={(v) => set({ registration: v as Party['registration'] })} /></Field>
+            <Field label="GSTIN" error={f('gstin')}><TextInput value={form.gstin} maxLength={15} onChange={(v) => set({ gstin: v.toUpperCase(), pan: form.pan || (v.length === 15 ? v.slice(2, 12).toUpperCase() : '') })} /></Field>
+            <Field label="PAN" error={f('pan')}><TextInput value={form.pan} maxLength={10} onChange={(v) => set({ pan: v.toUpperCase() })} /></Field>
+            <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
+            {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
+            <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days} onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
+            <Field label="Quality certification" wide hint="E.g. ISO 9001:2015, IATF 16949"><TextInput value={form.quality_certification} maxLength={200} onChange={(v) => set({ quality_certification: v })} /></Field>
+            <Field label="Website"><TextInput value={form.website} maxLength={100} onChange={(v) => set({ website: v })} /></Field>
+            <div className="flex items-end pb-1.5"><Checkbox label="Active" checked={Boolean(form.is_active)} onChange={(v) => set({ is_active: v })} /></div>
+          </FormGrid>
+        </Card>
+
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <Card title="Communication & billing address" icon={RiMapPinLine}>
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Address line 1" wide required error={f('address1')}><TextInput value={form.address1} maxLength={100} onChange={(v) => set({ address1: v })} /></Field>
+              <Field label="Address line 2" wide><TextInput value={form.address2} maxLength={100} onChange={(v) => set({ address2: v })} /></Field>
+              <Field label="City" required error={f('city')}><TextInput value={form.city} maxLength={60} onChange={(v) => set({ city: v })} /></Field>
+              <Field label="PIN code" error={f('pincode')}><TextInput value={form.pincode} maxLength={6} onChange={(v) => set({ pincode: v })} /></Field>
+              <Field label="State" required error={f('state')}><Select value={form.state ?? ''} placeholder="Choose" options={stateOptions} onChange={(v) => set({ state: v ? Number(v) : null })} /></Field>
+              <Field label="Landline"><TextInput value={form.landline} maxLength={20} onChange={(v) => set({ landline: v })} /></Field>
+            </FormGrid>
+          </Card>
+          <Card title="Factory address" icon={RiMapPinLine} description="Leave blank when it is the same as the billing address">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Address line 1" wide><TextInput value={form.factory_address1} maxLength={100} onChange={(v) => set({ factory_address1: v })} /></Field>
+              <Field label="Address line 2" wide><TextInput value={form.factory_address2} maxLength={100} onChange={(v) => set({ factory_address2: v })} /></Field>
+              <Field label="City"><TextInput value={form.factory_city} maxLength={60} onChange={(v) => set({ factory_city: v })} /></Field>
+              <Field label="PIN code" error={f('factory_pincode')}><TextInput value={form.factory_pincode} maxLength={6} onChange={(v) => set({ factory_pincode: v })} /></Field>
+              <Field label="State"><Select value={form.factory_state ?? ''} placeholder="Same" options={stateOptions} onChange={(v) => set({ factory_state: v ? Number(v) : null })} /></Field>
+            </FormGrid>
+          </Card>
+        </div>
+
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <Card title="Contact persons" icon={RiContactsLine}>
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Contact 1 name"><TextInput value={form.contact_person} maxLength={100} onChange={(v) => set({ contact_person: v })} /></Field>
+              <Field label="Designation"><TextInput value={form.contact_designation} maxLength={60} onChange={(v) => set({ contact_designation: v })} /></Field>
+              <Field label="Contact no."><TextInput value={form.phone} maxLength={20} onChange={(v) => set({ phone: v })} /></Field>
+              <Field label="Email" error={f('email')}><TextInput value={form.email} onChange={(v) => set({ email: v })} /></Field>
+              <Field label="Contact 2 name"><TextInput value={form.contact2_name} maxLength={100} onChange={(v) => set({ contact2_name: v })} /></Field>
+              <Field label="Designation"><TextInput value={form.contact2_designation} maxLength={60} onChange={(v) => set({ contact2_designation: v })} /></Field>
+              <Field label="Contact no."><TextInput value={form.contact2_phone} maxLength={20} onChange={(v) => set({ contact2_phone: v })} /></Field>
+              <Field label="Email" error={f('contact2_email')}><TextInput value={form.contact2_email} onChange={(v) => set({ contact2_email: v })} /></Field>
+            </FormGrid>
+          </Card>
+          <Card title="Bank details" icon={RiBankLine} description="Check against the cancelled cheque">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Account name" wide><TextInput value={form.bank_account_name} maxLength={100} onChange={(v) => set({ bank_account_name: v })} /></Field>
+              <Field label="Account no." error={f('bank_account_no')}><TextInput value={form.bank_account_no} maxLength={20} onChange={(v) => set({ bank_account_no: v.replace(/\s/g, '') })} /></Field>
+              <Field label="IFSC" error={f('bank_ifsc')}><TextInput value={form.bank_ifsc} maxLength={11} onChange={(v) => set({ bank_ifsc: v.toUpperCase() })} /></Field>
+              <Field label="Bank name"><TextInput value={form.bank_name} maxLength={100} onChange={(v) => set({ bank_name: v })} /></Field>
+              <Field label="Branch"><TextInput value={form.bank_branch} maxLength={100} onChange={(v) => set({ bank_branch: v })} /></Field>
+            </FormGrid>
+          </Card>
+        </div>
+      </fieldset>
+
+      {p && (
+        <div className="mt-6 grid items-start gap-6 lg:grid-cols-2">
+          <Card title="Approval" icon={RiCheckboxCircleLine} description="Page 2 of the vendor form, filled by purchase">
+            <Facts items={[
+              ['Status', p.approval_status_display],
+              ['Registration no.', p.registration_no || '—'],
+              ['Items approved', p.approved_items || '—'],
+              ['Yearly audit', p.yearly_audit ? 'Required' : 'Not required'],
+              ...(p.approval_remarks ? [['Remarks', p.approval_remarks] as [string, string]] : []),
+              ...(p.approved_at ? [['Decided', `${p.approved_by_name}, ${dateTime(p.approved_at)}`] as [string, string]] : []),
+            ]} />
+          </Card>
+          <Documents party={p} />
+        </div>
+      )}
+      {approving && p && <ApproveDialog party={p} onClose={() => setApproving(false)} onDone={() => { setApproving(false); void queryClient.invalidateQueries({ queryKey: ['/masters/parties'] }) }} />}
+    </div>
+  )
+}
+
+function ApproveDialog({ party, onClose, onDone }: { party: Party; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({
+    approval_status: party.approval_status === 'P' ? 'A' : party.approval_status ?? 'A', registration_no: party.registration_no ?? '',
+    approved_items: party.approved_items ?? '', yearly_audit: Boolean(party.yearly_audit), approval_remarks: party.approval_remarks ?? '',
+  })
+  const set = (p: Partial<typeof f>) => setF({ ...f, ...p })
+  const m = useMutation({ mutationFn: () => api(`/masters/parties/${party.id}/approve/`, { method: 'POST', json: f }), onSuccess: onDone })
+  const icon = f.approval_status === 'A' ? RiCheckboxCircleLine : f.approval_status === 'B' ? RiForbidLine : RiCloseCircleLine
+  return (
+    <Modal title={`Approval of ${party.name}`} icon={icon} onClose={onClose}
+      description="Approve after the trial order and audit; block a supplier you must not buy from."
+      footer={<><Button onClick={onClose}>Back</Button>
+        <Button tone={f.approval_status === 'A' ? 'primary' : 'danger'} disabled={m.isPending} onClick={() => m.mutate()}>{m.isPending ? 'Saving…' : 'Save decision'}</Button></>}>
+      <ErrorBanner error={m.error} />
+      <FormGrid>
+        <Field label="Decision"><Select value={f.approval_status} options={APPROVAL} onChange={(v) => set({ approval_status: v as 'A' })} /></Field>
+        <Field label="Supplier registration no." error={fieldError(m.error, 'registration_no')}><TextInput value={f.registration_no} maxLength={30} onChange={(v) => set({ registration_no: v })} /></Field>
+        <Field label="Items approved from supplier" wide><TextArea value={f.approved_items} rows={2} onChange={(v) => set({ approved_items: v })} /></Field>
+        <Field label="Remarks / reason" wide error={fieldError(m.error, 'approval_remarks')}><TextInput value={f.approval_remarks} maxLength={200} onChange={(v) => set({ approval_remarks: v })} /></Field>
+        <div className="flex items-end pb-1.5"><Checkbox label="Yearly audit required" checked={f.yearly_audit} onChange={(v) => set({ yearly_audit: v })} /></div>
+      </FormGrid>
+    </Modal>
+  )
+}
+
+function Documents({ party }: { party: Party }) {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const input = useRef<HTMLInputElement>(null)
+  const [kind, setKind] = useState('FORM')
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['/masters/parties', String(party.id)] })
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      const data = new FormData()
+      data.append('file', file)
+      data.append('kind', kind)
+      return api(`/masters/parties/${party.id}/documents/`, { method: 'POST', body: data })
+    },
+    onSuccess: refresh,
+  })
+  const remove = useMutation({ mutationFn: (doc: number) => api(`/masters/parties/${party.id}/documents/${doc}/`, { method: 'DELETE' }), onSuccess: refresh })
+  const docs = party.documents ?? []
+  return (
+    <Card title="Documents" icon={RiFileList3Line} description="Vendor form, cancelled cheque, GST, PAN, MSME and quality certificates">
+      <ErrorBanner error={upload.error ?? remove.error} />
+      {docs.length > 0 ? (
+        <Table dense>
+          <thead><tr><Th>Document</Th><Th>File</Th><Th>Added</Th><Th /></tr></thead>
+          <tbody>
+            {docs.map((d) => (
+              <Tr key={d.id}>
+                <Td strong>{d.kind_display}</Td>
+                <Td className="max-w-[200px] truncate">{d.original_name}</Td>
+                <Td muted className="whitespace-nowrap text-paragraph-xs">{dateTime(d.created_at)}{d.uploaded_by_name && ` · ${d.uploaded_by_name}`}</Td>
+                <Td className="whitespace-nowrap">
+                  <IconButton icon={RiEyeLine} label="Open" onClick={() => void openFile(`/masters/parties/${party.id}/documents/${d.id}/`)} />
+                  {can('masters.delete_party') && <IconButton icon={RiDeleteBinLine} tone="danger" label="Remove" onClick={() => remove.mutate(d.id)} />}
+                </Td>
+              </Tr>
+            ))}
+          </tbody>
+        </Table>
+      ) : <p className="py-3 text-paragraph-sm text-text-sub-600">Nothing attached yet.</p>}
+      {can('masters.change_party') && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Select aria-label="Document type" className="w-64" value={kind} options={DOC_KINDS} onChange={setKind} />
+          <input ref={input} type="file" hidden accept=".pdf,.jpg,.jpeg,.png,.xlsx,.xls,.doc,.docx"
+            onChange={(e) => { const file = e.target.files?.[0]; if (file) upload.mutate(file); e.target.value = '' }} />
+          <Button size="xsmall" icon={RiUpload2Line} onClick={() => input.current?.click()} disabled={upload.isPending}>{upload.isPending ? 'Uploading…' : 'Attach file'}</Button>
+        </div>
+      )}
+    </Card>
+  )
+}

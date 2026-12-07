@@ -1,0 +1,40 @@
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+from rest_framework import exceptions
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.throttling import SimpleRateThrottle
+
+
+def token_expired(token):
+    hours = settings.AUTH_TOKEN_HOURS
+    return bool(hours) and token.created < timezone.now() - timedelta(hours=hours)
+
+
+class ExpiringTokenAuthentication(TokenAuthentication):
+    """A login lasts AUTH_TOKEN_HOURS; after that the user signs in again."""
+
+    def authenticate_credentials(self, key):
+        user, token = super().authenticate_credentials(key)
+        if token_expired(token):
+            token.delete()
+            raise exceptions.AuthenticationFailed("Your session has expired. Sign in again.")
+        return user, token
+
+
+class LoginThrottle(SimpleRateThrottle):
+    """Slows password guessing: a few tries a minute for each address and each username."""
+
+    scope = "login"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class LoginUserThrottle(LoginThrottle):
+    scope = "login_user"
+
+    def get_cache_key(self, request, view):
+        username = str(request.data.get("username") or "").strip().lower()[:150]
+        return self.cache_format % {"scope": self.scope, "ident": username} if username else None

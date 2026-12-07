@@ -1,0 +1,362 @@
+"""Master data.
+
+Legacy mapping: UNIT -> Uom, HSNMAS -> Hsn/HsnRate (GST rate revisions by
+date, legacy ppGetGSTRevisionRate), NITEM -> Item, ACMAS (parties) -> Party,
+CONSMAS -> PartyAddress (consignees), CORMAS/NITEM_CI -> PartyItem (customer
+rate list and customer part codes), LOC -> Location.
+"""
+
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
+from django.db import models
+
+from apps.core.models import Company, State
+from apps.core.validators import validate_gstin, validate_ifsc, validate_pan, validate_pincode
+
+GST_RATES = [Decimal(x) for x in ("0", "0.1", "0.25", "1.5", "3", "5", "6", "12", "18", "28", "40")]
+
+
+class CompanyModel(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class Uom(CompanyModel):
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=60)
+    gst_uqc = models.CharField(max_length=3, default="NOS", help_text="GST unit quantity code, e.g. NOS, KGS, MTR")
+    decimals = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+        verbose_name = "unit of measure"
+
+    def __str__(self):
+        return self.code
+
+
+class Hsn(CompanyModel):
+    code = models.CharField(max_length=8)
+    description = models.CharField(max_length=200)
+    is_service = models.BooleanField(default=False, help_text="SAC code for services")
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+        verbose_name = "HSN / SAC code"
+
+    def __str__(self):
+        return self.code
+
+    def clean(self):
+        if self.code and (not self.code.isdigit() or len(self.code) not in (4, 6, 8)):
+            raise ValidationError({"code": "HSN/SAC must be 4, 6 or 8 digits."})
+
+    def save(self, *args, **kwargs):
+        # Codes starting with 99 are services (SAC); everything else is goods. The e-invoice needs this right.
+        self.is_service = str(self.code).startswith("99")
+        super().save(*args, **kwargs)
+
+    def rate_on(self, date):
+        rate = self.rates.filter(effective_from__lte=date).order_by("-effective_from").first()
+        if rate is None:
+            raise ValidationError({"hsn": f"No GST rate set for HSN {self.code} on {date:%d-%m-%Y}."})
+        return rate
+
+
+class HsnRate(models.Model):
+    hsn = models.ForeignKey(Hsn, on_delete=models.CASCADE, related_name="rates")
+    effective_from = models.DateField()
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2)
+    cess_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ["-effective_from"]
+        unique_together = [("hsn", "effective_from")]
+
+    def __str__(self):
+        return f"{self.hsn.code} {self.gst_rate}% from {self.effective_from}"
+
+    def clean(self):
+        if self.gst_rate is not None and Decimal(self.gst_rate) not in GST_RATES:
+            raise ValidationError({"gst_rate": f"GST rate must be one of {', '.join(str(r) for r in GST_RATES)}."})
+
+
+class Location(CompanyModel):
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=60)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
+class Item(CompanyModel):
+    class ItemType(models.TextChoices):
+        FINISHED = "FG", "Finished goods"
+        SEMI_FINISHED = "SFG", "Semi-finished"
+        RAW_MATERIAL = "RM", "Raw material"
+        CONSUMABLE = "CON", "Consumable"
+        SCRAP = "SCR", "Scrap"
+        SERVICE = "SRV", "Service"
+
+    code = models.CharField(max_length=30)
+    name = models.CharField(max_length=200)
+    item_type = models.CharField(max_length=3, choices=ItemType.choices, default=ItemType.FINISHED)
+    uom = models.ForeignKey(Uom, on_delete=models.PROTECT)
+    hsn = models.ForeignKey(Hsn, on_delete=models.PROTECT)
+    drawing_no = models.CharField(max_length=60, blank=True)
+    sale_rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)])
+    weight_kg = models.DecimalField(max_digits=12, decimal_places=3, default=0, help_text="Net weight per unit")
+    pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)],
+                                   help_text="Standard quantity per packet/box (legacy AVG_QTY); 0 = not set")
+    is_stocked = models.BooleanField(default=True)
+    needs_inspection = models.BooleanField(default=False, help_text="Production of this item waits for QC before it can be used")
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        if self.pk:
+            old = type(self).objects.filter(pk=self.pk).values("uom_id", "is_stocked", "item_type").first()
+            wants_stock = self.is_stocked and self.item_type != self.ItemType.SERVICE
+            if old and (old["uom_id"] != self.uom_id or (old["is_stocked"] and not wants_stock)) and self.stock_movements.exists():
+                raise ValidationError("This item already has stock entries, so its unit and stock setting can't be changed. Open a new item code instead.")
+
+    def save(self, *args, **kwargs):
+        if self.item_type == self.ItemType.SERVICE:
+            self.is_stocked = False
+        super().save(*args, **kwargs)
+
+
+class SupplierGroup(CompanyModel):
+    """What a supplier supplies, e.g. RAW MATERIAL, CONSUMABLE, SERVICE - FREIGHT OUTWARD (vendor form PUR-F-01)."""
+
+    name = models.CharField(max_length=80)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = [("company", "name")]
+
+    def __str__(self):
+        return self.name
+
+
+class PartyCategory(CompanyModel):
+    """Account standing, e.g. RUNNING PARTY, DEAD PARTY, ADVANCES PARTY (old Customer Type)."""
+
+    name = models.CharField(max_length=60)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = [("company", "name")]
+        verbose_name_plural = "party categories"
+
+    def __str__(self):
+        return self.name
+
+
+class Party(CompanyModel):
+    class PartyType(models.TextChoices):
+        CUSTOMER = "C", "Customer"
+        SUPPLIER = "S", "Supplier"
+        BOTH = "B", "Customer and supplier"
+
+    class Registration(models.TextChoices):
+        REGULAR = "REG", "Registered (regular)"
+        COMPOSITION = "COM", "Composition"
+        UNREGISTERED = "URP", "Unregistered"
+        SEZ = "SEZ", "SEZ unit / developer"
+        OVERSEAS = "OVS", "Overseas"
+
+    code = models.CharField(max_length=20)
+    name = models.CharField(max_length=200)
+    party_type = models.CharField(max_length=1, choices=PartyType.choices, default=PartyType.CUSTOMER)
+    registration = models.CharField(max_length=3, choices=Registration.choices, default=Registration.REGULAR)
+    gstin = models.CharField(max_length=15, blank=True, validators=[validate_gstin])
+    pan = models.CharField(max_length=10, blank=True, validators=[validate_pan])
+    address1 = models.CharField(max_length=100)
+    address2 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60)
+    state = models.ForeignKey(State, on_delete=models.PROTECT)
+    pincode = models.CharField(max_length=6, blank=True, validators=[validate_pincode])
+    contact_person = models.CharField(max_length=100, blank=True)
+    phone = models.CharField(max_length=20, blank=True)
+    email = models.EmailField(blank=True, help_text="Invoices are emailed here automatically.")
+    vendor_code = models.CharField(max_length=30, blank=True, help_text="Our vendor code in the customer's books")
+    credit_days = models.PositiveIntegerField(default=0)
+    credit_limit = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="0 means no limit")
+    ledger = models.OneToOneField(
+        "accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="party"
+    )
+    is_active = models.BooleanField(default=True)
+
+    # Supplier details (vendor registration form PUR-F-01)
+    class OrganisationType(models.TextChoices):
+        PUBLIC = "PUB", "Public Ltd."
+        PRIVATE = "PVT", "Pvt. Ltd."
+        PARTNERSHIP = "PART", "Partnership"
+        LLP = "LLP", "LLP"
+        PROPRIETOR = "PROP", "Proprietorship"
+        OTHER = "OTH", "Other"
+
+    class Msme(models.TextChoices):
+        NONE = "", "Not MSME"
+        MICRO = "MICRO", "Micro"
+        SMALL = "SMALL", "Small"
+        MEDIUM = "MEDIUM", "Medium"
+
+    class Approval(models.TextChoices):
+        PENDING = "P", "Pending approval"
+        APPROVED = "A", "Approved"
+        REJECTED = "R", "Not approved"
+        BLOCKED = "B", "Blocked"
+
+    supplier_group = models.ForeignKey(SupplierGroup, null=True, blank=True, on_delete=models.PROTECT, related_name="parties")
+    category = models.ForeignKey(PartyCategory, null=True, blank=True, on_delete=models.PROTECT, related_name="parties")
+    organisation_type = models.CharField(max_length=4, choices=OrganisationType.choices, blank=True)
+    organisation_other = models.CharField(max_length=60, blank=True)
+    msme = models.CharField(max_length=6, choices=Msme.choices, blank=True, help_text="MSME suppliers must be paid within 45 days")
+    udyam_no = models.CharField(max_length=19, blank=True, help_text="Udyam registration number, e.g. UDYAM-HR-05-0012345")
+    landline = models.CharField(max_length=20, blank=True)
+    website = models.CharField(max_length=100, blank=True)
+    contact_designation = models.CharField(max_length=60, blank=True)
+    contact2_name = models.CharField(max_length=100, blank=True)
+    contact2_designation = models.CharField(max_length=60, blank=True)
+    contact2_phone = models.CharField(max_length=20, blank=True)
+    contact2_email = models.EmailField(blank=True)
+    factory_address1 = models.CharField(max_length=100, blank=True, help_text="Blank = same as the billing address")
+    factory_address2 = models.CharField(max_length=100, blank=True)
+    factory_city = models.CharField(max_length=60, blank=True)
+    factory_state = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    factory_pincode = models.CharField(max_length=6, blank=True, validators=[validate_pincode])
+    quality_certification = models.CharField(max_length=200, blank=True, help_text="E.g. ISO 9001:2015, IATF 16949")
+    bank_account_name = models.CharField(max_length=100, blank=True)
+    bank_account_no = models.CharField(max_length=20, blank=True)
+    bank_name = models.CharField(max_length=100, blank=True)
+    bank_branch = models.CharField(max_length=100, blank=True)
+    bank_ifsc = models.CharField(max_length=11, blank=True, validators=[validate_ifsc])
+    approval_status = models.CharField(max_length=1, choices=Approval.choices, default=Approval.APPROVED)
+    registration_no = models.CharField(max_length=30, blank=True, help_text="Supplier registration no. given on approval")
+    approved_items = models.TextField(blank=True, help_text="Items approved from this supplier")
+    yearly_audit = models.BooleanField(default=False, help_text="Supplier needs a yearly audit")
+    approval_remarks = models.CharField(max_length=200, blank=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = [("company", "code")]
+        verbose_name_plural = "parties"
+        permissions = [("approve_party", "Can approve, reject or block suppliers")]
+
+    @property
+    def is_supplier(self):
+        return self.party_type in (self.PartyType.SUPPLIER, self.PartyType.BOTH)
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        needs_gstin = self.registration in (self.Registration.REGULAR, self.Registration.COMPOSITION, self.Registration.SEZ)
+        if needs_gstin and not self.gstin:
+            raise ValidationError({"gstin": "GSTIN is required for registered parties."})
+        if self.registration in (self.Registration.UNREGISTERED, self.Registration.OVERSEAS) and self.gstin:
+            raise ValidationError({"gstin": "Leave GSTIN blank for unregistered or overseas parties."})
+        if self.gstin and self.state_id and self.gstin[:2] != self.state.code:
+            raise ValidationError({"gstin": "GSTIN state code does not match the party's state."})
+        if self.gstin and self.pan and self.gstin[2:12] != self.pan:
+            raise ValidationError({"pan": "PAN does not match the GSTIN (characters 3 to 12)."})
+        if self.msme and not self.udyam_no:
+            raise ValidationError({"udyam_no": "Give the Udyam registration number for an MSME supplier."})
+        if self.organisation_type == self.OrganisationType.OTHER and not self.organisation_other:
+            raise ValidationError({"organisation_other": "Say what kind of organisation it is."})
+
+
+class PartyDocument(CompanyModel):
+    """Scans kept with the supplier: registration form, cancelled cheque, GST/PAN/MSME and quality certificates."""
+
+    class Kind(models.TextChoices):
+        VENDOR_FORM = "FORM", "Vendor registration form"
+        CHEQUE = "CHQ", "Cancelled cheque"
+        GST = "GST", "GST certificate"
+        PAN = "PAN", "PAN card"
+        MSME = "MSME", "MSME / Udyam certificate"
+        QUALITY = "QC", "Quality certificate"
+        AGREEMENT = "AGR", "Agreement"
+        OTHER = "OTH", "Other"
+
+    party = models.ForeignKey(Party, on_delete=models.CASCADE, related_name="documents")
+    kind = models.CharField(max_length=4, choices=Kind.choices, default=Kind.OTHER)
+    file = models.FileField(upload_to="parties/documents/%Y/%m/")
+    original_name = models.CharField(max_length=200, blank=True)
+    remarks = models.CharField(max_length=200, blank=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["kind", "-created_at"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} of {self.party}"
+
+
+class PartyAddress(CompanyModel):
+    """Ship-to / consignee address."""
+
+    party = models.ForeignKey(Party, on_delete=models.CASCADE, related_name="addresses")
+    name = models.CharField(max_length=200)
+    gstin = models.CharField(max_length=15, blank=True, validators=[validate_gstin])
+    address1 = models.CharField(max_length=100)
+    address2 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60)
+    state = models.ForeignKey(State, on_delete=models.PROTECT)
+    pincode = models.CharField(max_length=6, validators=[validate_pincode])
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name_plural = "party addresses"
+
+    def __str__(self):
+        return f"{self.name}, {self.city}"
+
+
+class PartyItem(CompanyModel):
+    """Customer rate list and customer part code for an item."""
+
+    party = models.ForeignKey(Party, on_delete=models.CASCADE, related_name="items")
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="party_items")
+    customer_item_code = models.CharField(max_length=40, blank=True)
+    customer_item_name = models.CharField(max_length=200, blank=True)
+    rate = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(0)])
+    discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    valid_from = models.DateField()
+
+    class Meta:
+        ordering = ["party", "item", "-valid_from"]
+        unique_together = [("party", "item", "valid_from")]
+
+    def __str__(self):
+        return f"{self.party.code} / {self.item.code} @ {self.rate}"
+
+    @classmethod
+    def current(cls, party, item, date):
+        return cls.objects.filter(party=party, item=item, valid_from__lte=date).order_by("-valid_from").first()

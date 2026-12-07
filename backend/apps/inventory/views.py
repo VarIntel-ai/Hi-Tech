@@ -1,0 +1,223 @@
+from django.db.models import F, Sum
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from rest_framework import serializers
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+from apps.core.context import get_company
+
+from .models import StockMovement
+
+
+@api_view(["GET"])
+def stock_summary(request):
+    """Closing stock by item and location (legacy stock query)."""
+    from apps.core.permissions import require_perm
+
+    require_perm(request, "inventory.view_stockmovement")
+    company = get_company(request)
+    upto = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
+    qs = StockMovement.objects.filter(company=company, date__lte=upto)
+    if request.query_params.get("location"):
+        qs = qs.filter(location_id=request.query_params["location"])
+    if request.query_params.get("item"):
+        qs = qs.filter(item_id=request.query_params["item"])
+    rows = (
+        qs.values("item_id", "item__code", "item__name", "item__uom__code", "location_id", "location__code")
+        .annotate(total_in=Sum("qty_in"), total_out=Sum("qty_out"), balance=Sum(F("qty_in") - F("qty_out")))
+        .order_by("item__code", "location__code")
+    )
+    return Response(
+        [
+            {
+                "item": r["item_id"],
+                "item_code": r["item__code"],
+                "item_name": r["item__name"],
+                "uom": r["item__uom__code"],
+                "location": r["location_id"],
+                "location_code": r["location__code"],
+                "qty_in": str(r["total_in"]),
+                "qty_out": str(r["total_out"]),
+                "balance": str(r["balance"]),
+            }
+            for r in rows
+        ]
+    )
+
+
+class OpeningStockSerializer(serializers.Serializer):
+    item = serializers.IntegerField()
+    location = serializers.IntegerField()
+    qty = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=0)
+    date = serializers.DateField()
+
+
+@api_view(["POST"])
+def opening_stock(request):
+    """Record opening stock for an item at a location."""
+    from apps.core import audit
+    from apps.core.permissions import require_perm
+    from apps.masters.models import Item, Location
+
+    require_perm(request, "inventory.add_stockmovement")
+    company = get_company(request)
+    data = OpeningStockSerializer(data=request.data)
+    data.is_valid(raise_exception=True)
+    from django.core.exceptions import ValidationError
+
+    from apps.core.models import FinancialYear
+
+    item = Item.objects.filter(company=company, pk=data.validated_data["item"]).first()
+    location = Location.objects.filter(company=company, pk=data.validated_data["location"]).first()
+    if item is None or location is None:
+        raise ValidationError("Unknown item or location.")
+    if not item.is_stocked:
+        raise ValidationError({"item": f"{item.code} is not a stock item."})
+    FinancialYear.for_date(company, data.validated_data["date"]).check_date(data.validated_data["date"])
+    movement = StockMovement.objects.create(
+        company=company, item=item, location=location, date=data.validated_data["date"],
+        qty_in=data.validated_data["qty"], reference="Opening stock", source_model="opening",
+    )
+    audit.record("CREATE", movement, request=request, changes={"qty": str(movement.qty_in)})
+    return Response({"id": movement.pk}, status=201)
+
+
+# ---------------------------------------------------------------- registers and stock documents
+
+from collections import defaultdict  # noqa: E402
+from decimal import Decimal  # noqa: E402
+
+from django.core.exceptions import ValidationError  # noqa: E402
+from rest_framework.decorators import action  # noqa: E402
+
+from apps.core import audit  # noqa: E402
+from apps.core.base import CompanyScopedViewSet  # noqa: E402
+from apps.core.permissions import require_perm  # noqa: E402
+
+from . import services  # noqa: E402
+from .models import ItemMerge, StockDocStatus, StockIssue  # noqa: E402
+from .serializers import ItemMergeSerializer, StockIssueSerializer  # noqa: E402
+
+
+@api_view(["GET"])
+def daily_stock_register(request):
+    """Day by day opening, receipts, issues and closing of each item in a store (legacy Daily Stock Register)."""
+    require_perm(request, "inventory.view_stockmovement")
+    company = get_company(request)
+    p = request.query_params
+    today = timezone.localdate()
+    start = parse_date(p.get("from", "")) or today.replace(day=1)
+    end = parse_date(p.get("to", "")) or today
+    if end < start or (end - start).days > 366:
+        raise ValidationError("Choose a period of up to one year.")
+    qs = StockMovement.objects.filter(company=company, date__lte=end)
+    for key in ("location", "item"):
+        if p.get(key):
+            if not str(p[key]).isdigit():
+                raise ValidationError(f"Unknown {key}.")
+            qs = qs.filter(**{f"{key}_id": p[key]})
+    opening = defaultdict(Decimal)
+    for r in qs.filter(date__lt=start).values("item_id", "location_id").annotate(q=Sum(F("qty_in") - F("qty_out"))):
+        opening[(r["item_id"], r["location_id"])] = r["q"] or Decimal(0)
+    days = (
+        qs.filter(date__gte=start).values("item_id", "location_id", "date")
+        .annotate(qin=Sum("qty_in"), qout=Sum("qty_out")).order_by("date")
+    )
+    by_key = defaultdict(list)
+    for r in days:
+        by_key[(r["item_id"], r["location_id"])].append(r)
+    keys = set(by_key) | {k for k, v in opening.items() if v}
+    info = {
+        (r["item_id"], r["location_id"]): r
+        for r in qs.values("item_id", "location_id", "item__code", "item__name", "item__uom__code", "location__code").distinct()
+    }
+    out = []
+    for key in sorted(keys, key=lambda k: (info[k]["item__code"], info[k]["location__code"])):
+        balance = opening[key]
+        rows = []
+        for r in by_key[key]:
+            start_bal = balance
+            balance = balance + r["qin"] - r["qout"]
+            rows.append({"date": r["date"], "opening": str(start_bal), "qty_in": str(r["qin"]), "qty_out": str(r["qout"]), "closing": str(balance)})
+        meta = info[key]
+        out.append({
+            "item": key[0], "item_code": meta["item__code"], "item_name": meta["item__name"], "uom": meta["item__uom__code"],
+            "location": key[1], "location_code": meta["location__code"], "opening": str(opening[key]),
+            "qty_in": str(sum((r["qin"] for r in by_key[key]), Decimal(0))), "qty_out": str(sum((r["qout"] for r in by_key[key]), Decimal(0))),
+            "closing": str(balance), "days": rows,
+        })
+    return Response({"from": start, "to": end, "rows": out})
+
+
+@api_view(["GET"])
+def stock_ledger(request):
+    """Every movement of one item in the period, with a running balance and the document behind it."""
+    require_perm(request, "inventory.view_stockmovement")
+    company = get_company(request)
+    p = request.query_params
+    if not str(p.get("item", "")).isdigit():
+        raise ValidationError({"item": "Choose an item."})
+    today = timezone.localdate()
+    start = parse_date(p.get("from", "")) or today.replace(day=1)
+    end = parse_date(p.get("to", "")) or today
+    qs = StockMovement.objects.filter(company=company, item_id=p["item"], date__lte=end)
+    if str(p.get("location", "")).isdigit():
+        qs = qs.filter(location_id=p["location"])
+    balance = qs.filter(date__lt=start).aggregate(q=Sum(F("qty_in") - F("qty_out")))["q"] or Decimal(0)
+    opening = balance
+    rows = []
+    for m in qs.filter(date__gte=start).select_related("location").order_by("date", "id")[:5000]:
+        balance = balance + m.qty_in - m.qty_out
+        rows.append({"id": m.pk, "date": m.date, "location_code": m.location.code, "reference": m.reference,
+                     "qty_in": str(m.qty_in), "qty_out": str(m.qty_out), "balance": str(balance)})
+    return Response({"from": start, "to": end, "opening": str(opening), "closing": str(balance), "rows": rows})
+
+
+class _StockDocViewSet(CompanyScopedViewSet):
+    post_perm = cancel_perm = ""
+    post_service = cancel_service = None
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+        audit.record("CREATE", serializer.instance, request=self.request)
+
+    def perform_destroy(self, instance):
+        if instance.status != StockDocStatus.DRAFT:
+            raise ValidationError("Only drafts can be deleted. Cancel a posted entry instead.")
+        super().perform_destroy(instance)
+
+    def _done(self, doc):
+        return Response(self.get_serializer(self.get_queryset().get(pk=doc.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_doc(self, request, pk=None):
+        require_perm(request, self.post_perm)
+        return self._done(type(self).post_service(self.get_object(), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, self.cancel_perm)
+        return self._done(type(self).cancel_service(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
+
+
+class StockIssueViewSet(_StockDocViewSet):
+    """Non-returnable issue (legacy Non Returnable Issue)."""
+
+    queryset = StockIssue.objects.select_related("party").prefetch_related("lines__item__uom", "lines__location")
+    serializer_class = StockIssueSerializer
+    filterset_fields = ["status", "party", "reason"]
+    search_fields = ["number", "party__name", "issued_to", "remarks"]
+    post_perm, cancel_perm = "inventory.post_stockissue", "inventory.cancel_stockissue"
+    post_service, cancel_service = staticmethod(services.post_issue), staticmethod(services.cancel_issue)
+
+
+class ItemMergeViewSet(_StockDocViewSet):
+    """Item merging (legacy Item Merging)."""
+
+    queryset = ItemMerge.objects.select_related("from_item__uom", "to_item", "location")
+    serializer_class = ItemMergeSerializer
+    filterset_fields = ["status", "from_item", "to_item"]
+    search_fields = ["number", "from_item__code", "to_item__code", "remarks"]
+    post_perm, cancel_perm = "inventory.post_itemmerge", "inventory.cancel_itemmerge"
+    post_service, cancel_service = staticmethod(services.post_merge), staticmethod(services.cancel_merge)

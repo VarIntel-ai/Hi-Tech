@@ -1,0 +1,148 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { useSession } from './auth/session'
+import { Card, Loading } from './components/ui'
+import { Shell } from './components/Shell'
+import { EInvoiceQueue } from './screens/EInvoiceQueue'
+import { EwayBillEditor, EwayBillList } from './screens/EwayBills'
+import { GateEntryEditor, GateEntryList } from './screens/gate/GateEntry'
+import { PendingChallans } from './screens/gate/PendingChallans'
+import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
+import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
+import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
+import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
+import { InvoiceEditor } from './screens/InvoiceEditor'
+import { DocumentList } from './screens/InvoiceList'
+import {
+  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+} from './screens/masters'
+import { NoteEditor } from './screens/NoteEditor'
+import { OrderEditor, OrderList } from './screens/Orders'
+import { PendingMrn, PurchaseBillEditor, PurchaseBillList } from './screens/purchase/Bills'
+import { PurchaseOrderEditor, PurchaseOrderList } from './screens/purchase/PurchaseOrders'
+import { SupplierEditor, SupplierList } from './screens/purchase/Suppliers'
+import { MaterialReceiptEditor, MaterialReceiptList } from './screens/purchase/Receipts'
+import { ProductionEditor, ProductionList } from './screens/production/Entries'
+import {
+  BomEditor, BomList, CheckSheetEditor, CheckSheetList, MachineScreen, OperatorScreen, ProductionSettings, ReasonScreen, ShiftScreen,
+} from './screens/production/Masters'
+import { HeldParts, InspectForm, InspectionView, QcPending } from './screens/production/Quality'
+import { PlanVsActual, ProductionRegister, RejectionAnalysis } from './screens/production/Reports'
+import { WorkOrderEditor, WorkOrderList } from './screens/production/WorkOrders'
+import { PaymentAllocation } from './screens/accounts/Allocation'
+import { BalanceSheet, BankReconciliation, DayBook, LedgerStatement, ProfitLoss, TrialBalance } from './screens/accounts/Books'
+import { AccountVoucherEditor, AccountVoucherList } from './screens/accounts/Vouchers'
+import { Autopack, PackingExpire } from './screens/despatch/Autopack'
+import { PackingListEditor, PackingListList } from './screens/despatch/PackingLists'
+import { DespatchPlanning, SchedulePerformance } from './screens/despatch/Reports'
+import { DiEditor, DiList, ScheduleEditor, ScheduleList } from './screens/despatch/Schedules'
+import { Gstr1Report, Outstanding, SalesRegister, StockSummary } from './screens/reports/Reports'
+
+export default function App() {
+  const { user, loading } = useSession()
+  if (loading) return <Loading />
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="*" element={<Login />} />
+      </Routes>
+    )
+  }
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route element={<Shell />}>
+        <Route index element={<Dashboard />} />
+        <Route path="masters/parties" element={<PartiesScreen />} />
+        <Route path="masters/items" element={<ItemsScreen />} />
+        <Route path="masters/hsn" element={<HsnScreen />} />
+        <Route path="masters/rate-list" element={<RateListScreen />} />
+        <Route path="masters/uoms" element={<UomScreen />} />
+        <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/ledgers" element={<LedgerScreen />} />
+        <Route path="gate/entries" element={<GateEntryList />} />
+        <Route path="gate/entries/:id" element={<GateEntryEditor />} />
+        <Route path="gate/receipts" element={<ReceiptList />} />
+        <Route path="gate/receipts/:id" element={<ReceiptEditor />} />
+        <Route path="gate/pending-challans" element={<PendingChallans />} />
+        <Route path="gate/job-work-register" element={<JobWorkRegister />} />
+        <Route path="gate/job-work-stock" element={<JobWorkStockRegister />} />
+        <Route path="gate/daily-stock-register" element={<DailyStockRegister />} />
+        <Route path="gate/issues" element={<IssueList />} />
+        <Route path="gate/issues/:id" element={<IssueEditor />} />
+        <Route path="gate/item-merges" element={<MergeList />} />
+        <Route path="gate/item-merges/:id" element={<MergeEditor />} />
+        <Route path="purchase/orders" element={<PurchaseOrderList />} />
+        <Route path="purchase/orders/:id" element={<PurchaseOrderEditor />} />
+        <Route path="purchase/approval" element={<PurchaseOrderList key="approval" approval />} />
+        <Route path="purchase/receipts" element={<MaterialReceiptList />} />
+        <Route path="purchase/receipts/:id" element={<MaterialReceiptEditor />} />
+        <Route path="purchase/pending-mrn" element={<PendingMrn />} />
+        <Route path="purchase/bills" element={<PurchaseBillList />} />
+        <Route path="purchase/bills/:id" element={<PurchaseBillEditor />} />
+        <Route path="sales/orders" element={<OrderList />} />
+        <Route path="sales/orders/:id" element={<OrderEditor />} />
+        <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
+        <Route path="sales/invoices/:id" element={<InvoiceEditor />} />
+        <Route path="sales/notes" element={<DocumentList kind="notes" />} />
+        <Route path="sales/notes/:id" element={<NoteEditor />} />
+        <Route path="despatch/schedules" element={<ScheduleList />} />
+        <Route path="despatch/schedules/:id" element={<ScheduleEditor />} />
+        <Route path="despatch/di" element={<DiList />} />
+        <Route path="despatch/di/:id" element={<DiEditor />} />
+        <Route path="despatch/planning" element={<DespatchPlanning />} />
+        <Route path="despatch/packing-lists" element={<PackingListList />} />
+        <Route path="despatch/packing-lists/:id" element={<PackingListEditor />} />
+        <Route path="despatch/autopack" element={<Autopack />} />
+        <Route path="despatch/expire" element={<PackingExpire />} />
+        <Route path="despatch/schedule-performance" element={<SchedulePerformance />} />
+        <Route path="production/machines" element={<MachineScreen />} />
+        <Route path="production/operators" element={<OperatorScreen />} />
+        <Route path="production/shifts" element={<ShiftScreen />} />
+        <Route path="production/reasons" element={<ReasonScreen />} />
+        <Route path="production/settings" element={<ProductionSettings />} />
+        <Route path="production/boms" element={<BomList />} />
+        <Route path="production/boms/:id" element={<BomEditor />} />
+        <Route path="production/check-sheets" element={<CheckSheetList />} />
+        <Route path="production/check-sheets/:id" element={<CheckSheetEditor />} />
+        <Route path="production/work-orders" element={<WorkOrderList />} />
+        <Route path="production/work-orders/:id" element={<WorkOrderEditor />} />
+        <Route path="production/entries" element={<ProductionList />} />
+        <Route path="production/entries/:id" element={<ProductionEditor />} />
+        <Route path="production/register" element={<ProductionRegister />} />
+        <Route path="production/plan-vs-actual" element={<PlanVsActual />} />
+        <Route path="quality/inspection" element={<QcPending />} />
+        <Route path="quality/inspect/:lineId" element={<InspectForm />} />
+        <Route path="quality/inspections/:id" element={<InspectionView />} />
+        <Route path="quality/held" element={<HeldParts />} />
+        <Route path="quality/rejection-analysis" element={<RejectionAnalysis />} />
+        <Route path="accounts/cash" element={<AccountVoucherList key="C" kind="C" />} />
+        <Route path="accounts/cash/:id" element={<AccountVoucherEditor key="C" kind="C" />} />
+        <Route path="accounts/bank" element={<AccountVoucherList key="B" kind="B" />} />
+        <Route path="accounts/bank/:id" element={<AccountVoucherEditor key="B" kind="B" />} />
+        <Route path="accounts/journal" element={<AccountVoucherList key="J" kind="J" />} />
+        <Route path="accounts/journal/:id" element={<AccountVoucherEditor key="J" kind="J" />} />
+        <Route path="accounts/allocation" element={<PaymentAllocation />} />
+        <Route path="accounts/bank-reco" element={<BankReconciliation />} />
+        <Route path="accounts/ledger" element={<LedgerStatement />} />
+        <Route path="accounts/day-book" element={<DayBook />} />
+        <Route path="accounts/trial-balance" element={<TrialBalance />} />
+        <Route path="accounts/profit-loss" element={<ProfitLoss />} />
+        <Route path="accounts/balance-sheet" element={<BalanceSheet />} />
+        <Route path="gst/einvoices" element={<EInvoiceQueue />} />
+        <Route path="gst/eway-bills" element={<EwayBillList />} />
+        <Route path="purchase/suppliers" element={<SupplierList />} />
+        <Route path="purchase/suppliers/:id" element={<SupplierEditor />} />
+        <Route path="gst/eway-bills/:id" element={<EwayBillEditor />} />
+        <Route path="reports/sales-register" element={<SalesRegister />} />
+        <Route path="reports/outstanding" element={<Outstanding />} />
+        <Route path="reports/stock" element={<StockSummary />} />
+        <Route path="reports/gstr1" element={<Gstr1Report />} />
+        <Route path="admin/company" element={<CompanySettings />} />
+        <Route path="admin/series" element={<SeriesScreen />} />
+        <Route path="admin/years" element={<YearsScreen />} />
+        <Route path="admin/audit" element={<AuditLog />} />
+        <Route path="*" element={<Card title="Page not found">This screen does not exist. Use the menu on the left.</Card>} />
+      </Route>
+    </Routes>
+  )
+}

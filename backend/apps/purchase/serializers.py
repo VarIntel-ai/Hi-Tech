@@ -1,0 +1,434 @@
+from decimal import Decimal
+
+from django.db import transaction
+from rest_framework import serializers
+
+from apps.core.base import CompanyScopedSerializer
+from apps.core.models import DocType, FinancialYear, NumberSeries
+
+from . import services
+from .models import (
+    BillStatus,
+    MaterialReceipt,
+    MaterialReceiptLine,
+    PurchaseBill,
+    PurchaseBillLine,
+    PurchaseOrder,
+    PurchaseOrderLine,
+)
+
+LINE_COMPUTED = [
+    "hsn_code", "uqc", "discount_amount", "taxable_value", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount",
+    "cess_rate", "cess_amount", "line_total",
+]
+
+
+def _check_series(series, doc_type, fy):
+    if series.doc_type != doc_type:
+        raise serializers.ValidationError({"series": f"Choose a {DocType(doc_type).label.lower()} series."})
+    if series.financial_year_id != fy.pk:
+        raise serializers.ValidationError({"series": f"Choose a series for financial year {fy.name}."})
+
+
+def _fy(company, when):
+    fy = FinancialYear.for_date(company, when)
+    fy.check_date(when)
+    return fy
+
+
+def _same_company(objs, company, label):
+    for obj in objs:
+        if obj is not None and obj.company_id != company.pk:
+            raise serializers.ValidationError({"lines": f"{label} belongs to another company."})
+
+
+# ---------------------------------------------------------------- purchase order
+
+
+class OrderLineSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True)
+    line_type_display = serializers.CharField(source="get_line_type_display", read_only=True)
+    received_qty = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PurchaseOrderLine
+        fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "description", "line_type", "line_type_display",
+                  "qty", "conv_qty", "rate", "discount_pct", "delivery_days", "eta", "ship_date", "remarks",
+                  "received_qty", *LINE_COMPUTED]
+        read_only_fields = ["line_no", *LINE_COMPUTED]
+        extra_kwargs = {"description": {"required": False}}
+
+    def get_received_qty(self, obj):
+        return str(obj.received_qty()) if obj.pk else "0"
+
+    def validate(self, attrs):
+        if attrs.get("qty") is not None and attrs["qty"] <= 0:
+            raise serializers.ValidationError({"qty": "Quantity must be more than zero."})
+        if attrs.get("discount_pct") is not None and not (0 <= attrs["discount_pct"] <= 100):
+            raise serializers.ValidationError({"discount_pct": "Discount must be between 0 and 100 percent."})
+        return attrs
+
+
+class PurchaseOrderSerializer(CompanyScopedSerializer):
+    lines = OrderLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    party_gstin = serializers.CharField(source="party.gstin", read_only=True)
+    series_code = serializers.CharField(source="series.code", read_only=True)
+    po_type_display = serializers.CharField(source="get_po_type_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    total_qty = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PurchaseOrder
+        fields = [
+            "id", "series", "series_code", "number", "date", "po_type", "po_type_display", "party", "party_code",
+            "party_name", "party_gstin", "revision_no", "revision_date", "quotation_ref", "quotation_date",
+            "valid_from", "valid_upto", "shipping_at", "payment_terms", "terms", "special_instructions", "remarks",
+            "status", "status_display", "authorised_by_name", "authorised_at", "cancel_reason", "taxable_value",
+            "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total", "total_qty", "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "number", "revision_no", "revision_date", "status", "authorised_at", "cancel_reason", "taxable_value",
+            "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total",
+        ]
+
+    def get_total_qty(self, obj):
+        return str(sum((l.qty for l in obj.lines.all()), start=Decimal(0)))
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != PurchaseOrder.Status.DRAFT:
+            raise serializers.ValidationError("Authorised orders can only be changed through 'Amend'.")
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one item."})
+        _same_company([l["item"] for l in lines or []], company, "An item")
+        if self.instance is not None and "party" in attrs and attrs["party"] != self.instance.party:
+            if MaterialReceiptLine.objects.filter(po_line__order=self.instance).exists():
+                raise serializers.ValidationError({"party": "Material is received against this order; the supplier cannot change."})
+        if self.instance is not None and lines is not None:
+            sent = {l.get("id"): l for l in lines if l.get("id")}
+            for line in self.instance.lines.all():
+                received = line.received_qty()
+                if not received:
+                    continue
+                new = sent.get(line.pk)
+                if new is None:
+                    raise serializers.ValidationError({"lines": f"Line {line.line_no} ({line.item.code}) has receipts and cannot be removed."})
+                if new["item"].pk != line.item_id:
+                    raise serializers.ValidationError({"lines": f"Line {line.line_no} has receipts; its item cannot change."})
+                if new["qty"] < received:
+                    raise serializers.ValidationError({"lines": f"Line {line.line_no}: quantity cannot be less than the {received} already received."})
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated):
+        lines = validated.pop("lines")
+        fy = _fy(validated["company"], validated["date"])
+        _check_series(validated["series"], DocType.PURCHASE_ORDER, fy)
+        validated["financial_year"] = fy
+        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated.setdefault("valid_from", validated["date"])
+        order = PurchaseOrder.objects.create(**validated)
+        _save_order_lines(order, lines)
+        services.recalculate_order(order)
+        return order
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        if instance.revision_no == 0:
+            instance.financial_year = _fy(instance.company, instance.date)
+        instance.save()
+        if lines is not None:
+            _save_order_lines(instance, lines)
+        services.recalculate_order(instance)
+        return instance
+
+
+def _save_order_lines(order, lines):
+    """Keep existing line ids (receipts point at them), renumber 1..n, drop the rest."""
+    existing = {l.pk: l for l in order.lines.all()}
+    keep = []
+    for n, data in enumerate(lines, start=1):
+        data = dict(data)
+        obj = existing.get(data.pop("id", None)) or PurchaseOrderLine(order=order)
+        for key, value in data.items():
+            setattr(obj, key, value)
+        obj.line_no = n
+        obj.save()
+        keep.append(obj.pk)
+    order.lines.exclude(pk__in=keep).delete()
+
+
+# ---------------------------------------------------------------- material receipt
+
+
+class ReceiptLineSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True)
+    location_code = serializers.CharField(source="location.code", read_only=True)
+    po_number = serializers.CharField(source="po_line.order.number", read_only=True, default="")
+    po_date = serializers.DateField(source="po_line.order.date", read_only=True, default=None)
+    po_qty = serializers.DecimalField(source="po_line.qty", max_digits=14, decimal_places=3, read_only=True, default=None)
+    accepted_qty = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    billed_qty = serializers.SerializerMethodField()
+    value = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MaterialReceiptLine
+        fields = ["id", "line_no", "po_line", "po_number", "po_date", "po_qty", "item", "item_code", "item_name", "uom",
+                  "received_qty", "rejected_qty", "accepted_qty", "billed_qty", "rate", "value", "location",
+                  "location_code", "rack", "remarks"]
+        read_only_fields = ["line_no"]
+        extra_kwargs = {"item": {"required": False}, "rate": {"required": False}}
+
+    def get_billed_qty(self, obj):
+        return str(obj.billed_qty()) if obj.pk else "0"
+
+    def get_value(self, obj):
+        return str((obj.accepted_qty * obj.rate).quantize(Decimal("0.01")))
+
+
+class MaterialReceiptSerializer(CompanyScopedSerializer):
+    lines = ReceiptLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    series_code = serializers.CharField(source="series.code", read_only=True)
+    gate_entry_number = serializers.CharField(source="gate_entry.number", read_only=True, default="")
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    total_value = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MaterialReceipt
+        fields = [
+            "id", "series", "series_code", "number", "date", "party", "party_code", "party_name", "gate_entry",
+            "gate_entry_number", "challan_no", "challan_date", "bill_no", "bill_date", "eway_bill_no", "transporter",
+            "vehicle_no", "remarks", "status", "status_display", "authorised_by_name", "authorised_at",
+            "cancel_reason", "total_value", "lines", "created_at",
+        ]
+        read_only_fields = ["number", "status", "authorised_at", "cancel_reason"]
+
+    def get_total_value(self, obj):
+        return str(sum(((l.accepted_qty * l.rate).quantize(Decimal("0.01")) for l in obj.lines.all()), start=Decimal(0)))
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != MaterialReceipt.Status.DRAFT:
+            raise serializers.ValidationError("Only receipts awaiting authorisation can be changed.")
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        party = attrs.get("party") or (self.instance and self.instance.party)
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one item."})
+        entry = attrs.get("gate_entry", self.instance.gate_entry if self.instance else None)
+        if entry is not None:
+            from apps.gate.models import GateEntry
+
+            if entry.party_id != party.pk:
+                raise serializers.ValidationError({"gate_entry": "This gate entry is for another party."})
+            if entry.status == GateEntry.Status.CANCELLED:
+                raise serializers.ValidationError({"gate_entry": "This gate entry is cancelled."})
+            others = entry.purchase_receipts.exclude(status=MaterialReceipt.Status.CANCELLED)
+            if self.instance is not None:
+                others = others.exclude(pk=self.instance.pk)
+            if others.exists() or entry.receipts.exclude(status="X").exists():
+                raise serializers.ValidationError({"gate_entry": "A receipt already exists for this gate entry."})
+        for line in lines or []:
+            pl = line.get("po_line")
+            if pl is not None:
+                if pl.order.company_id != company.pk or pl.order.party_id != party.pk:
+                    raise serializers.ValidationError({"lines": "An order line belongs to another supplier."})
+                if pl.order.status != PurchaseOrder.Status.AUTHORISED:
+                    raise serializers.ValidationError({"lines": f"{pl.order} is not authorised (or is closed)."})
+                line["item"] = pl.item
+                line["rate"] = pl.net_rate
+            elif line.get("item") is None:
+                raise serializers.ValidationError({"lines": "Pick an order line or an item for every line."})
+            _same_company([line["item"], line["location"]], company, "An item or location")
+            if line.get("rejected_qty", 0) > line["received_qty"]:
+                raise serializers.ValidationError({"lines": f"{line['item'].code}: rejected quantity is more than received."})
+            if pl is not None:
+                accepted = line["received_qty"] - line.get("rejected_qty", 0)
+                balance = pl.qty - pl.received_qty(exclude_receipt=self.instance)
+                if accepted > balance:
+                    raise serializers.ValidationError({"lines": f"{pl.item.code}: accepted quantity is more than the order balance {balance}."})
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated):
+        lines = validated.pop("lines")
+        fy = _fy(validated["company"], validated["date"])
+        _check_series(validated["series"], DocType.MATERIAL_RECEIPT, fy)
+        validated["financial_year"] = fy
+        entry = validated.get("gate_entry")
+        if entry is not None:
+            for field in ("challan_no", "challan_date", "bill_no", "bill_date", "vehicle_no", "eway_bill_no"):
+                if not validated.get(field):
+                    validated[field] = getattr(entry, field)
+            validated.setdefault("transporter", entry.transporter_name)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        receipt = MaterialReceipt.objects.create(**validated)
+        _save_receipt_lines(receipt, lines)
+        return receipt
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        instance.financial_year = _fy(instance.company, instance.date)
+        instance.save()
+        if lines is not None:
+            instance.lines.all().delete()
+            _save_receipt_lines(instance, lines)
+        return instance
+
+
+def _save_receipt_lines(receipt, lines):
+    MaterialReceiptLine.objects.bulk_create(
+        MaterialReceiptLine(receipt=receipt, line_no=n, **{k: v for k, v in data.items() if k != "id"})
+        for n, data in enumerate(lines, start=1)
+    )
+
+
+# ---------------------------------------------------------------- purchase bill
+
+
+class BillLineSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    mrn_number = serializers.CharField(source="mrn_line.receipt.number", read_only=True, default="")
+    mrn_date = serializers.DateField(source="mrn_line.receipt.date", read_only=True, default=None)
+    po_number = serializers.CharField(source="mrn_line.po_line.order.number", read_only=True, default="")
+    po_date = serializers.DateField(source="mrn_line.po_line.order.date", read_only=True, default=None)
+
+    class Meta:
+        model = PurchaseBillLine
+        fields = ["id", "line_no", "mrn_line", "mrn_number", "mrn_date", "po_number", "po_date", "item", "item_code",
+                  "item_name", "description", "qty", "rate", "discount_pct", *LINE_COMPUTED]
+        read_only_fields = ["id", "line_no", *LINE_COMPUTED]
+        extra_kwargs = {"description": {"required": False}, "item": {"required": False}}
+
+    def validate(self, attrs):
+        if attrs.get("qty") is not None and attrs["qty"] <= 0:
+            raise serializers.ValidationError({"qty": "Quantity must be more than zero."})
+        if attrs.get("discount_pct") is not None and not (0 <= attrs["discount_pct"] <= 100):
+            raise serializers.ValidationError({"discount_pct": "Discount must be between 0 and 100 percent."})
+        return attrs
+
+
+class PurchaseBillSerializer(CompanyScopedSerializer):
+    lines = BillLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    party_gstin = serializers.CharField(source="party.gstin", read_only=True)
+    series_code = serializers.CharField(source="series.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    supply_kind = serializers.SerializerMethodField()
+    rate_differences = serializers.SerializerMethodField()
+    voucher_lines = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PurchaseBill
+        fields = [
+            "id", "series", "series_code", "number", "date", "status", "status_display", "party", "party_code",
+            "party_name", "party_gstin", "supply_kind", "bill_no", "bill_date", "rrgr_no", "rrgr_date", "transporter",
+            "vehicle_no", "eway_bill_no", "itc_eligible", "packing_forwarding", "freight", "insurance", "charges_tax",
+            "other_add", "other_less", "tcs_amount", "round_off", "tds_rate", "tds_basic", "tds_amount",
+            "net_payable", "rate_difference_ok", "rate_differences", "due_date", "remarks", "taxable_value",
+            "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total", "voucher_lines", "posted_at",
+            "cancelled_at", "cancel_reason", "lines", "created_at",
+        ]
+        read_only_fields = [
+            "number", "status", "charges_tax", "tds_amount", "net_payable", "due_date", "taxable_value", "cgst_amount",
+            "sgst_amount", "igst_amount", "cess_amount", "grand_total", "posted_at", "cancelled_at", "cancel_reason",
+        ]
+
+    def get_supply_kind(self, obj):
+        return services.supply_kind(obj.company, obj.party)
+
+    def get_rate_differences(self, obj):
+        return services.rate_differences(obj)
+
+    def get_voucher_lines(self, obj):
+        if not obj.voucher_id:
+            return []
+        return [{"code": l.account.code, "account": l.account.name, "debit": str(l.debit), "credit": str(l.credit)}
+                for l in obj.voucher.lines.select_related("account")]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != BillStatus.DRAFT:
+            raise serializers.ValidationError("Posted or cancelled bills cannot be changed.")
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        party = attrs.get("party") or (self.instance and self.instance.party)
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one line."})
+        round_off = attrs.get("round_off")
+        if round_off is not None and abs(round_off) >= 1:
+            raise serializers.ValidationError({"round_off": "Round off must be less than one rupee either way."})
+        for field in ("packing_forwarding", "freight", "insurance", "other_add", "other_less", "tcs_amount", "tds_rate", "tds_basic"):
+            if attrs.get(field) is not None and attrs[field] < 0:
+                raise serializers.ValidationError({field: "Cannot be negative."})
+        for line in lines or []:
+            mrn = line.get("mrn_line")
+            if mrn is not None:
+                if mrn.receipt.company_id != company.pk or mrn.receipt.party_id != party.pk:
+                    raise serializers.ValidationError({"lines": "A receipt line belongs to another supplier."})
+                if mrn.receipt.status != MaterialReceipt.Status.AUTHORISED:
+                    raise serializers.ValidationError({"lines": f"{mrn.receipt} is not authorised yet."})
+                line["item"] = mrn.item
+                balance = mrn.accepted_qty - mrn.billed_qty(exclude_bill=self.instance)
+                if line["qty"] > balance:
+                    raise serializers.ValidationError({"lines": f"{mrn.item.code}: quantity is more than the unbilled balance {balance} on {mrn.receipt}."})
+            elif line.get("item") is None:
+                raise serializers.ValidationError({"lines": "Pick a receipt line or an item for every line."})
+            _same_company([line["item"]], company, "An item")
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated):
+        lines = validated.pop("lines")
+        fy = _fy(validated["company"], validated["date"])
+        _check_series(validated["series"], DocType.PURCHASE_BILL, fy)
+        validated["financial_year"] = fy
+        bill = PurchaseBill.objects.create(**validated)
+        _save_bill_lines(bill, lines)
+        services.recalculate_bill(bill)
+        return bill
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        lines = validated.pop("lines", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        instance.financial_year = _fy(instance.company, instance.date)
+        instance.save()
+        if lines is not None:
+            instance.lines.all().delete()
+            _save_bill_lines(instance, lines)
+        services.recalculate_bill(instance)
+        return instance
+
+
+def _save_bill_lines(bill, lines):
+    PurchaseBillLine.objects.bulk_create(
+        PurchaseBillLine(bill=bill, line_no=n, **{k: v for k, v in data.items() if k != "id"})
+        for n, data in enumerate(lines, start=1)
+    )

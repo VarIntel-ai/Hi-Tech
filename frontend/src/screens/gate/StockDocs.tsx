@@ -1,0 +1,286 @@
+import { RiAddLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiSaveLine, RiSearchLine } from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { api, qs, type Page } from '../../api/client'
+import type { Item, Location, NumberSeries, Party } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Notice,
+  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { date, qty, today } from '../../format'
+
+const STATUS = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
+const REASONS = [
+  { value: 'SCRAP', label: 'Scrap / rejection' }, { value: 'SAMPLE', label: 'Sample' }, { value: 'CONS', label: 'Used in the plant' },
+  { value: 'RET', label: 'Sent back to the customer unprocessed' }, { value: 'OTH', label: 'Other' },
+]
+
+interface IssueLine { item: number | null; item_code?: string; item_name?: string; uom?: string; location: number | null; qty: string; rate: string; remarks: string }
+interface Issue {
+  id: number; series: number | null; number: string; date: string; party: number | null; party_name: string; issued_to: string; reason: string
+  reason_display: string; vehicle_no: string; remarks: string; status: string; status_display: string; cancel_reason: string; total_qty: string; lines: IssueLine[]
+}
+interface Merge {
+  id: number; series: number | null; number: string; date: string; from_item: number | null; from_item_code: string; from_item_name: string
+  to_item: number | null; to_item_code: string; to_item_name: string; uom: string; location: number | null; location_code: string; qty: string
+  retire_from_item: boolean; remarks: string; status: string; status_display: string; cancel_reason: string
+}
+
+function useSeries(docType: string) {
+  return useQuery({ queryKey: ['/number-series', docType], queryFn: () => api<NumberSeries[]>(`/number-series/?doc_type=${docType}&is_active=true`) })
+}
+
+/** Shared save / post / cancel / delete plumbing for the two stock documents. */
+function useDoc<T extends { id: number; status: string }>(base: string, path: string, id: string | undefined, blank: Partial<T>) {
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [form, setForm] = useState<Partial<T>>(blank)
+  const doc = useQuery({ queryKey: [base, id], queryFn: () => api<T>(`${base}/${id}/`), enabled: !isNew })
+  useEffect(() => { if (doc.data) setForm({ ...doc.data }) }, [doc.data])
+  const done = (d: T) => { queryClient.invalidateQueries({ queryKey: [base] }); queryClient.setQueryData([base, String(d.id)], d); setForm({ ...d }) }
+  const save = useMutation({
+    mutationFn: (body: unknown) => api<T>(isNew ? `${base}/` : `${base}/${id}/`, { method: isNew ? 'POST' : 'PATCH', json: body }),
+    onSuccess: (d) => { done(d); if (isNew) navigate(`${path}/${d.id}`, { replace: true }) },
+  })
+  const act = useMutation({
+    mutationFn: ({ action, body }: { action: string; body?: unknown }) => api<T>(`${base}/${id}/${action}/`, { method: 'POST', json: body ?? {} }),
+    onSuccess: done,
+  })
+  const remove = useMutation({
+    mutationFn: () => api(`${base}/${id}/`, { method: 'DELETE' }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: [base] }); navigate(path) },
+  })
+  const status = isNew ? 'D' : doc.data?.status ?? 'D'
+  return { isNew, form, setForm, doc, save, act, remove, status, error: save.error ?? act.error ?? remove.error ?? doc.error }
+}
+
+// ---------------------------------------------------------------- non-returnable issue
+
+export function IssueList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/inventory/issues', debounced, status],
+    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`),
+    placeholderData: keepPreviousData,
+  })
+  return (
+    <div>
+      <PageHeader title="Non-returnable issue" code="S3019" icon={RiLogoutBoxRLine} description="Material that leaves the store for good without a sale: scrap, samples, items used in the plant.">
+        {can('inventory.add_stockissue') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/issues/new">New issue</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, party, issued to" aria-label="Search" value={search} onChange={setSearch} />
+          <Select aria-label="Status" className="w-40" value={status} placeholder="All" onChange={setStatus} options={STATUS} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Given to</Th><Th>Reason</Th><Th align="right">Quantity</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {(list.data?.results ?? []).map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/gate/issues/${r.id}`)}>
+                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name || r.issued_to}</Td>
+                  <Td>{r.reason_display}</Td><Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
+                </Tr>
+              ))}
+              {list.data?.results.length === 0 && <EmptyRow colSpan={6} icon={RiLogoutBoxRLine}>No issues yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+const blankLine = (): IssueLine => ({ item: null, location: null, qty: '', rate: '0', remarks: '' })
+
+export function IssueEditor() {
+  const { id } = useParams()
+  const { can } = useSession()
+  const series = useSeries('NI')
+  const d = useDoc<Issue>('/inventory/issues', '/gate/issues', id, { date: today(), reason: 'SCRAP', issued_to: '', vehicle_no: '', remarks: '', party: null, lines: [blankLine()] })
+  const { form, setForm, status } = d
+  const [cancelling, setCancelling] = useState(false)
+  const lines = form.lines ?? []
+  const editable = status === 'D' && can('inventory.change_stockissue')
+  const set = (patch: Partial<Issue>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<IssueLine>) => set({ lines: lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  const err = (name: string) => fieldError(d.save.error, name)
+  const seriesId = form.series ?? series.data?.[0]?.id ?? null
+
+  if (!d.isNew && d.doc.isLoading) return <Loading />
+  const body = () => ({
+    series: seriesId, date: form.date, party: form.party, issued_to: form.issued_to, reason: form.reason, vehicle_no: form.vehicle_no, remarks: form.remarks,
+    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, location: l.location, qty: l.qty || '0', rate: l.rate || '0', remarks: l.remarks })),
+  })
+  return (
+    <div>
+      <PageHeader title={d.isNew ? 'New non-returnable issue' : `Non-returnable issue ${form.number ?? ''}`} code="S3019" icon={RiLogoutBoxRLine}
+        badge={!d.isNew && <StatusBadge status={status} label={(form.status_display ?? '').toLowerCase()} />}>
+        <ButtonLink icon={RiArrowLeftLine} to="/gate/issues">Back</ButtonLink>
+        {editable && <Button icon={RiSaveLine} tone={d.isNew ? 'primary' : 'neutral'} disabled={d.save.isPending} onClick={() => d.save.mutate(body())}>Save</Button>}
+        {!d.isNew && status === 'D' && can('inventory.post_stockissue') && (
+          <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
+            onClick={async () => { await d.save.mutateAsync(body()); d.act.mutate({ action: 'post' }) }}>Post (take out of stock)</Button>
+        )}
+        {!d.isNew && status === 'D' && can('inventory.delete_stockissue') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
+        {status === 'P' && can('inventory.cancel_stockissue') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
+      </PageHeader>
+      <ErrorBanner error={d.error} />
+      {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}. The stock was put back.</Notice>}
+      {status === 'P' && <Notice tone="success" className="mb-4">Posted. The quantities below have been taken out of stock.</Notice>}
+      <Card title="Issue">
+        <FormGrid as="fieldset" disabled={!editable}>
+          <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
+          <Field label="Reason" required><Select value={form.reason ?? 'SCRAP'} onChange={(v) => set({ reason: v })} options={REASONS} /></Field>
+          <Field label="Party" hint="Leave empty when it is not a customer or supplier" error={err('party')}>
+            <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} display={(p) => `${p.code} - ${p.name}`} onChange={(pid) => set({ party: pid })} disabled={!editable} />
+          </Field>
+          <Field label="Given to" hint="Person or department" error={err('issued_to')}><TextInput value={form.issued_to ?? ''} onChange={(v) => set({ issued_to: v })} maxLength={100} /></Field>
+          <Field label="Vehicle no."><TextInput value={form.vehicle_no ?? ''} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} maxLength={15} /></Field>
+          <Field label="Remarks" wide><TextInput value={form.remarks ?? ''} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
+        </FormGrid>
+      </Card>
+      <Card title="Items" className="mt-4" flush
+        actions={editable && <Button icon={RiAddLine} onClick={() => set({ lines: [...lines, blankLine()] })}>Add item</Button>}>
+        <div className="p-2">
+          {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
+          <Table dense>
+            <thead><tr><Th>Item</Th><Th>From store</Th><Th align="right">Quantity</Th><Th align="right">Rate</Th><Th>Remarks</Th><Th /></tr></thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={i}>
+                  <Td className="min-w-64"><Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v })} disabled={!editable} aria-label="Item" /></Td>
+                  <Td className="min-w-40"><Lookup<Location> endpoint="/masters/locations/" value={l.location} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => setLine(i, { location: v })} disabled={!editable} aria-label="Store" /></Td>
+                  <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} disabled={!editable} aria-label="Quantity" /></Td>
+                  <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v })} disabled={!editable} aria-label="Rate" /></Td>
+                  <Td><TextInput value={l.remarks} onChange={(v) => setLine(i, { remarks: v })} disabled={!editable} aria-label="Remarks" maxLength={200} /></Td>
+                  <Td>{editable && lines.length > 1 && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+      <HintText className="mt-3">Posting takes the quantities out of stock. For customers' job work parts that are scrapped, also note it on the challan so the customer agrees the balance.</HintText>
+      {cancelling && <ReasonDialog title={`Cancel issue ${form.number}`} busy={d.act.isPending} onClose={() => setCancelling(false)}
+        onSubmit={(reason) => d.act.mutate({ action: 'cancel', body: { reason } }, { onSuccess: () => setCancelling(false) })} />}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- item merging
+
+export function MergeList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/inventory/item-merges', debounced],
+    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`),
+    placeholderData: keepPreviousData,
+  })
+  return (
+    <div>
+      <PageHeader title="Item merging" code="S3020" icon={RiMergeCellsHorizontal} description="Move stock from one item code to another, for example when the same part was opened under two codes.">
+        {can('inventory.add_itemmerge') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/item-merges/new">New merge</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar><TextInput icon={RiSearchLine} className="w-72" placeholder="Number or item code" aria-label="Search" value={search} onChange={setSearch} /></FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Number</Th><Th>Date</Th><Th>From item</Th><Th>Into item</Th><Th>Store</Th><Th align="right">Quantity</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {(list.data?.results ?? []).map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/gate/item-merges/${r.id}`)}>
+                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.from_item_code}</Td><Td>{r.to_item_code}</Td>
+                  <Td>{r.location_code}</Td><Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
+                </Tr>
+              ))}
+              {list.data?.results.length === 0 && <EmptyRow colSpan={7} icon={RiMergeCellsHorizontal}>No merges yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+export function MergeEditor() {
+  const { id } = useParams()
+  const { can } = useSession()
+  const series = useSeries('IM')
+  const d = useDoc<Merge>('/inventory/item-merges', '/gate/item-merges', id, { date: today(), from_item: null, to_item: null, location: null, qty: '', retire_from_item: false, remarks: '' })
+  const { form, setForm, status } = d
+  const [cancelling, setCancelling] = useState(false)
+  const editable = status === 'D' && can('inventory.change_itemmerge')
+  const set = (patch: Partial<Merge>) => setForm((f) => ({ ...f, ...patch }))
+  const err = (name: string) => fieldError(d.save.error, name)
+  const stock = useQuery({
+    queryKey: ['stock-summary', form.from_item, form.location],
+    queryFn: () => api<{ balance: string; uom: string }[]>(`/inventory/stock-summary/${qs({ item: form.from_item, location: form.location })}`),
+    enabled: !!form.from_item && !!form.location && status === 'D',
+  })
+  if (!d.isNew && d.doc.isLoading) return <Loading />
+  const body = () => ({
+    series: form.series ?? series.data?.[0]?.id ?? null, date: form.date, from_item: form.from_item, to_item: form.to_item, location: form.location,
+    qty: form.qty || '0', retire_from_item: !!form.retire_from_item, remarks: form.remarks,
+  })
+  const available = stock.data?.[0]
+  return (
+    <div>
+      <PageHeader title={d.isNew ? 'New item merge' : `Item merging ${form.number ?? ''}`} code="S3020" icon={RiMergeCellsHorizontal}
+        badge={!d.isNew && <StatusBadge status={status} label={(form.status_display ?? '').toLowerCase()} />}>
+        <ButtonLink icon={RiArrowLeftLine} to="/gate/item-merges">Back</ButtonLink>
+        {editable && <Button icon={RiSaveLine} tone={d.isNew ? 'primary' : 'neutral'} disabled={d.save.isPending} onClick={() => d.save.mutate(body())}>Save</Button>}
+        {!d.isNew && status === 'D' && can('inventory.post_itemmerge') && (
+          <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
+            onClick={async () => { await d.save.mutateAsync(body()); d.act.mutate({ action: 'post' }) }}>Post (move the stock)</Button>
+        )}
+        {!d.isNew && status === 'D' && can('inventory.delete_itemmerge') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
+        {status === 'P' && can('inventory.cancel_itemmerge') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
+      </PageHeader>
+      <ErrorBanner error={d.error} />
+      {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}. The stock was moved back.</Notice>}
+      {status === 'P' && <Notice tone="success" className="mb-4">Posted. {qty(form.qty)} moved from {form.from_item_code} to {form.to_item_code}.</Notice>}
+      <Card title="Merge">
+        <FormGrid as="fieldset" disabled={!editable}>
+          <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
+          <Field label="Store" required error={err('location')}>
+            <Lookup<Location> endpoint="/masters/locations/" value={form.location ?? null} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => set({ location: v })} disabled={!editable} />
+          </Field>
+          <Field label="From item (old code)" required wide error={err('from_item')} hint={available ? `In this store: ${qty(available.balance)} ${available.uom}` : undefined}>
+            <Lookup<Item> endpoint="/masters/items/" value={form.from_item ?? null} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => set({ from_item: v })} disabled={!editable} />
+          </Field>
+          <Field label="Into item (code to keep)" required wide error={err('to_item')}>
+            <Lookup<Item> endpoint="/masters/items/" value={form.to_item ?? null} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => set({ to_item: v })} disabled={!editable} />
+          </Field>
+          <Field label="Quantity" required error={err('qty')}><TextInput align="right" inputMode="decimal" value={form.qty ?? ''} onChange={(v) => set({ qty: v })} /></Field>
+          <Field label="Remarks" wide><TextInput value={form.remarks ?? ''} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
+          <Field label="" full>
+            <Checkbox label="Switch the old item code off after merging (only when it has no stock left anywhere)" checked={!!form.retire_from_item} onChange={(v) => set({ retire_from_item: v })} disabled={!editable} />
+          </Field>
+        </FormGrid>
+      </Card>
+      <HintText className="mt-3">
+        Only stock is moved. Customer challans, orders and old invoices keep the item code they were entered with, so finish or re-enter open
+        challans of the old code before switching it off. See the <Link to="/gate/daily-stock-register">daily stock register</Link> for the result.
+      </HintText>
+      {cancelling && <ReasonDialog title={`Cancel merge ${form.number}`} busy={d.act.isPending} onClose={() => setCancelling(false)}
+        onSubmit={(reason) => d.act.mutate({ action: 'cancel', body: { reason } }, { onSuccess: () => setCancelling(false) })} />}
+    </div>
+  )
+}

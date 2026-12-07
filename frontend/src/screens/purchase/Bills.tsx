@@ -1,0 +1,428 @@
+import {
+  RiAddLine, RiArrowLeftLine, RiBankCardLine, RiCalculatorLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiFileTextLine,
+  RiPrinterLine, RiReceiptLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiTruckLine, RiUser3Line,
+} from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, openFile, qs, type Page } from '../../api/client'
+import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
+  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+
+const STATUSES = [
+  { value: 'D', label: 'Draft' },
+  { value: 'P', label: 'Posted' },
+  { value: 'X', label: 'Cancelled' },
+]
+
+export function PurchaseBillList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const [from, setFrom] = useState(firstOfMonth())
+  const [to, setTo] = useState(today())
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/purchase/bills', debounced, status, from, to, page],
+    queryFn: () => api<Page<PurchaseBill>>(`/purchase/bills/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader title="Purchase bills" code="S7048" icon={RiReceiptLine}
+        description="Supplier invoices passed against material receipts. Posting a bill makes the accounting entry and the amount payable to the supplier.">
+        {can('purchase.add_purchasebill') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/bills/new">New bill</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Voucher, supplier bill no., supplier" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
+          <Select aria-label="Status" className="w-40" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Voucher no.</Th><Th>Date</Th><Th>Supplier</Th><Th>Supplier bill</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Bill total</Th><Th align="right">Net payable</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/purchase/bills/${r.id}`)}>
+                  <Td strong className="whitespace-nowrap">{r.number || '—'}</Td>
+                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
+                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
+                  <Td muted className="whitespace-nowrap">{r.bill_no} · {date(r.bill_date)}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
+                  <Td align="right" className="tabular-nums">{money(sumTax(r))}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
+                  <Td align="right" strong className="tabular-nums">{money(r.net_payable)}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiReceiptLine}>No bills in this period.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="bills" />}
+      </Card>
+    </div>
+  )
+}
+
+type Form = Omit<Partial<PurchaseBill>, 'lines'> & { lines: PurchaseBillLine[] }
+
+const CHARGES = ['packing_forwarding', 'freight', 'insurance', 'other_add', 'other_less', 'tcs_amount', 'round_off', 'tds_rate', 'tds_basic'] as const
+
+const blank = (): Form => ({
+  date: today(), bill_no: '', bill_date: today(), rrgr_no: '', rrgr_date: null, transporter: '', vehicle_no: '', eway_bill_no: '',
+  itc_eligible: true, packing_forwarding: '0', freight: '0', insurance: '0', other_add: '0', other_less: '0', tcs_amount: '0',
+  round_off: '0', tds_rate: '0', tds_basic: '0', rate_difference_ok: false, remarks: '', lines: [],
+})
+
+function toPayload(form: Form) {
+  const { lines, ...rest } = form
+  const charges = Object.fromEntries(CHARGES.map((k) => [k, rest[k] || '0']))
+  return {
+    ...rest, ...charges,
+    lines: lines.map((l) => ({ mrn_line: l.mrn_line, item: l.item, description: l.description, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
+  }
+}
+
+export function PurchaseBillEditor() {
+  const { id } = useParams()
+  const isNew = id === 'new'
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { can } = useSession()
+  const [form, setForm] = useState<Form>(() => ({ ...blank(), party: Number(params.get('party')) || undefined }))
+  const [notice, setNotice] = useState('')
+  const [cancelling, setCancelling] = useState(false)
+  const [fileError, setFileError] = useState<unknown>(null)
+
+  const bill = useQuery({ queryKey: ['/purchase/bills', id], queryFn: () => api<PurchaseBill>(`/purchase/bills/${id}/`), enabled: !isNew })
+  const series = useSeries('PB')
+  const party = useParty(form.party)
+  const status = bill.data?.status ?? 'D'
+  const editable = status === 'D' && (isNew ? can('purchase.add_purchasebill') : can('purchase.change_purchasebill'))
+  const pending = useQuery({
+    queryKey: ['/purchase/pending-mrn', form.party],
+    queryFn: () => api<PendingMrnLine[]>(`/purchase/pending-mrn/${qs({ party: form.party })}`),
+    enabled: editable && Boolean(form.party),
+  })
+
+  useEffect(() => { if (bill.data) setForm({ ...bill.data }) }, [bill.data])
+  useEffect(() => {
+    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
+  }, [isNew, series.data, form.series])
+
+  const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<PurchaseBillLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+
+  function addMrn(p: PendingMrnLine) {
+    set({
+      lines: [...form.lines, {
+        mrn_line: p.mrn_line, mrn_number: p.receipt_number, mrn_date: p.receipt_date, po_number: p.po_number, po_date: p.po_date,
+        item: p.item, item_code: p.item_code, item_name: p.item_name, description: p.item_name, qty: p.balance_qty, rate: p.rate, discount_pct: p.discount_pct,
+      }],
+      bill_no: form.bill_no || p.supplier_bill_no,
+      bill_date: (!form.bill_no && p.supplier_bill_date) || form.bill_date,
+    })
+  }
+  function addAllFrom(receipt: number) {
+    const used = new Set(form.lines.map((l) => l.mrn_line))
+    const add = (pending.data ?? []).filter((p) => p.receipt === receipt && !used.has(p.mrn_line))
+    const first = add[0]
+    set({
+      lines: [...form.lines, ...add.map((p) => ({
+        mrn_line: p.mrn_line, mrn_number: p.receipt_number, mrn_date: p.receipt_date, po_number: p.po_number, po_date: p.po_date,
+        item: p.item, item_code: p.item_code, item_name: p.item_name, description: p.item_name, qty: p.balance_qty, rate: p.rate, discount_pct: p.discount_pct,
+      }))],
+      bill_no: form.bill_no || first?.supplier_bill_no,
+      bill_date: (!form.bill_no && first?.supplier_bill_date) || form.bill_date,
+    })
+  }
+
+  const calcInput = useDebounced(
+    editable && form.party && form.lines.length
+      ? {
+          date: form.date, party: form.party,
+          lines: form.lines.map((l) => ({ item: l.item, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
+          ...Object.fromEntries(CHARGES.map((k) => [k, form[k] || '0'])),
+        }
+      : null,
+    350,
+  )
+  const calc = useQuery({
+    queryKey: ['purchase-calc', calcInput],
+    queryFn: () => api<PurchaseCalc>('/purchase/calculate/', { method: 'POST', json: calcInput }),
+    enabled: Boolean(calcInput),
+    retry: false,
+  })
+  const computed = useMemo(() => (editable && calc.data ? calc.data.lines : undefined), [editable, calc.data])
+
+  const save = useMutation({
+    mutationFn: () => (isNew
+      ? api<PurchaseBill>('/purchase/bills/', { method: 'POST', json: toPayload(form) })
+      : api<PurchaseBill>(`/purchase/bills/${id}/`, { method: 'PUT', json: toPayload(form) })),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['/purchase/bills', String(saved.id)], saved)
+      void queryClient.invalidateQueries({ queryKey: ['/purchase/bills'] })
+      void queryClient.invalidateQueries({ queryKey: ['/purchase/pending-mrn'] })
+      setNotice('Bill saved as a draft. Check the totals and post it to make the accounting entry.')
+      if (isNew) navigate(`/purchase/bills/${saved.id}`, { replace: true })
+      else setForm({ ...saved })
+    },
+  })
+  const action = useMutation({
+    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) =>
+      api<PurchaseBill>(`/purchase/bills/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    onSuccess: (saved, { verb }) => {
+      queryClient.setQueryData(['/purchase/bills', String(saved.id)], saved)
+      for (const key of ['/purchase/bills', '/purchase/pending-mrn', '/accounts/outstanding']) void queryClient.invalidateQueries({ queryKey: [key] })
+      setCancelling(false)
+      setNotice(verb === 'post' ? `Bill posted as voucher ${saved.number}. ₹ ${money(saved.net_payable)} is now payable to the supplier.` : 'Bill cancelled and its accounting entry reversed.')
+    },
+  })
+
+  if (!isNew && bill.isLoading) return <Loading />
+  const err = save.error ?? action.error
+  const b = bill.data
+  const used = new Set(form.lines.map((l) => l.mrn_line))
+  const available = (pending.data ?? []).filter((p) => !used.has(p.mrn_line))
+  const receipts = [...new Map(available.map((p) => [p.receipt, p])).values()]
+  const t = editable && calc.data ? calc.data : b
+  const kind = calc.data?.supply_kind ?? b?.supply_kind
+  const diffs = b?.rate_differences ?? []
+  const money0 = (k: (typeof CHARGES)[number], label: string, hint?: string) => (
+    <Field label={label} hint={hint} error={fieldError(err, k)}>
+      <TextInput type="number" step="any" align="right" value={form[k]} onChange={(v) => set({ [k]: v } as Partial<Form>)} />
+    </Field>
+  )
+  const facts: [string, string][] = b && !isNew ? [
+    ...(b.posted_at ? [['Posted', dateTime(b.posted_at)] as [string, string]] : []),
+    ...(b.due_date ? [['Payment due', date(b.due_date)] as [string, string]] : []),
+    ...(b.cancelled_at ? [['Cancelled', `${dateTime(b.cancelled_at)} · ${b.cancel_reason}`] as [string, string]] : []),
+  ] : []
+
+  return (
+    <div>
+      <PageHeader title={isNew ? 'New purchase bill' : `Purchase bill ${b?.number || '(draft)'}`} code="S7048" icon={RiReceiptLine}
+        description="Enter the supplier's invoice against material receipts. Totals must match the paper bill before posting."
+        badge={!isNew ? <StatusBadge status={status} label={b?.status_display} /> : undefined}>
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/bills">List</ButtonLink>
+        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/bills/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {status === 'P' && can('purchase.cancel_purchasebill') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel bill</Button>}
+        {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save draft'}</Button>}
+        {!isNew && status === 'D' && can('purchase.post_purchasebill') && (
+          <Button tone="primary" icon={RiSendPlaneLine} onClick={() => { setNotice(''); action.mutate({ verb: 'post' }) }} disabled={action.isPending}>Post bill</Button>
+        )}
+      </PageHeader>
+      <ErrorBanner error={err ?? fileError} />
+      {notice && !err && <Notice tone="success">{notice}</Notice>}
+      {calc.error && editable && <Notice tone="warning">Totals preview: {(calc.error as Error).message}</Notice>}
+      {status === 'D' && diffs.length > 0 && (
+        <Notice tone="warning">
+          <b>Rate differs from the purchase order:</b>{' '}
+          {diffs.map((d) => `line ${d.line_no} ${d.item_code}: bill ${money(d.bill_rate)} vs order ${money(d.po_rate)}`).join('; ')}.
+          {' '}Tick “Rate difference accepted” below to post anyway.
+        </Notice>
+      )}
+
+      <div className="flex flex-col gap-6">
+        <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            <Card title="Supplier" icon={RiUser3Line} description="Supplier and their invoice number">
+              <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+                <Field label="Supplier" error={fieldError(err, 'party')} wide>
+                  <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} disabled={!isNew || form.lines.length > 0}
+                    display={(p) => `${p.code} - ${p.name}`} onChange={(pid) => set({ party: pid ?? undefined })} aria-label="Supplier" />
+                </Field>
+                <SupplierStrip party={party.data} kind={kind} />
+                <Field label="Supplier bill no." error={fieldError(err, 'bill_no')}><TextInput value={form.bill_no} onChange={(v) => set({ bill_no: v })} /></Field>
+                <Field label="Supplier bill date" error={fieldError(err, 'bill_date')}><TextInput type="date" value={form.bill_date} onChange={(v) => set({ bill_date: v })} /></Field>
+              </FormGrid>
+            </Card>
+            <Card title="Voucher" icon={RiFileTextLine} description="The voucher number is given when the bill is posted">
+              <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+                <Field label="Series" error={fieldError(err, 'series')}>
+                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
+                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                </Field>
+                <Field label="Voucher no."><TextInput readOnly value={form.number || '(on posting)'} /></Field>
+                <Field label="Voucher date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
+                <Field label="Remarks"><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
+                <Checkbox label="GST input credit can be claimed (ITC)" checked={Boolean(form.itc_eligible)} onChange={(v) => set({ itc_eligible: v })} className="sm:col-span-2" />
+              </FormGrid>
+            </Card>
+          </div>
+          <Card title="Transport" icon={RiTruckLine}>
+            <FormGrid>
+              <Field label="RR / GR no."><TextInput value={form.rrgr_no} onChange={(v) => set({ rrgr_no: v })} /></Field>
+              <Field label="RR / GR date"><TextInput type="date" value={form.rrgr_date} onChange={(v) => set({ rrgr_date: v || null })} /></Field>
+              <Field label="Transporter"><TextInput value={form.transporter} onChange={(v) => set({ transporter: v })} /></Field>
+              <Field label="Vehicle no."><TextInput value={form.vehicle_no} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>
+              <Field label="E-way bill no."><TextInput value={form.eway_bill_no} onChange={(v) => set({ eway_bill_no: v })} /></Field>
+            </FormGrid>
+          </Card>
+        </fieldset>
+
+        {editable && form.party && (
+          <Card title="Pending receipts (MRN) to bill" icon={RiFileList3Line} description="Authorised receipts from this supplier that are not billed yet." bodyClassName="p-3"
+            actions={receipts.length > 0 ? <div className="flex flex-wrap gap-2">{receipts.map((r) => <Button key={r.receipt} size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addAllFrom(r.receipt)}>All of {r.receipt_number}</Button>)}</div> : undefined}>
+            <Table dense>
+              <thead><tr><Th>MRN</Th><Th>Date</Th><Th>Their bill</Th><Th>Order</Th><Th>Item</Th><Th align="right">To bill</Th><Th>Unit</Th><Th align="right">Order rate</Th><Th /></tr></thead>
+              <tbody>
+                {available.map((p) => (
+                  <Tr key={p.mrn_line}>
+                    <Td strong>{p.receipt_number}</Td><Td>{date(p.receipt_date)}</Td><Td muted>{p.supplier_bill_no}</Td><Td muted>{p.po_number}</Td>
+                    <Td><span className="font-medium">{p.item_code}</span> <span className="text-text-sub-600">{p.item_name}</span></Td>
+                    <Td align="right" strong>{qty(p.balance_qty)}</Td><Td muted>{p.uom}</Td><Td align="right">{money(p.rate)}</Td>
+                    <Td><Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addMrn(p)}>Add</Button></Td>
+                  </Tr>
+                ))}
+                {!pending.isLoading && available.length === 0 && <EmptyRow colSpan={9} icon={RiFileList3Line}>No unbilled receipts for this supplier.</EmptyRow>}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+
+        <Card title="Bill lines" icon={RiReceiptLine} bodyClassName="p-3">
+          {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          <Table dense>
+            <thead><tr>
+              <Th className="w-8">#</Th><Th>MRN / order</Th><Th className="min-w-[200px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
+              <Th>HSN</Th><Th align="right">GST %</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Total</Th>{editable && <Th />}
+            </tr></thead>
+            <tbody>
+              {form.lines.map((l, i) => {
+                const c = computed?.[i] ?? l
+                return (
+                  <Tr key={l.id ?? `n${l.mrn_line}-${i}`}>
+                    <Td muted>{i + 1}</Td>
+                    <Td className="whitespace-nowrap">{l.mrn_number}<div className="text-paragraph-xs text-text-sub-600">{l.po_number}</div></Td>
+                    <Td><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Quantity for line ${i + 1}`} value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : qty(l.qty)}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-28" type="number" step="any" aria-label={`Rate for line ${i + 1}`} value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" type="number" step="any" aria-label={`Discount for line ${i + 1}`} value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct) || ''}</Td>
+                    <Td muted>{c?.hsn_code}</Td>
+                    <Td align="right" muted>{c?.gst_rate != null ? Number(c.gst_rate) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(c.taxable_value) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(sumTax(c)) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{c?.line_total != null ? money(c.line_total) : ''}</Td>
+                    {editable && <Td><IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} /></Td>}
+                  </Tr>
+                )
+              })}
+              {form.lines.length === 0 && <EmptyRow colSpan={12} icon={RiReceiptLine}>{form.party ? 'Add lines from the pending receipts above.' : 'Pick the supplier first.'}</EmptyRow>}
+            </tbody>
+            {form.lines.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={3} align="right" className="font-normal text-text-sub-600">Total quantity</Tf>
+                <Tf align="right" className="tabular-nums">{qty(form.lines.reduce((s, l) => s + Number(l.qty || 0), 0))}</Tf>
+                <Tf colSpan={8} />
+              </tr></tfoot>
+            )}
+          </Table>
+        </Card>
+
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+          <div className="flex min-w-0 flex-col gap-6">
+            <Card title="Charges, TDS & TCS" icon={RiCalculatorLine} description="Freight, packing and insurance carry GST at the highest rate on the bill.">
+              <FormGrid as="fieldset" disabled={!editable} className="lg:grid-cols-3 xl:grid-cols-3">
+                {money0('packing_forwarding', 'Packing & forwarding')}
+                {money0('freight', 'Freight')}
+                {money0('insurance', 'Insurance')}
+                {money0('other_add', 'Other (add)')}
+                {money0('other_less', 'Other (less)')}
+                {money0('tcs_amount', 'TCS collected by supplier')}
+                {money0('tds_rate', 'TDS rate %', 'e.g. 0.1 for 194Q')}
+                {money0('tds_basic', 'TDS on amount', 'Blank or 0 = taxable value')}
+                {money0('round_off', 'Round off', 'Under ₹1, + or −')}
+                <Checkbox label="Rate difference accepted" checked={Boolean(form.rate_difference_ok)} onChange={(v) => set({ rate_difference_ok: v })} className="self-end pb-2" />
+              </FormGrid>
+            </Card>
+            {b && b.voucher_lines.length > 0 && (
+              <Card title="Accounting entry" icon={RiBankCardLine} bodyClassName="p-3">
+                <Table dense>
+                  <thead><tr><Th>Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th></tr></thead>
+                  <tbody>{b.voucher_lines.map((v, i) => (
+                    <Tr key={i}><Td>{v.account} <span className="text-paragraph-xs text-text-sub-600">{v.code}</span></Td>
+                      <Td align="right" className="tabular-nums">{Number(v.debit) ? money(v.debit) : ''}</Td>
+                      <Td align="right" className="tabular-nums">{Number(v.credit) ? money(v.credit) : ''}</Td></Tr>
+                  ))}</tbody>
+                </Table>
+              </Card>
+            )}
+            {facts.length > 0 && <Card title="History" icon={RiTimeLine}><Facts items={facts} /></Card>}
+          </div>
+          <Card title="Totals" icon={RiCalculatorLine} description={editable && calc.data ? 'Live preview' : undefined}>
+            <TotalsList rows={t ? [
+              ['Taxable value', t.taxable_value], ['CGST', t.cgst_amount], ['SGST', t.sgst_amount], ['IGST', t.igst_amount], ['Cess', t.cess_amount],
+              ['Bill total', t.grand_total, true], ['Less TDS', t.tds_amount ? -Number(t.tds_amount) : 0], ['Net payable', t.net_payable, true],
+            ] : undefined} />
+          </Card>
+        </div>
+      </div>
+      {cancelling && <ReasonDialog title="Cancel this bill?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
+    </div>
+  )
+}
+
+/** Legacy S7051 "Pending MRN for Bill Pass": authorised receipts not yet billed, oldest first. */
+export function PendingMrn() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [partyId, setPartyId] = useState<number | null>(null)
+  const list = useQuery({
+    queryKey: ['/purchase/pending-mrn', partyId],
+    queryFn: () => api<PendingMrnLine[]>(`/purchase/pending-mrn/${qs({ party: partyId })}`),
+  })
+  const rows = list.data ?? []
+  const total = rows.reduce((s, r) => s + Number(r.balance_qty) * Number(r.net_rate), 0)
+  return (
+    <div>
+      <PageHeader title="Pending MRN for bill pass" code="S7051" icon={RiFileList3Line}
+        description="Goods that came in and were accepted, but whose supplier bill is not entered yet." />
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(p) => `${p.code} - ${p.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Supplier" placeholder="All suppliers" /></div>
+          <span className="ml-auto text-paragraph-sm text-text-sub-600">Approx. value pending: <b className="text-text-strong-950">₹ {money(total)}</b></span>
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>MRN</Th><Th>Date</Th><Th align="right">Age (days)</Th><Th>Supplier</Th><Th>Their bill</Th><Th>Order</Th><Th>Item</Th><Th align="right">To bill</Th><Th>Unit</Th><Th align="right">Value</Th><Th /></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.mrn_line}>
+                  <Td strong><a className="hover:underline" href={`/purchase/receipts/${r.receipt}`} onClick={(e) => { e.preventDefault(); navigate(`/purchase/receipts/${r.receipt}`) }}>{r.receipt_number}</a></Td>
+                  <Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
+                  <Td align="right" className={r.age_days > 30 ? 'font-medium text-warning-base' : ''}>{r.age_days}</Td>
+                  <Td>{r.party_name}</Td>
+                  <Td muted>{r.supplier_bill_no}{r.supplier_bill_date ? ` · ${date(r.supplier_bill_date)}` : ''}</Td>
+                  <Td muted>{r.po_number}</Td>
+                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                  <Td align="right" strong>{qty(r.balance_qty)}</Td>
+                  <Td muted>{r.uom}</Td>
+                  <Td align="right" className="tabular-nums">{money(Number(r.balance_qty) * Number(r.net_rate))}</Td>
+                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={`/purchase/bills/new?party=${r.party}`}>Pass bill</ButtonLink>}</Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={11} icon={RiFileList3Line}>Every receipt has been billed.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}

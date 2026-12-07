@@ -1,0 +1,349 @@
+import { useQuery } from '@tanstack/react-query'
+import {
+  RiBarChartBoxLine, RiDownload2Line, RiFileExcel2Line, RiFileList3Line, RiGovernmentLine, RiMoneyRupeeCircleLine, RiPercentLine,
+  RiReceiptLine, RiWallet3Line,
+} from '@remixicon/react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api, downloadJson, qs } from '../../api/client'
+import { useSession } from '../../auth/session'
+import {
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr,
+} from '../../components/ui'
+import { date, firstOfMonth, money, qty, today } from '../../format'
+
+function toCsv(rows: Record<string, unknown>[], filename: string) {
+  if (!rows.length) return
+  const keys = Object.keys(rows[0])
+  const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`
+  const text = [keys.join(','), ...rows.map((r) => keys.map((k) => esc(r[k])).join(','))].join('\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+interface RegisterRow {
+  id: number
+  kind: 'invoice' | 'note'
+  type: string
+  number: string
+  date: string
+  party: string
+  gstin: string
+  invoice_type: string
+  taxable_value: string
+  cgst_amount: string
+  sgst_amount: string
+  igst_amount: string
+  cess_amount: string
+  grand_total: string
+}
+
+export function SalesRegister() {
+  const [from, setFrom] = useState(firstOfMonth())
+  const [to, setTo] = useState(today())
+  const report = useQuery({
+    queryKey: ['sales-register', from, to],
+    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`),
+  })
+  const rows = report.data?.rows ?? []
+  return (
+    <div>
+      <PageHeader title="Sales register" code="S7065" icon={RiFileList3Line} description="Posted invoices and credit/debit notes for the period.">
+        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `sales-register-${from}-${to}.csv`)} disabled={!rows.length}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={report.error} />
+      <Card flush>
+        <FilterBar>
+          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead>
+              <tr>
+                <Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Party</Th><Th>GSTIN</Th>
+                <Th align="right">Taxable</Th><Th align="right">CGST</Th><Th align="right">SGST</Th><Th align="right">IGST</Th><Th align="right">Total</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={`${r.kind}${r.id}`}>
+                  <Td className="whitespace-nowrap" muted>{date(r.date)}</Td>
+                  <Td>{r.type}</Td>
+                  <Td strong className="whitespace-nowrap">
+                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link>
+                  </Td>
+                  <Td>{r.party}</Td>
+                  <Td muted className="font-mono text-paragraph-xs">{r.gstin}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.cgst_amount)}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.sgst_amount)}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.igst_amount)}</Td>
+                  <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
+                </Tr>
+              ))}
+              {!report.isLoading && !rows.length && <EmptyRow colSpan={10} icon={RiFileList3Line}>No posted documents in this period.</EmptyRow>}
+            </tbody>
+            {report.data && rows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <Tf colSpan={5} align="right">Total (credit notes deducted)</Tf>
+                  {['taxable_value', 'cgst_amount', 'sgst_amount', 'igst_amount', 'grand_total'].map((k) => (
+                    <Tf key={k} align="right" className="tabular-nums">{money(report.data.totals[k])}</Tf>
+                  ))}
+                </tr>
+              </tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+interface AgeingRow {
+  party: number
+  party_name: string
+  not_due: string
+  '0_30': string
+  '31_60': string
+  '61_90': string
+  over_90: string
+  total: string
+}
+
+export function Outstanding() {
+  const [asOn, setAsOn] = useState(today())
+  const [side, setSide] = useState<'R' | 'P'>('R')
+  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
+  const rows = ageing.data ?? []
+  const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
+  const cols: [keyof AgeingRow, string][] = [['not_due', 'Not due'], ['0_30', '1–30 days'], ['31_60', '31–60'], ['61_90', '61–90'], ['over_90', 'Over 90'], ['total', 'Total']]
+  return (
+    <div>
+      <PageHeader
+        title={side === 'R' ? 'Outstanding receivables & ageing' : 'Outstanding payables & ageing'}
+        code="S7046"
+        icon={RiWallet3Line}
+        description={side === 'R'
+          ? "Money customers owe us. Days overdue are counted from each bill's due date (invoice date + party credit days). Credit notes reduce the balance."
+          : "Money we owe suppliers from posted purchase bills. Days overdue are counted from each bill's due date (bill date + supplier credit days)."}
+      >
+        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `${side === 'R' ? 'receivables' : 'payables'}-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={ageing.error} />
+      <Card flush>
+        <FilterBar>
+          <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
+          <Select aria-label="Show" className="w-64" value={side} onChange={(v) => setSide(v as 'R' | 'P')}
+            options={[{ value: 'R', label: 'Receivables (customers owe us)' }, { value: 'P', label: 'Payables (we owe suppliers)' }]} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>{side === 'R' ? 'Customer' : 'Supplier'}</Th>{cols.map(([, l]) => <Th key={l} align="right">{l}</Th>)}</tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.party}>
+                  <Td strong>{r.party_name}</Td>
+                  {cols.map(([k]) => (
+                    <Td key={k} align="right" strong={k === 'total'} className={cn('tabular-nums', k === 'over_90' && Number(r[k]) > 0 && 'text-error-base')}>
+                      {money(r[k] as string)}
+                    </Td>
+                  ))}
+                </Tr>
+              ))}
+              {!ageing.isLoading && !rows.length && <EmptyRow colSpan={7} icon={RiWallet3Line}>Nothing outstanding.</EmptyRow>}
+            </tbody>
+            {rows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <Tf>Total</Tf>
+                  {cols.map(([k]) => (
+                    <Tf key={k} align="right" className={cn('tabular-nums', k === 'over_90' && sum(k) > 0 && 'text-error-base')}>{money(sum(k))}</Tf>
+                  ))}
+                </tr>
+              </tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+interface StockRow {
+  item: number
+  item_code: string
+  item_name: string
+  uom: string
+  location_code: string
+  qty_in: string
+  qty_out: string
+  balance: string
+}
+
+export function StockSummary() {
+  const [asOn, setAsOn] = useState(today())
+  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`) })
+  const rows = stock.data ?? []
+  return (
+    <div>
+      <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item and location.">
+        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `stock-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>
+      </PageHeader>
+      <ErrorBanner error={stock.error} />
+      <Card flush>
+        <FilterBar>
+          <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead>
+              <tr>
+                <Th>Item</Th><Th>Name</Th><Th>Location</Th><Th>Unit</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Balance</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={`${r.item}-${r.location_code}`}>
+                  <Td strong>{r.item_code}</Td>
+                  <Td>{r.item_name}</Td>
+                  <Td muted>{r.location_code}</Td>
+                  <Td muted>{r.uom}</Td>
+                  <Td align="right" className="tabular-nums">{qty(r.qty_in)}</Td>
+                  <Td align="right" className="tabular-nums">{qty(r.qty_out)}</Td>
+                  <Td align="right" strong className={cn('tabular-nums', Number(r.balance) < 0 && 'text-error-base')}>{qty(r.balance)}</Td>
+                </Tr>
+              ))}
+              {!stock.isLoading && !rows.length && <EmptyRow colSpan={7} icon={RiBarChartBoxLine}>No stock movements yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+interface Gstr1 {
+  gstin: string
+  fp: string
+  b2b: { ctin: string; inv: { inum: string; idt: string; val: number; pos: string }[] }[]
+  b2cl: { pos: string; inv: unknown[] }[]
+  b2cs: { sply_ty: string; pos: string; rt: number; txval: number; iamt: number; camt: number; samt: number }[]
+  exp: { exp_typ: string; inv: unknown[] }[]
+  cdnr: { ctin: string; nt: { nt_num: string; ntty: string; val: number }[] }[]
+  hsn: { data: { hsn_sc: string; uqc: string; rt: number; qty: number; txval: number; iamt: number; camt: number; samt: number }[] }
+  summary: { invoices: number; notes: number; taxable_value: number; tax: number }
+}
+
+export function Gstr1Report() {
+  const { company } = useSession()
+  const now = new Date()
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
+  const report = useQuery({ queryKey: ['gstr1', year, month], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year, month })}`) })
+  const g = report.data
+  const months = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: new Date(2000, i, 1).toLocaleString('en-IN', { month: 'long' }) }))
+  return (
+    <div>
+      <PageHeader
+        title="GSTR-1"
+        code="S6039"
+        icon={RiGovernmentLine}
+        description="Built from posted invoices and notes for the month. Check the totals against your books before uploading to the GST portal."
+      >
+        <Button tone="primary" icon={RiDownload2Line} disabled={!g} onClick={() => g && downloadJson(`GSTR1_${company?.gstin}_${g.fp}.json`, g)}>Download JSON</Button>
+      </PageHeader>
+      <ErrorBanner error={report.error} />
+      <div className="flex flex-col gap-6">
+        <Card flush>
+          <FilterBar className="border-b-0">
+            <InlineField label="Month">
+              <Select aria-label="Month" className="w-44" value={month} options={months} onChange={(v) => setMonth(Number(v))} />
+            </InlineField>
+            <InlineField label="Year">
+              <TextInput aria-label="Year" type="number" className="w-28" value={year} onChange={(v) => setYear(Number(v))} />
+            </InlineField>
+            {g && <span className="ml-auto font-mono text-paragraph-xs text-text-sub-600">GSTIN {g.gstin} · period {g.fp}</span>}
+          </FilterBar>
+        </Card>
+        {report.isLoading && <Loading />}
+        {g && (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <StatCard label="Invoices" value={g.summary.invoices} icon={RiReceiptLine} />
+              <StatCard label="Notes" value={g.summary.notes} icon={RiFileList3Line} tone="warning" />
+              <StatCard label="Taxable value" value={`₹${money(g.summary.taxable_value)}`} icon={RiMoneyRupeeCircleLine} tone="success" />
+              <StatCard label="Tax" value={`₹${money(g.summary.tax)}`} icon={RiPercentLine} tone="information" />
+            </div>
+            <Card flush title="B2B — registered buyers" description={`${g.b2b.reduce((s, b) => s + b.inv.length, 0)} invoices`}>
+              <div className="p-2">
+                <Table dense>
+                  <thead><tr><Th>Buyer GSTIN</Th><Th>Invoice</Th><Th>Date</Th><Th>POS</Th><Th align="right">Value</Th></tr></thead>
+                  <tbody>
+                    {g.b2b.flatMap((b) => b.inv.map((i) => (
+                      <Tr key={i.inum}>
+                        <Td className="font-mono text-paragraph-xs">{b.ctin}</Td>
+                        <Td strong>{i.inum}</Td>
+                        <Td muted className="whitespace-nowrap">{i.idt}</Td>
+                        <Td muted>{i.pos}</Td>
+                        <Td align="right" className="tabular-nums">{money(i.val)}</Td>
+                      </Tr>
+                    )))}
+                    {g.b2b.length === 0 && <EmptyRow colSpan={5}>No B2B invoices.</EmptyRow>}
+                  </tbody>
+                </Table>
+              </div>
+            </Card>
+            <Card title="B2C small, exports, large B2C, credit/debit notes">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                {([
+                  ['B2CS rows', g.b2cs.length],
+                  ['B2CL invoices', g.b2cl.reduce((s, b) => s + b.inv.length, 0)],
+                  ['Export invoices', g.exp.reduce((s, e) => s + e.inv.length, 0)],
+                  ['CDNR notes', g.cdnr.reduce((s, c) => s + c.nt.length, 0)],
+                ] as const).map(([label, n]) => (
+                  <div key={label} className="rounded-xl bg-bg-weak-50 px-4 py-3 ring-1 ring-inset ring-stroke-soft-200">
+                    <HintText>{label}</HintText>
+                    <div className="mt-1 text-label-lg tabular-nums text-text-strong-950">{n}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+            <Card flush title="HSN summary">
+              <div className="p-2">
+                <Table dense>
+                  <thead>
+                    <tr>
+                      <Th>HSN</Th><Th>UQC</Th><Th align="right">Rate</Th><Th align="right">Qty</Th><Th align="right">Taxable</Th>
+                      <Th align="right">IGST</Th><Th align="right">CGST</Th><Th align="right">SGST</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {g.hsn.data.map((h) => (
+                      <Tr key={`${h.hsn_sc}${h.rt}${h.uqc}`}>
+                        <Td strong>{h.hsn_sc}</Td>
+                        <Td muted>{h.uqc}</Td>
+                        <Td align="right" className="tabular-nums">{h.rt}%</Td>
+                        <Td align="right" className="tabular-nums">{qty(h.qty)}</Td>
+                        <Td align="right" className="tabular-nums">{money(h.txval)}</Td>
+                        <Td align="right" className="tabular-nums">{money(h.iamt)}</Td>
+                        <Td align="right" className="tabular-nums">{money(h.camt)}</Td>
+                        <Td align="right" className="tabular-nums">{money(h.samt)}</Td>
+                      </Tr>
+                    ))}
+                    {g.hsn.data.length === 0 && <EmptyRow colSpan={8}>No HSN rows.</EmptyRow>}
+                  </tbody>
+                </Table>
+              </div>
+            </Card>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,387 @@
+import {
+  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiEditLine,
+  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiPrinterLine, RiSaveLine, RiSearchLine, RiShoppingBag3Line,
+  RiStickyNoteLine, RiTimeLine, RiUploadCloud2Line, RiUser3Line,
+} from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { api, openFile, qs, type Page } from '../../api/client'
+import type { Item, Party, PurchaseCalc, PurchaseOrder, PurchaseOrderLine } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
+  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { LINE_TYPES, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+
+const STATUSES = [
+  { value: 'D', label: 'Awaiting approval' },
+  { value: 'A', label: 'Authorised' },
+  { value: 'C', label: 'Closed' },
+  { value: 'X', label: 'Cancelled' },
+]
+
+/** Purchase order register; with ?status=D it is the approval list (legacy S2021 P.O. Approval). */
+export function PurchaseOrderList({ approval = false }: { approval?: boolean }) {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState(approval ? 'D' : '')
+  const [from, setFrom] = useState(approval ? '' : firstOfMonth())
+  const [to, setTo] = useState(approval ? '' : today())
+  const [page, setPage] = useState(1)
+  const [uploading, setUploading] = useState(false)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/purchase/orders', debounced, status, from, to, page],
+    queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader
+        title={approval ? 'Purchase order approval' : 'Purchase / job orders'}
+        code={approval ? 'S2021' : 'S2029'}
+        icon={approval ? RiCheckDoubleLine : RiShoppingBag3Line}
+        description={approval ? 'Orders waiting for authorisation. Open one to check and authorise it.' : 'Orders to suppliers with GST, approval and revisions.'}
+      >
+        {!approval && can('purchase.add_purchaseorder') && <Button icon={RiFileExcel2Line} onClick={() => setUploading(true)}>Upload Excel (multi)</Button>}
+        {!approval && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/orders/new">New order</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Order no., supplier, quotation" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Order no.</Th><Th>Date</Th><Th>Type</Th><Th>Supplier</Th><Th align="right">Rev.</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Total</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/purchase/orders/${r.id}`)}>
+                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
+                  <Td muted>{r.po_type_display}</Td>
+                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
+                  <Td align="right" muted>{r.revision_no || ''}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
+                  <Td align="right" className="tabular-nums">{money(sumTax(r))}</Td>
+                  <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiShoppingBag3Line}>{approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="orders" />}
+      </Card>
+      {uploading && <MultiUpload onClose={() => setUploading(false)} />}
+    </div>
+  )
+}
+
+/** Legacy "Upload Excel (Multi)": one draft order per supplier, order type and series. */
+function MultiUpload({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [file, setFile] = useState<File | null>(null)
+  const [when, setWhen] = useState(today())
+  const upload = useMutation({
+    mutationFn: () => {
+      const body = new FormData()
+      body.append('file', file!)
+      body.append('mode', 'orders')
+      body.append('date', when)
+      return api<{ orders: { id: number; number: string; party_name: string; lines: number; grand_total: string }[] }>('/purchase/orders/import/', { method: 'POST', body })
+    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] }),
+  })
+  const errors = (upload.error as { fields?: Record<string, string[]> } | null)?.fields?.errors
+  return (
+    <Modal title="Upload purchase orders from Excel" icon={RiFileExcel2Line} wide onClose={onClose}
+      description="Use the PURCHASE_DATA_MULTI sheet: Item Code, Item Name, Type, D.Days, Ord. Qty, Conv Qty, Bas. Rate, Dis, ETA, Ship Date, Party Code, PO Type (P/J/S), PO Series. One draft order is made for each supplier, type and series."
+      footer={<><Button onClick={onClose}>Close</Button>
+        {!upload.data && <Button tone="primary" icon={RiUploadCloud2Line} disabled={!file || upload.isPending} onClick={() => upload.mutate()}>{upload.isPending ? 'Uploading…' : 'Create orders'}</Button>}</>}>
+      <div className="flex flex-col gap-4">
+        <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+          <Field label="Excel file (.xlsx)"><input type="file" accept=".xlsx,.xls" className="text-paragraph-sm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+          <Field label="Order date"><TextInput type="date" value={when} onChange={setWhen} /></Field>
+        </FormGrid>
+        {errors ? <Notice tone="error"><ul className="m-0 list-disc pl-4">{errors.map((e) => <li key={e}>{e}</li>)}</ul></Notice> : <ErrorBanner error={upload.error} />}
+        {upload.data && (
+          <Table dense>
+            <thead><tr><Th>Order</Th><Th>Supplier</Th><Th align="right">Lines</Th><Th align="right">Total</Th></tr></thead>
+            <tbody>{upload.data.orders.map((o) => (
+              <Tr key={o.id}><Td strong><a href={`/purchase/orders/${o.id}`}>{o.number}</a></Td><Td>{o.party_name}</Td><Td align="right">{o.lines}</Td><Td align="right">{money(o.grand_total)}</Td></Tr>
+            ))}</tbody>
+          </Table>
+        )}
+        {upload.data && <Notice tone="success">{upload.data.orders.length} draft order(s) created. Open each one to check and authorise it.</Notice>}
+      </div>
+    </Modal>
+  )
+}
+
+type Form = Omit<Partial<PurchaseOrder>, 'lines'> & { lines: PurchaseOrderLine[] }
+
+const blankLine = (): PurchaseOrderLine => ({
+  item: null, description: '', line_type: 'G', qty: '1', conv_qty: '0', rate: '0', discount_pct: '0', delivery_days: 0, eta: null, ship_date: null, remarks: '',
+})
+
+const blank = (): Form => ({
+  date: today(), po_type: 'P', quotation_ref: '', quotation_date: null, valid_from: null, valid_upto: null, shipping_at: '',
+  payment_terms: '', terms: '', special_instructions: '', remarks: '', lines: [blankLine()],
+})
+
+function toPayload(form: Form) {
+  const { lines, ...rest } = form
+  return {
+    ...rest,
+    lines: lines.filter((l) => l.item).map((l) => ({
+      id: l.id, item: l.item, description: l.description, line_type: l.line_type, qty: l.qty || '0', conv_qty: l.conv_qty || '0',
+      rate: l.line_type === 'F' ? '0' : l.rate || '0', discount_pct: l.discount_pct || '0', delivery_days: Number(l.delivery_days) || 0,
+      eta: l.eta || null, ship_date: l.ship_date || null, remarks: l.remarks,
+    })),
+  }
+}
+
+export function PurchaseOrderEditor() {
+  const { id } = useParams()
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { can } = useSession()
+  const [form, setForm] = useState<Form>(blank)
+  const [notice, setNotice] = useState('')
+  const [dialog, setDialog] = useState<'cancel' | 'close' | null>(null)
+  const [fileError, setFileError] = useState<unknown>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+
+  const order = useQuery({ queryKey: ['/purchase/orders', id], queryFn: () => api<PurchaseOrder>(`/purchase/orders/${id}/`), enabled: !isNew })
+  const series = useSeries('PO')
+  const party = useParty(form.party)
+
+  useEffect(() => { if (order.data) setForm({ ...order.data }) }, [order.data])
+  useEffect(() => {
+    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
+  }, [isNew, series.data, form.series])
+
+  const status = order.data?.status ?? 'D'
+  const editable = status === 'D' && (isNew ? can('purchase.add_purchaseorder') : can('purchase.change_purchaseorder'))
+  const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<PurchaseOrderLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+
+  const calcInput = useDebounced(
+    editable && form.party && form.lines.some((l) => l.item)
+      ? { date: form.date, party: form.party, lines: form.lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0', line_type: l.line_type })) }
+      : null,
+    350,
+  )
+  const calc = useQuery({
+    queryKey: ['purchase-calc', calcInput],
+    queryFn: () => api<PurchaseCalc>('/purchase/calculate/', { method: 'POST', json: calcInput }),
+    enabled: Boolean(calcInput),
+    retry: false,
+  })
+  const computed = useMemo(() => {
+    if (!editable || !calc.data) return undefined
+    const filled = form.lines.map((l, i) => (l.item ? i : -1)).filter((i) => i >= 0)
+    return form.lines.map((_, i) => calc.data!.lines[filled.indexOf(i)])
+  }, [editable, calc.data, form.lines])
+
+  const save = useMutation({
+    mutationFn: () => (isNew
+      ? api<PurchaseOrder>('/purchase/orders/', { method: 'POST', json: toPayload(form) })
+      : api<PurchaseOrder>(`/purchase/orders/${id}/`, { method: 'PUT', json: toPayload(form) })),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['/purchase/orders', String(saved.id)], saved)
+      void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] })
+      setNotice(`Order ${saved.number} saved. It can be used for receiving goods once it is authorised.`)
+      if (isNew) navigate(`/purchase/orders/${saved.id}`, { replace: true })
+      else setForm({ ...saved })
+    },
+  })
+  const action = useMutation({
+    mutationFn: ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel'; body?: unknown }) =>
+      api<PurchaseOrder>(`/purchase/orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    onSuccess: (saved, { verb }) => {
+      queryClient.setQueryData(['/purchase/orders', String(saved.id)], saved)
+      void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] })
+      setDialog(null)
+      setNotice({
+        authorise: 'Order authorised. Stores can now receive material against it.',
+        amend: `Revision ${saved.revision_no} opened. Make the changes, save, and authorise again.`,
+        close: 'Order closed. No more material will be received against it.',
+        cancel: 'Order cancelled.',
+      }[verb])
+    },
+  })
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      const body = new FormData()
+      body.append('file', file)
+      body.append('mode', 'lines')
+      return api<{ lines: PurchaseOrderLine[] }>('/purchase/orders/import/', { method: 'POST', body })
+    },
+    onSuccess: (res) => {
+      const kept = form.lines.filter((l) => l.item)
+      set({ lines: [...kept, ...res.lines.map((l) => ({ ...blankLine(), ...l, description: l.item_name ?? '' }))] })
+      setNotice(`${res.lines.length} line(s) added from the Excel sheet. Check them and save.`)
+    },
+    onError: setFileError,
+  })
+
+  async function pickItem(i: number, itemId: number | null, record: Item | null) {
+    if (!itemId || !record) return setLine(i, { item: null })
+    setLine(i, { item: itemId, item_code: record.code, item_name: record.name, uom: record.uom_code, description: record.name })
+  }
+
+  if (!isNew && order.isLoading) return <Loading />
+  const err = save.error ?? action.error
+  const uploadErrors = (fileError as { fields?: Record<string, string[]> } | null)?.fields?.errors
+  const o = order.data
+  const totals = editable && calc.data ? calc.data : o
+  const kind = calc.data?.supply_kind ?? (o ? (Number(o.igst_amount) ? 'INTER' : Number(o.cgst_amount) ? 'INTRA' : undefined) : undefined)
+  const title = isNew ? 'New purchase order' : `${o?.po_type_display ?? 'Order'} ${o?.number}${o?.revision_no ? ` (rev. ${o.revision_no})` : ''}`
+  const facts: [string, string][] = o && !isNew ? [
+    ['Revision', o.revision_no ? `${o.revision_no} on ${date(o.revision_date)}` : 'Original'],
+    ...(o.authorised_at ? [['Authorised', `${o.authorised_by_name} · ${dateTime(o.authorised_at)}`] as [string, string]] : []),
+    ...(o.cancel_reason ? [[status === 'X' ? 'Cancelled' : 'Closed', o.cancel_reason] as [string, string]] : []),
+    ['Total quantity', qty(o.total_qty)],
+  ] : []
+
+  return (
+    <div>
+      <PageHeader title={title} code="S2029" icon={RiShoppingBag3Line}
+        description="Purchase / job / service order with GST. Stores receive material only against authorised orders."
+        badge={!isNew ? <StatusBadge status={status} label={o?.status_display} /> : undefined}>
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/orders">List</ButtonLink>
+        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/orders/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {editable && <Button icon={RiFileExcel2Line} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>Upload Excel</Button>}
+        {(status === 'A' || status === 'C') && can('purchase.change_purchaseorder') && <Button icon={RiEditLine} onClick={() => action.mutate({ verb: 'amend' })} disabled={action.isPending}>Amend</Button>}
+        {status === 'A' && can('purchase.cancel_purchaseorder') && <Button icon={RiCloseCircleLine} onClick={() => setDialog('close')}>Close short</Button>}
+        {!isNew && (status === 'D' || status === 'A') && can('purchase.cancel_purchaseorder') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setDialog('cancel')}>Cancel order</Button>}
+        {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}
+        {!isNew && status === 'D' && can('purchase.authorise_purchaseorder') && (
+          <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => { setNotice(''); action.mutate({ verb: 'authorise' }) }} disabled={action.isPending}>Authorise</Button>
+        )}
+      </PageHeader>
+      <input ref={fileInput} type="file" accept=".xlsx,.xls" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; setFileError(null); if (f) upload.mutate(f) }} />
+      <ErrorBanner error={err} />
+      {uploadErrors ? <Notice tone="error"><b>The Excel sheet has problems:</b><ul className="m-0 list-disc pl-4">{uploadErrors.map((e) => <li key={e}>{e}</li>)}</ul></Notice> : <ErrorBanner error={fileError} />}
+      {notice && !err && <Notice tone="success">{notice}</Notice>}
+      {calc.error && editable && <Notice tone="warning">Totals preview: {(calc.error as Error).message}</Notice>}
+
+      <div className="flex flex-col gap-6">
+        <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            <Card title="Supplier" icon={RiUser3Line} description="Vendor, quotation and delivery address">
+              <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+                <Field label="Supplier (vendor)" error={fieldError(err, 'party')} wide>
+                  <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} display={(p) => `${p.code} - ${p.name}`} onChange={(pid) => set({ party: pid ?? undefined })} aria-label="Supplier" />
+                </Field>
+                <SupplierStrip party={party.data} kind={kind} />
+                <Field label="Quotation ref. no."><TextInput value={form.quotation_ref} onChange={(v) => set({ quotation_ref: v })} /></Field>
+                <Field label="Quotation date"><TextInput type="date" value={form.quotation_date} onChange={(v) => set({ quotation_date: v || null })} /></Field>
+                <Field label="Shipping at" wide hint="Leave blank to ship to our own address"><TextArea rows={2} value={form.shipping_at} onChange={(v) => set({ shipping_at: v })} /></Field>
+              </FormGrid>
+            </Card>
+            <Card title="Order details" icon={RiFileTextLine} description="Series, number, type and validity">
+              <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+                <Field label="Series" error={fieldError(err, 'series')}>
+                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
+                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                </Field>
+                <Field label="Order no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
+                <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
+                <Field label="Order type"><Select value={form.po_type ?? 'P'} options={PO_TYPES} onChange={(v) => set({ po_type: v as Form['po_type'] })} /></Field>
+                <Field label="Valid from"><TextInput type="date" value={form.valid_from} onChange={(v) => set({ valid_from: v || null })} /></Field>
+                <Field label="Valid up to" error={fieldError(err, 'valid_upto')}><TextInput type="date" value={form.valid_upto} onChange={(v) => set({ valid_upto: v || null })} /></Field>
+              </FormGrid>
+            </Card>
+          </div>
+        </fieldset>
+
+        <Card title="Items" icon={RiFileList3Line} bodyClassName="p-3">
+          {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          <Table dense>
+            <thead><tr>
+              <Th className="w-8">#</Th><Th className="min-w-[230px]">Item</Th><Th>Type</Th><Th align="right">Qty</Th><Th>Unit</Th><Th align="right">Conv. qty</Th>
+              <Th align="right">Rate</Th><Th align="right">Disc. %</Th><Th align="right">D. days</Th><Th>ETA</Th><Th>HSN</Th><Th align="right">GST %</Th>
+              <Th align="right">Taxable</Th><Th align="right">GST</Th>{!isNew && <Th align="right">Received</Th>}{editable && <Th />}
+            </tr></thead>
+            <tbody>
+              {form.lines.map((l, i) => {
+                const c = computed?.[i] ?? l
+                const lockedItem = Number(l.received_qty ?? 0) > 0
+                return (
+                  <Tr key={l.id ?? `n${i}`}>
+                    <Td muted>{i + 1}</Td>
+                    <Td>{editable && !lockedItem ? (
+                      <Lookup<Item> endpoint="/masters/items/" params={{ is_active: 'true' }} value={l.item} size="xsmall" display={(r) => `${r.code} - ${r.name}`}
+                        onChange={(iid, rec) => void pickItem(i, iid, rec)} aria-label={`Item for line ${i + 1}`} />
+                    ) : <span><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.description || l.item_name}</span></span>}</Td>
+                    <Td>{editable ? <Select size="xsmall" className="w-32" aria-label={`Type for line ${i + 1}`} value={l.line_type} options={LINE_TYPES} onChange={(v) => setLine(i, { line_type: v as PurchaseOrderLine['line_type'] })} /> : LINE_TYPES.find((t) => t.value === l.line_type)?.label}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" aria-label={`Quantity for line ${i + 1}`} type="number" step="any" value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : qty(l.qty)}</Td>
+                    <Td muted>{l.uom}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label={`Converted quantity for line ${i + 1}`} type="number" step="any" value={l.conv_qty} onChange={(v) => setLine(i, { conv_qty: v })} /> : Number(l.conv_qty) ? qty(l.conv_qty) : ''}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-28" aria-label={`Rate for line ${i + 1}`} type="number" step="any" disabled={l.line_type === 'F'} value={l.line_type === 'F' ? '0' : l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" aria-label={`Discount for line ${i + 1}`} type="number" step="any" value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct) || ''}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" aria-label={`Delivery days for line ${i + 1}`} type="number" value={l.delivery_days} onChange={(v) => setLine(i, { delivery_days: Number(v) || 0 })} /> : l.delivery_days || ''}</Td>
+                    <Td>{editable ? <TextInput size="xsmall" className="w-36" aria-label={`Expected arrival for line ${i + 1}`} type="date" value={l.eta} onChange={(v) => setLine(i, { eta: v || null })} /> : date(l.eta)}</Td>
+                    <Td muted>{c?.hsn_code}</Td>
+                    <Td align="right" muted>{c?.gst_rate != null ? Number(c.gst_rate) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(c.taxable_value) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(sumTax(c)) : ''}</Td>
+                    {!isNew && <Td align="right" className="tabular-nums">{qty(l.received_qty)}</Td>}
+                    {editable && <Td>{!lockedItem && <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} />}</Td>}
+                  </Tr>
+                )
+              })}
+              {form.lines.length === 0 && <EmptyRow colSpan={16} icon={RiFileList3Line}>No items yet.</EmptyRow>}
+            </tbody>
+            {form.lines.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={3} align="right" className="font-normal text-text-sub-600">Total quantity</Tf>
+                <Tf align="right" className="tabular-nums">{qty(form.lines.reduce((s, l) => s + Number(l.qty || 0), 0))}</Tf>
+                <Tf colSpan={12} />
+              </tr></tfoot>
+            )}
+          </Table>
+          {editable && <Button size="xsmall" tone="soft" icon={RiAddLine} className="mt-3" onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add line</Button>}
+        </Card>
+
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+          <div className="flex min-w-0 flex-col gap-6">
+            <Card title="Terms & instructions" icon={RiStickyNoteLine}>
+              <FormGrid as="fieldset" disabled={!editable} className="lg:grid-cols-2 xl:grid-cols-2">
+                <Field label="Payment terms" wide><TextInput value={form.payment_terms} placeholder="e.g. 30 days from receipt" onChange={(v) => set({ payment_terms: v })} /></Field>
+                <Field label="Terms & conditions" wide><TextArea rows={3} value={form.terms} onChange={(v) => set({ terms: v })} /></Field>
+                <Field label="Special instructions" wide><TextArea rows={2} value={form.special_instructions} onChange={(v) => set({ special_instructions: v })} /></Field>
+                <Field label="Remarks" wide><TextInput value={form.remarks} maxLength={300} onChange={(v) => set({ remarks: v })} /></Field>
+              </FormGrid>
+            </Card>
+            {facts.length > 0 && <Card title="Approval & revisions" icon={RiTimeLine}><Facts items={facts} /></Card>}
+          </div>
+          <Card title="Totals" icon={RiCalculatorLine} description={editable && calc.data ? 'Live preview' : undefined}>
+            <TotalsList rows={totals ? [
+              ['Total taxable', totals.taxable_value], ['CGST', totals.cgst_amount], ['SGST', totals.sgst_amount], ['IGST', totals.igst_amount],
+              ['Cess', totals.cess_amount], ['Grand total', 'order_total' in totals ? totals.order_total : totals.grand_total, true],
+            ] : undefined} />
+          </Card>
+        </div>
+      </div>
+      {dialog && (
+        <ReasonDialog title={dialog === 'cancel' ? 'Cancel this order?' : 'Close this order short?'} busy={action.isPending} onClose={() => setDialog(null)}
+          onSubmit={(reason) => action.mutate({ verb: dialog, body: { reason } })} />
+      )}
+    </div>
+  )
+}

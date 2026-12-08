@@ -265,3 +265,17 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
     elif show == "complete":
         rows = [r for r in rows if Decimal(r["balance_qty"]) <= 0]
     return rows
+
+
+def waiting_at_gate(entries):
+    """Gate entries of loads still waiting to be received: open job work and purchase entries that no receipt has
+    been made from yet. Once stores make the receipt (even a draft one) the load is theirs, and the receipt waits
+    for approval on its own row, so counting the entry too would count one truck twice."""
+    from django.db.models import Exists, OuterRef
+
+    from apps.purchase.models import MaterialReceipt
+
+    live_jw = JobWorkReceipt.objects.filter(gate_entry=OuterRef("pk")).exclude(status=JobWorkReceipt.Status.CANCELLED)
+    live_mrn = MaterialReceipt.objects.filter(gate_entry=OuterRef("pk")).exclude(status=MaterialReceipt.Status.CANCELLED)
+    return (entries.filter(status=GateEntry.Status.OPEN, entry_type__in=[GateEntry.EntryType.JOB_WORK, GateEntry.EntryType.PURCHASE])
+            .exclude(Exists(live_jw)).exclude(Exists(live_mrn)))

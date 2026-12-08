@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  amountOf, attentionSentence, balanceTrend, calmLabel, countWord, flaggedLine, headline, lateLine, longDate, movement, onDay, partsCount, partsStatus,
-  flaggedMore, rejectedLine, roundRupees, rupees, salesCompare, salesToday, shortName, stockLine, targetBehind, targetLine, targetState,
+  amountOf, attentionSentence, attentionTally, salesChange, shortRupees, balanceTrend, calmLabel, countWord, customerStockAge, flaggedLine, headline, lastOrder, lateLine, longDate, movement, onDay,
+  partsCount, partsStatus, quietLine, rejectedLine, rejectedWorth, roundRupees, rupees, salesCompare, salesTarget, salesToday, shortName, stockLine, stockQty,
+  targetBasis, targetPace, targetPct,
 } from './story.ts'
-import type { AttentionItem, DespatchSection, JobWorkSection, OpenSide, ProductionSection, SalesSection } from './types.ts'
+import type { AttentionItem, CustomersSection, CustomerStock, JobWorkSection, OpenSide, ProductionSection, SalesSection } from './types.ts'
 
 const row = (key: string, count: number, tone: AttentionItem['tone'] = 'warning', info: AttentionItem['info'] = {}): AttentionItem => ({ key, label: key, count, tone, to: '/', info })
 
@@ -61,7 +62,10 @@ test('attention rows read as sentences, singular and plural', () => {
   assert.equal(attentionSentence(row('despatch_due', 2, 'error', { late: 2 })), '2 deliveries are late.')
   assert.equal(attentionSentence(row('despatch_due', 1, 'error', { late: 1 })), '1 delivery is late.')
   assert.equal(attentionSentence(row('despatch_due', 3, 'warning', { late: 0 })), '3 deliveries are due today.')
-  assert.equal(attentionSentence(row('ewb_missing', 1)), '1 bill has no e-way bill.')
+  assert.equal(attentionSentence(row('einvoice_late', 1, 'error')), '1 bill has no e-invoice after 1 hour. Check now.')
+  assert.equal(attentionSentence(row('einvoice_late', 3, 'error')), '3 bills have no e-invoice after 1 hour. Check now.')
+  assert.equal(attentionSentence(row('stock_low', 3, 'error', { name: 'Zinc brightener ZB-200', out: 0, critical: 1 })), 'Very low stock: Zinc brightener ZB-200.')
+  assert.equal(attentionSentence(row('stock_low', 3, 'error', { name: 'X', out: 0, critical: 2 })), '2 items are very low on stock.')
   assert.equal(attentionSentence(row('ewb_expiring', 2)), '2 e-way bills expire today. Deliver or extend them before midnight.')
   assert.equal(attentionSentence(row('qc_hold', 1)), '1 lot is on hold in quality check. Decision pending.')
   assert.equal(attentionSentence(row('gate_open', 1200)), '1,200 loads are waiting at the gate.')
@@ -95,16 +99,17 @@ test('money lines', () => {
 })
 
 const sales = (over: Partial<SalesSection>): SalesSection => ({
-  today: { value: '80325', count: 3 }, last_day: { date: '2026-12-07', value: '23691', count: 2 }, month: { value: '320336', count: 13 },
+  target: null, today: { value: '80325', count: 3 }, last_day: { date: '2026-12-07', value: '23691', count: 2 }, month: { value: '320336', count: 13 },
   prev_month_to_date: { value: '309590' }, daily: [{ date: '2026-12-06', value: '0', count: 0 }, { date: '2026-12-07', value: '23691', count: 2 }, { date: '2026-12-08', value: '80325', count: 3 }], ...over,
 })
 
 test('sales lines', () => {
-  assert.equal(salesCompare(sales({})), '3% higher than the same days last month.')
-  assert.equal(salesCompare(sales({ prev_month_to_date: { value: '400000' } })), '20% lower than the same days last month.')
+  assert.equal(salesCompare(sales({})), '₹11,000 more than the same days last month (3% higher).')
+  assert.equal(salesCompare(sales({ prev_month_to_date: { value: '400000' } })), '₹80,000 less than the same days last month (20% lower).')
+  assert.equal(salesCompare(sales({ prev_month_to_date: { value: '320000' } })), 'Same as the same days last month.')
   assert.equal(salesCompare(sales({ prev_month_to_date: { value: '0' } })), null)
   assert.equal(salesCompare(sales({ month: { value: '0', count: 0 } })), 'No sales yet this month.')
-  assert.equal(salesCompare(sales({ prev_month_to_date: { value: '1000' } })), 'Much higher than the same days last month.')
+  assert.equal(salesCompare(sales({ prev_month_to_date: { value: '1000' } })), '₹3.2 lakh more than the same days last month (much higher).')
   assert.equal(salesToday(sales({}), '2026-12-08'), "Today's sales: ₹80,325 (highest in 3 days).")
   assert.equal(salesToday(sales({ today: { value: '1000', count: 1 } }), '2026-12-08'), "Today's sales: ₹1,000.")
   assert.equal(salesToday(sales({ today: { value: '0', count: 0 } }), '2026-12-08'), 'No sales yet today. Yesterday: ₹23,691.')
@@ -114,10 +119,11 @@ test('sales lines', () => {
 const jw = (over: Partial<JobWorkSection>): JobWorkSection => ({
   challans: 16, customers: 6, over_limit: 1, near_limit: 1, customers_over: 1, worst_over: { name: 'Pinewood Tractor Parts', days: 196 }, nearest: { name: 'Pinewood Tractor Parts', days_left: 17 },
   calm: { challans: 14, newest_days: 0, oldest_days: 8 }, flagged: [], flagged_more: 0, limit_days: 180, warn_days: 150, unit: 'NOS',
+  stock: { qty: '52220', value: '1234567.50', items: 18, unit: 'NOS' }, by_customer: [], by_customer_more: 0,
   today: { received_qty: '52220.000', returned_qty: '7754.000' }, last_day: { date: '2026-12-07', received_qty: '0', returned_qty: '43970.000' }, ...over,
 })
 const production = (over: Partial<ProductionSection>): ProductionSection => ({
-  unit: 'NOS', today: { made: '38904', rejected: '770' }, last_day: { date: '2026-12-07', made: '2209', rejected: '36' }, month: { made: '185025', rejected: '3440', rej_pct: '1.9' },
+  unit: 'NOS', today: { made: '38904', rejected: '770' }, last_day: { date: '2026-12-07', made: '2209', rejected: '36' }, month: { made: '185025', rejected: '3440', rej_pct: '1.9', made_value: '1000000', rejected_value: '12450', rej_value_pct: '1.2' },
   top_reason: 'Blister / peel-off', series: [{ date: '2026-12-05', made: '900', rejected: '0' }], ...over,
 })
 
@@ -132,10 +138,6 @@ test('customer parts lines', () => {
   assert.equal(calmLabel({ challans: 14, newest_days: 0, oldest_days: 8 }), '14 challans received in the last 8 days')
   assert.equal(calmLabel({ challans: 1, newest_days: 0, oldest_days: 0 }), '1 challan received today')
   assert.equal(calmLabel({ challans: 1, newest_days: 3, oldest_days: 3 }), '1 challan received 3 days ago')
-  assert.equal(flaggedMore(1, 1), '')
-  assert.equal(flaggedMore(2, 1), '1 more challan is near the limit.')
-  assert.equal(flaggedMore(3, 3), 'All 3 challans are over the limit.')
-  assert.equal(flaggedMore(3, 0), '3 challans are near the limit.')
   assert.equal(flaggedLine(196, -16), '196 days old, 16 days over the limit')
   assert.equal(flaggedLine(163, 17), '163 days old, return within 17 days')
   assert.equal(flaggedLine(180, 0), '180 days old, return today')
@@ -154,16 +156,60 @@ test('customer parts lines', () => {
   assert.equal(movement(jw({ today: { received_qty: '0.4', returned_qty: '0' }, last_day: null }), undefined, '2026-12-08'), 'No movement yet today.')
 })
 
-const target = (over: Partial<DespatchSection>): DespatchSection => ({
-  unit: 'NOS', month: 12, day: 8, days_in_month: 31, scheduled: '722250', despatched: '150162', achieved_pct: '20.8', due_pct: '33.3', daywise: true, customers: 6,
-  behind: { party: 1, name: 'Bluestone Fasteners Ltd' }, ...over,
+const stockRow = (over: Partial<CustomerStock>): CustomerStock => ({ party: 1, name: 'Pinewood Tractor Parts', challans: 2, qty: '660', value: '120000', days: 381, days_left: -16, over: 1, near: 1, ...over })
+
+test('customer stock', () => {
+  assert.equal(stockQty(jw({})), '52,220 pieces')
+  assert.equal(stockQty(jw({ stock: { qty: '52220', value: '0', items: 3, unit: null } })), '52,220')
+  assert.equal(customerStockAge(stockRow({}), 300), '381 days (over limit)')
+  assert.equal(customerStockAge(stockRow({ days: 349, days_left: 16, over: 0 }), 300), '349 days (return in 16 days)')
+  assert.equal(customerStockAge(stockRow({ days: 365, days_left: 0, over: 0 }), 300), '365 days (return today)')
+  assert.equal(customerStockAge(stockRow({ days: 8, days_left: 357, over: 0, near: 0 }), 300), '8 days')
 })
 
-test('target, rejected and chemicals', () => {
-  assert.equal(targetState(target({})), 'behind')
-  assert.equal(targetState(target({ achieved_pct: '31.0' })), 'on_track')
-  assert.equal(targetState(target({ achieved_pct: '104.0' })), 'met')
-  assert.equal(targetState(target({ scheduled: '0', achieved_pct: null, due_pct: null })), 'none')
+const quiet = (over: Partial<CustomersSection>): CustomersSection => ({ active: 20, quiet: 3, quiet_pct: '15.0', quiet_days: 90, rows: [], more: 0, ...over })
+
+test('customers not ordering', () => {
+  assert.equal(quietLine(quiet({})), 'No order in the last 3 months.')
+  assert.equal(quietLine(quiet({ quiet: 0 })), 'All 20 customers ordered in the last 3 months.')
+  assert.equal(quietLine(quiet({ quiet: 0, active: 1 })), 'The 1 customer ordered in the last 3 months.')
+  assert.equal(quietLine(quiet({ quiet: 0, active: 0 })), 'No customer has ordered in the last year.')
+  assert.equal(lastOrder('2026-08-12', 118), 'Last order: 12 Aug (118 days ago)')
+})
+
+const withTarget = (value: string, month: string, day = 8, today = '80325'): SalesSection => sales({
+  month: { value: month, count: 10 }, today: { value: today, count: today === '0' ? 0 : 1 },
+  target: { value, day, days_in_month: 31, months: [{ month: '2026-11-01', value: '900000', weight: 3 }, { month: '2026-10-01', value: '800000', weight: 2 }, { month: '2026-09-01', value: '700000', weight: 1 }] },
+})
+
+test('sales target', () => {
+  assert.equal(salesTarget(sales({})), null)
+  const behind = salesTarget(withTarget('833333', '100000'))!
+  assert.equal(behind.state, 'behind')
+  assert.equal(Math.round(behind.donePct), 12)
+  assert.equal(targetBasis(withTarget('833333', '100000')), "Target: ₹8,33,333 (based on last 3 months' sales).")
+  assert.equal(targetPace(behind, '2026-12-31'), 'At this pace: ₹3.9 lakh by 31 Dec.')
+  assert.equal(salesTarget(withTarget('833333', '215000'))!.state, 'on_track')
+  const met = salesTarget(withTarget('833333', '900000', 28))!
+  assert.equal(met.state, 'met')
+  assert.equal(targetPace(met, '2026-12-31'), '₹67,000 above target so far.')
+  // First thing in the morning, before today's first bill, only the days before today count: billing exactly at
+  // the target's pace up to yesterday is on track, and the pace is not pulled down by an empty day.
+  const morning = salesTarget(withTarget('840000', '379355', 15, '0'))!
+  assert.equal(morning.state, 'on_track')
+  assert.equal(targetPace(morning, '2026-12-31'), 'At this pace: ₹8.4 lakh by 31 Dec.')
+  const first = salesTarget(withTarget('840000', '0', 1, '0'))!
+  assert.equal(targetPace(first, '2026-12-31'), '')
+  assert.equal(first.state, 'on_track')
+  // Never rounded up to a target not yet met, and never "0%" once there are sales.
+  assert.equal(targetPct(salesTarget(withTarget('840000', '837000'))!), '99%')
+  assert.equal(targetPct(salesTarget(withTarget('840000', '3000'))!), 'Under 1%')
+  assert.equal(targetPct(met), '108%')
+})
+
+test('rejected and stock', () => {
+  assert.equal(rejectedWorth(3440, 12450, 'NOS'), '3,440 pieces rejected, worth ₹12,450.')
+  assert.equal(rejectedWorth(3440, 0, null), '3,440 rejected.')
   assert.equal(rejectedLine(1.9), 'About 2 out of every 100.')
   assert.equal(rejectedLine(0.7, 'NOS'), 'About 1 out of every 100 pieces.')
   assert.equal(rejectedLine(0.2, 'NOS'), 'Less than 1 out of every 200 pieces.')
@@ -171,14 +217,22 @@ test('target, rejected and chemicals', () => {
   assert.equal(rejectedLine(1.9, 'NOS'), 'About 2 out of every 100 pieces.')
   assert.equal(rejectedLine(1.9, 'KGS'), 'About 2 out of every 100 kg.')
   assert.equal(rejectedLine(1.9, null), 'About 2 out of every 100.')
-  assert.equal(targetLine(target({})), 'Despatched 1,50,162 out of 7,22,250 pieces.')
-  assert.equal(targetLine(target({ unit: null })), 'Despatched 1,50,162 out of 7,22,250.')
-  assert.equal(targetBehind('Bluestone Fasteners Ltd'), 'Most pending: Bluestone Fasteners Ltd.')
-  assert.equal(targetBehind('Bluestone Fasteners Pvt. Ltd.'), 'Most pending: Bluestone Fasteners Pvt. Ltd.')
-  assert.equal(stockLine({ item: 1, code: 'CH-SEAL', name: 'Nickel acetate sealing salt', uom: 'KGS', uom_name: 'Kilograms', balance: '76.553', reorder_level: '108.000', pct: '70.9' }),
+  assert.equal(stockLine({ item: 1, code: 'CH-SEAL', name: 'Nickel acetate sealing salt', uom: 'KGS', uom_name: 'Kilograms', balance: '76.553', reorder_level: '108.000', pct: '70.9', supplier: null, ordered: null }),
     'Stock: 77 kg. Minimum: 108 kg.')
-  assert.equal(stockLine({ item: 1, code: 'X', name: 'X', uom: 'LTR', uom_name: 'Litres', balance: '-2', reorder_level: '50', pct: '0' }), 'Out of stock. Minimum: 50 litres.')
-  const chem = (balance: string, reorder_level: string) => ({ item: 1, code: 'X', name: 'X', uom: 'KGS', uom_name: 'Kilograms', balance, reorder_level, pct: '50' })
+  assert.equal(stockLine({ item: 1, code: 'X', name: 'X', uom: 'LTR', uom_name: 'Litres', balance: '-2', reorder_level: '50', pct: '0', supplier: null, ordered: null }), 'Out of stock. Minimum: 50 litres.')
+  const chem = (balance: string, reorder_level: string) => ({ item: 1, code: 'X', name: 'X', uom: 'KGS', uom_name: 'Kilograms', balance, reorder_level, pct: '50', supplier: null, ordered: null })
   assert.equal(stockLine(chem('107.6', '108')), 'Stock: 107.6 kg. Minimum: 108 kg.')
   assert.equal(stockLine(chem('0.4', '25')), 'Stock: 0.4 kg. Minimum: 25 kg.')
+})
+
+test('short figures and chips', () => {
+  assert.equal(shortRupees(281556), '₹2.82 lakh')
+  assert.equal(shortRupees(4608083), '₹46.1 lakh')
+  assert.equal(shortRupees(12500000), '₹1.25 crore')
+  assert.equal(shortRupees(68707), '₹68,707')
+  assert.equal(salesChange(sales({}))?.text, '3% above last month')
+  assert.equal(salesChange(sales({ prev_month_to_date: { value: '400000' } }))?.text, '20% below last month')
+  assert.equal(salesChange(sales({ prev_month_to_date: { value: '0' } })), null)
+  const row = (tone: AttentionItem['tone'], count = 1) => ({ key: 'x', label: '', count, tone, to: '/', info: {} })
+  assert.deepEqual(attentionTally([row('error'), row('error'), row('information'), row('warning', 0)]).map((c) => c.text), ['2 urgent', '1 to do'])
 })

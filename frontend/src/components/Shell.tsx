@@ -1,4 +1,5 @@
 import {
+  RiApps2Line,
   RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
   RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine,
@@ -27,6 +28,7 @@ function initials(text: string) {
 export function Shell() {
   const { company } = useSession()
   const location = useLocation()
+  const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
 
@@ -48,7 +50,7 @@ export function Shell() {
   return (
     <div className="min-h-screen lg:pl-[272px]">
       {/* Mobile top bar */}
-      <header className="no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
+      <header className="app-sidebar no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
         <button
           type="button"
           className="flex size-9 items-center justify-center rounded-lg text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200"
@@ -64,13 +66,17 @@ export function Shell() {
 
       <aside
         className={cn(
-          'no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200 lg:translate-x-0',
+          'app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200 lg:translate-x-0',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
         )}
         aria-label="Main menu"
       >
         <div className="flex items-center gap-1 p-3">
           <CompanySwitcher />
+          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
+            <RiApps2Line className="size-5" />
+          </button>
           <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600 lg:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <RiCloseLine className="size-5" />
           </button>

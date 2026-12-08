@@ -14,9 +14,11 @@ export function EInvoiceQueue() {
   const queryClient = useQueryClient()
   const { can } = useSession()
   const [status, setStatus] = useParamState('status')
+  // From the dashboard's "e-way bills end today" row: the bills whose e-way bill (made with the e-invoice) ends today.
+  const [endsToday, setEndsToday] = useParamState('ends_today')
   const list = useQuery({
-    queryKey: ['/gst/einvoices', status],
-    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ status })}`),
+    queryKey: ['/gst/einvoices', status, endsToday],
+    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ status, ends_today: endsToday })}`),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
@@ -36,6 +38,12 @@ export function EInvoiceQueue() {
       </HintText>
       <ErrorBanner error={list.error ?? retry.error ?? processNow.error} />
       {processNow.data && <Notice tone="success">{processNow.data.processed} processed.</Notice>}
+      {endsToday && (
+        <Notice tone="warning">
+          E-way bills that end today. Deliver the goods or extend them before midnight.{' '}
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
+        </Notice>
+      )}
       <Card flush>
         <FilterBar>
           <Select aria-label="Status" className="w-44" value={status} placeholder="All statuses" onChange={setStatus}

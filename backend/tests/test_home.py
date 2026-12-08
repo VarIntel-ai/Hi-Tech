@@ -14,11 +14,11 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import OpenItem
-from apps.core.home import PRIORITY, TONE_RANK, _challan_picture, _schedule_position
+from apps.core.home import PRIORITY, TONE_RANK, _challan_picture, _customer_stock
 from apps.core.models import Company
 from apps.masters.models import Item, Party
 
-SECTIONS = {"sales", "money", "jobwork", "despatch", "production", "stock"}
+SECTIONS = {"sales", "money", "jobwork", "production", "stock", "customers", "finance"}
 
 
 class HomeFeedTests(TestCase):
@@ -69,8 +69,12 @@ class HomeFeedTests(TestCase):
         data = client.get("/api/home/").data
         self.assertIn("sales", data)
         for section, perm in (("production", "production.view_productionentry"), ("stock", "inventory.view_stockmovement"),
-                              ("jobwork", "gate.view_jobworkreceipt"), ("despatch", "despatch.view_monthlyschedule")):
+                              ("jobwork", "gate.view_jobworkreceipt"), ("customers", "sales.view_salesinvoice")):
             self.assertEqual(section in data, user.has_perm(perm), section)
+        self.assertEqual("finance" in data, user.has_perm("accounts.view_accountvoucher") or user.has_perm("accounts.view_openitem"))
+        if "finance" in data:
+            self.assertEqual("received" in data["finance"], user.has_perm("accounts.view_accountvoucher"))
+            self.assertEqual("due" in data["finance"], user.has_perm("accounts.view_openitem"))
         keys = {r["key"] for r in data["attention"]}
         # Rows built from a section never appear without it.
         self.assertEqual("jw_over_limit" in keys, "jobwork" in data)
@@ -92,6 +96,25 @@ class HomeFeedTests(TestCase):
         self.assertEqual((row["count"], row["tone"], row["to"]), (recv["late"]["parties"], "warning", "/reports/outstanding"))
         self.assertEqual(row["info"]["name"], recv["late"]["worst"]["name"])
 
+    def test_finance_card_month(self):
+        today = timezone.localdate()
+        before = self.home()["finance"]
+        OpenItem.objects.create(company=self.company, side=OpenItem.Side.RECEIVABLE, party=self.customer, doc_type="SI", doc_number="T-DUE",
+                                doc_date=today - timedelta(days=20), due_date=today, amount=D("900.00"), settled=D("100.00"))
+        data = self.home()
+        f = data["finance"]
+        # A bill due today, part paid: what is left of it is still due this month, and it is not late.
+        self.assertEqual(D(f["due"]["from_customers"]["total"]), D(before["due"]["from_customers"]["total"]) + D("800.00"))
+        self.assertEqual(f["due"]["from_customers"]["bills"], before["due"]["from_customers"]["bills"] + 1)
+        self.assertEqual(f["due"]["late"]["total"], data["money"]["receivable"]["overdue"])
+        self.assertEqual(f["due"]["next"][0]["date"], today.isoformat())  # soonest first, and nothing earlier than today
+        self.assertTrue(all(r["date"] >= today.isoformat() for r in f["due"]["next"]))
+        # Customers who paid this month: biggest first.
+        paid = [D(c["amount"]) for c in f["received"]["customers"]]
+        self.assertEqual(paid, sorted(paid, reverse=True))
+        self.assertTrue(all(p > 0 for p in paid))
+        self.assertTrue(all(r["date"] >= today.isoformat() for r in f["cheques"]["rows"]))
+
     def test_another_customers_advance_does_not_hide_a_late_payment(self):
         today = timezone.localdate()
         other = Party.objects.filter(company=self.company).exclude(pk=self.customer.pk).first()
@@ -105,6 +128,11 @@ class HomeFeedTests(TestCase):
         self.assertGreaterEqual(D(after["overdue"]), D("100000.00"))
         self.assertEqual(D(after["total"]), D(before["total"]) - D("600000.00"))
         self.assertEqual(after["late"], before["late"])
+        # The late customer's own payment on account, made today (so "due" today), pays their late bill at once.
+        OpenItem.objects.create(company=self.company, side=OpenItem.Side.RECEIVABLE, doc_date=today, party=self.customer, doc_type="RV",
+                                doc_number="T-PAID", due_date=today, amount=D("-40000.00"))
+        paid = self.home()["money"]["receivable"]
+        self.assertEqual(D(paid["overdue"]), D(after["overdue"]) - D("40000.00"))
 
     def test_rejected_counts_the_quality_check_too(self):
         """A lot the inspector rejects is rejected, even when the line itself reported none (as the Rejection analysis report counts it)."""
@@ -148,6 +176,13 @@ class HomeFeedTests(TestCase):
         self.assertEqual(D(after["series"][-1]["rejected"]), D("5"))
         self.assertEqual(after["month"]["made"], before["month"]["made"])
         self.assertEqual(after["top_reason"], blister.name)
+        # In rupees, each part at the rate its customer is billed at (the rate list, or else the part's sale rate).
+        from apps.masters.models import PartyItem
+
+        listed = PartyItem.current(line.wo_line.work_order.party, part, today)
+        rate = listed.rate * (100 - listed.discount_pct) / 100 if listed else part.sale_rate
+        self.assertEqual(D(after["month"]["rejected_value"]) - D(before["month"]["rejected_value"]), (5 * rate).quantize(D("0.01")))
+        self.assertGreaterEqual(D(after["month"]["made_value"]), (200 * rate).quantize(D("0.01")))
 
     def test_low_stock_shows_in_the_stock_section(self):
         item = Item.objects.filter(company=self.company, is_active=True, is_stocked=True).select_related("uom").first()
@@ -158,9 +193,10 @@ class HomeFeedTests(TestCase):
         self.assertTrue(any(r["item"] == item.pk and r["uom_name"] == item.uom.name for r in low), low)
         row = next(r for r in data["attention"] if r["key"] == "stock_low")
         self.assertEqual((row["count"], row["info"]["name"]), (data["stock"]["low_count"], low[0]["name"]))
-        # Running low is amber; a chemical that has run out is red.
-        self.assertEqual(row["tone"], "error" if data["stock"]["out_count"] else "warning")
-        self.assertEqual(row["info"]["out"], data["stock"]["out_count"])
+        # Running low is amber; an item that has run out, or is below 40% of its minimum, is red.
+        self.assertEqual(row["tone"], "error" if data["stock"]["critical_count"] else "warning")
+        self.assertEqual((row["info"]["out"], row["info"]["critical"]), (data["stock"]["out_count"], data["stock"]["critical_count"]))
+        self.assertGreaterEqual(data["stock"]["critical_count"], 1)  # a minimum this high leaves well under 40% of it
 
     def test_quantities_name_their_unit_only_when_it_is_one_unit(self):
         """Pieces and kilograms added together are a bare number: the unit is sent only when every line shares it."""
@@ -178,7 +214,7 @@ class HomeFeedTests(TestCase):
             other = next(u for u in units if u != one)
             self.assertIsNone(_unit((moved.filter(item__uom__gst_uqc=one), "item"), (moved.filter(item__uom__gst_uqc=other), "item")))
         data = self.home()
-        for section in ("jobwork", "despatch", "production"):
+        for section in ("jobwork", "production"):
             self.assertIn("unit", data[section])
 
     def test_open_challans_are_recounted_when_a_receipt_changes(self):
@@ -207,6 +243,237 @@ class HomeFeedTests(TestCase):
         JobWorkReceipt.objects.filter(pk=receipt.data["id"]).update(status=JobWorkReceipt.Status.CANCELLED)
         self.assertEqual(self.home()["jobwork"]["challans"], before)
 
+    def bill(self, day, total, number, party=None):
+        """A posted bill made directly (no lines): enough for the figures that only add bill totals."""
+        from apps.core.models import FinancialYear, NumberSeries
+        from apps.masters.models import Location
+        from apps.sales.models import DocStatus, SalesInvoice
+
+        c = self.company
+        return SalesInvoice.objects.create(
+            company=c, financial_year=FinancialYear.objects.filter(company=c).first(), series=NumberSeries.objects.get(company=c, doc_type="SI", code="GST"),
+            number=number, date=day, party=party or self.customer, location=Location.objects.filter(company=c).first(), status=DocStatus.POSTED, grand_total=D(total))
+
+    def test_sales_target_is_the_weighted_average_of_the_last_three_months(self):
+        from apps.sales.models import SalesInvoice
+
+        SalesInvoice.objects.filter(company=self.company).delete()
+        today = timezone.localdate()
+        self.assertIsNone(self.home()["sales"]["target"])  # nothing to work a target out from
+        first = today.replace(day=1)
+        m1 = (first - timedelta(days=1)).replace(day=1)
+        m2 = (m1 - timedelta(days=1)).replace(day=1)
+        m3 = (m2 - timedelta(days=1)).replace(day=1)
+        self.bill(m3 + timedelta(days=12), "60", "T-1")  # the company's first bill, late in its month
+        self.bill(m2 + timedelta(days=3), "300", "T-2")
+        self.bill(m1 + timedelta(days=3), "600", "T-3")
+        target = self.home()["sales"]["target"]
+        # The month of the first bill is left out (it started late in it): (3 x 600 + 2 x 300) / 5
+        self.assertEqual(target["value"], "480")
+        self.assertEqual([m["weight"] for m in target["months"]], [3, 2])
+        self.assertEqual((target["day"], target["months"][0]["month"]), (today.day, m1.isoformat()))
+        self.bill(m3 + timedelta(days=2), "0", "T-4")  # now the company has billed from the start of that month
+        target = self.home()["sales"]["target"]
+        self.assertEqual(target["value"], "410")  # (3 x 600 + 2 x 300 + 1 x 60) / 6
+
+    def test_customer_stock_adds_value_and_lists_customers(self):
+        data = self.home()["jobwork"]
+        self.assertEqual(set(data["stock"]), {"qty", "value", "items", "unit"})
+        self.assertLessEqual(sum(D(c["value"]) for c in data["by_customer"]), D(data["stock"]["value"]))
+        if data["challans"]:
+            self.assertEqual(sum(c["challans"] for c in data["by_customer"]) <= data["challans"], True)
+
+    def test_customers_not_ordering(self):
+        from apps.gate.models import JobWorkReceipt
+        from apps.sales.models import CustomerOrder, SalesInvoice
+
+        today = timezone.localdate()
+        quiet_day = today - timedelta(days=120)
+        before = self.home()["customers"]
+        # The customer's last order of any kind was 120 days ago.
+        for model in (JobWorkReceipt, CustomerOrder, SalesInvoice):
+            model.objects.filter(company=self.company, party=self.customer).update(date=quiet_day)
+        SalesInvoice.objects.filter(company=self.company, party=self.customer).update(job_work=False)
+        self.bill(quiet_day, "5000", "T-Q1")
+        data = self.home()["customers"]
+        self.assertEqual(data["quiet_days"], 90)
+        row = next(r for r in data["rows"] if r["party"] == self.customer.pk)
+        self.assertEqual((row["days"], row["last"], row["name"]), (120, quiet_day.isoformat(), self.customer.name))
+        self.assertGreaterEqual(D(row["billed"]), D("5000"))
+        self.assertGreaterEqual(data["active"], 1)
+        # A job work bill only follows parts sent earlier: it does not make them an active customer again.
+        SalesInvoice.objects.filter(pk=self.bill(today, "100", "T-Q2").pk).update(job_work=True)
+        self.assertTrue(any(r["party"] == self.customer.pk for r in self.home()["customers"]["rows"]))
+        # A bill for goods sold to them does.
+        self.bill(today, "100", "T-Q3")
+        self.assertFalse(any(r["party"] == self.customer.pk for r in self.home()["customers"]["rows"]))
+
+    def test_order_stock_sends_an_email_to_the_supplier(self):
+        from django.core import mail
+
+        from apps.core.models import AuditLog
+
+        item = Item.objects.filter(company=self.company, is_active=True, is_stocked=True).first()
+        item.reorder_level = D("99999999")
+        item.save(update_fields=["reorder_level"])
+        supplier = Party.objects.filter(company=self.company, party_type__in=[Party.PartyType.SUPPLIER, Party.PartyType.BOTH]).first()
+        supplier.email = ""
+        supplier.save(update_fields=["email"])
+        url = "/api/home/order-stock/"
+        res = self.client.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "25"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("supplier", res.data)
+        self.assertEqual(self.client.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "0"}, format="json").status_code, 400)
+        supplier.email = "orders@supplier.example.com"
+        supplier.save(update_fields=["email"])
+        res = self.client.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "25", "note": "By Friday"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(mail.outbox), 1)
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, ["orders@supplier.example.com"])
+        self.assertIn(item.name, sent.body)
+        self.assertIn("25", sent.body)
+        self.assertIn("By Friday", sent.body)
+        self.assertTrue(AuditLog.objects.filter(company=self.company, model="masters.Item", object_id=str(item.pk), changes__kind="stock_order").exists())
+        row = next(r for r in self.home()["stock"]["low"] if r["item"] == item.pk) if any(r["item"] == item.pk for r in self.home()["stock"]["low"]) else None
+        if row is not None:
+            self.assertEqual((row["ordered"]["qty"], row["ordered"]["to"]), ("25", supplier.name))
+        # The same order again a moment later is a double click: refused, nothing more is sent.
+        again = self.client.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "25"}, format="json")
+        self.assertEqual(again.status_code, 409, again.data)
+        self.assertEqual(len(mail.outbox), 1)
+        # Ids that are not numbers are a plain "choose" error, not a crash.
+        bad = self.client.post(url, {"item": "abc", "supplier": [1], "qty": "5"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(set(bad.data), {"item", "supplier"})
+        # A blocked supplier may not be ordered from, here or on a purchase order.
+        supplier.approval_status = Party.Approval.BLOCKED
+        supplier.save(update_fields=["approval_status"])
+        blocked = self.client.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "5"}, format="json")
+        self.assertEqual(blocked.status_code, 400)
+        self.assertIn("blocked", blocked.data["supplier"])
+        supplier.approval_status = Party.Approval.APPROVED
+        supplier.save(update_fields=["approval_status"])
+        # Once the stock arrives, the item no longer shows as ordered.
+        from apps.inventory.models import StockMovement
+
+        where = StockMovement.objects.filter(company=self.company, item=item).values_list("location", flat=True).first()
+        if row is not None and where:
+            StockMovement.objects.create(company=self.company, item=item, location_id=where, date=timezone.localdate(), qty_in=1,
+                                         reference="Opening stock", source_model="opening")
+            row = next(r for r in self.home()["stock"]["low"] if r["item"] == item.pk)
+            self.assertIsNone(row["ordered"])
+        # Someone who may only draft purchase orders cannot send a firm order: that needs the right to approve them.
+        from django.contrib.auth.models import Permission
+
+        from apps.core.models import CompanyMembership
+
+        drafter = get_user_model().objects.create_user("drafter-home", password="x-Very-long-1")
+        drafter.user_permissions.add(Permission.objects.get(codename="add_purchaseorder", content_type__app_label="purchase"))
+        CompanyMembership.objects.create(user=drafter, company=self.company, is_default=True)
+        other = APIClient()
+        other.force_authenticate(drafter)
+        other.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        self.assertEqual(other.post(url, {"item": item.pk, "supplier": supplier.pk, "qty": "25"}, format="json").status_code, 403)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_bill_without_an_e_invoice_after_an_hour_is_urgent(self):
+        from apps.gst.models import EInvoice
+
+        invoice = self.bill(timezone.localdate(), "1000", "T-E1")
+        einv = EInvoice.objects.create(company=self.company, invoice=invoice)
+        row = lambda: next((r for r in self.home()["attention"] if r["key"] == "einvoice_late"), None)
+        self.assertEqual(row()["count"], 0)  # just made: the worker is on it
+        EInvoice.objects.filter(pk=einv.pk).update(created_at=timezone.now() - timedelta(minutes=61))
+        self.assertEqual((row()["count"], row()["tone"]), (1, "error"))
+        self.assertNotIn("ewb_missing", {r["key"] for r in self.home()["attention"]})
+
+    def test_warning_emails_go_once_per_step(self):
+        from django.core import mail
+
+        from apps.core.alerts import einvoice_alerts, stock_alerts
+        from apps.core.home import watched_items
+        from apps.gst.models import EInvoice
+
+        c = self.company
+        self.assertTrue(c.email)  # warnings go to the company's own address
+        Item.objects.filter(company=c).update(reorder_level=0)
+        item = Item.objects.filter(company=c, is_active=True, is_stocked=True).first()
+        item.reorder_level = D("1")
+        item.save(update_fields=["reorder_level"])
+        _, balances = watched_items(c)
+        balance = balances.get(item.pk, D(0))
+        if balance <= 0:
+            self.skipTest("the seed has no stock of the item")
+        item.reorder_level = balance * 100 / 15  # 15% of the minimum left
+        item.save(update_fields=["reorder_level"])
+        self.assertEqual(stock_alerts(c), 1)
+        self.assertIn("(15% of the minimum", mail.outbox[-1].body)  # the real share, not the step
+        self.assertEqual(stock_alerts(c), 0)  # told already
+        item.reorder_level = balance * 100 / 8  # now 8% left: still the same step (30%), so no second email
+        item.save(update_fields=["reorder_level"])
+        self.assertEqual(stock_alerts(c), 0)
+
+        from apps.inventory.models import StockMovement
+
+        where = StockMovement.objects.filter(company=c, item=item).values_list("location", flat=True).first()
+        tiny = dict(company=c, item=item, location_id=where, qty_in=D("0.001"))
+        # Stock coming in that is not a delivery (a cancelled issue put back), even dated in the future: no new email.
+        StockMovement.objects.create(**tiny, date=timezone.localdate() + timedelta(days=10), reference="Cancelled issue", source_model="inventory.StockIssue")
+        self.assertEqual(stock_alerts(c), 0)
+        # A delivery entered after the warning, even one dated earlier, starts the steps again: one email, not one every round.
+        StockMovement.objects.create(**tiny, date=timezone.localdate() - timedelta(days=3), reference="Opening stock", source_model="opening")
+        self.assertEqual(stock_alerts(c), 1)
+        self.assertEqual(stock_alerts(c), 0)
+
+        invoice = self.bill(timezone.localdate(), "1000", "T-E2")
+        einv = EInvoice.objects.create(company=c, invoice=invoice, error="Portal timed out")
+        self.assertEqual(einvoice_alerts(c), 0)  # not an hour yet
+        EInvoice.objects.filter(pk=einv.pk).update(created_at=timezone.now() - timedelta(hours=2))
+        self.assertEqual(einvoice_alerts(c), 1)
+        self.assertIn("T-E2", mail.outbox[-1].body)
+        self.assertIn("Portal timed out", mail.outbox[-1].body)
+        self.assertEqual(einvoice_alerts(c), 0)
+
+    def test_a_load_with_a_receipt_is_not_waiting_at_the_gate(self):
+        from apps.core.models import FinancialYear, NumberSeries
+        from apps.gate.models import GateEntry, JobWorkReceipt
+
+        c, now = self.company, timezone.now()
+        count = lambda: next(r for r in self.home()["attention"] if r["key"] == "gate_open")["count"]
+        listed = lambda: {e["id"] for e in self.client.get("/api/gate/entries/?waiting=true&page_size=500").data["results"]}
+        before = count()
+        self.assertEqual(len(listed()), before)  # the row and the list it opens agree
+        fy = FinancialYear.for_date(c, timezone.localdate())
+        series = NumberSeries.objects.get(company=c, doc_type="GE")
+        ge = GateEntry.objects.create(company=c, financial_year=fy, series=series, number="GE-H1", entry_at=now, party=self.customer)
+        GateEntry.objects.create(company=c, financial_year=fy, series=series, number="GE-H2", entry_at=now, party=self.customer,
+                                 entry_type=GateEntry.EntryType.RETURNABLE)  # not a load stores receive
+        self.assertEqual(count(), before + 1)
+        self.assertIn(ge.pk, listed())
+        # Stores made the receipt (still a draft, waiting for approval on its own row): the load is no longer at the gate.
+        JobWorkReceipt.objects.create(company=c, financial_year=fy, series=NumberSeries.objects.get(company=c, doc_type="JR"), number="JR-H1",
+                                      date=timezone.localdate(), gate_entry=ge, party=self.customer)
+        self.assertEqual(count(), before)
+        self.assertNotIn(ge.pk, listed())
+        row = next(r for r in self.home()["attention"] if r["key"] == "gate_open")
+        self.assertEqual(row["to"], "/gate/entries?waiting=true")
+
+    def test_e_way_bill_ending_today_opens_the_list_that_has_it(self):
+        from apps.gst.models import EInvoice
+
+        now = timezone.now()
+        invoice = self.bill(timezone.localdate(), "1000", "T-W1")
+        EInvoice.objects.create(company=self.company, invoice=invoice, status=EInvoice.Status.GENERATED, ewb_no="181000000001",
+                                ewb_date=now - timedelta(days=3), ewb_valid_until=now)
+        row = next(r for r in self.home()["attention"] if r["key"] == "ewb_expiring")
+        own = self.client.get("/api/gst/eway-bills/?ends_today=1").data["count"]
+        self.assertEqual(row["count"], own + 1)
+        if not own:
+            self.assertEqual(row["to"], "/gst/einvoices?ends_today=1")
+        listed = self.client.get("/api/gst/einvoices/?ends_today=1").data["results"]
+        self.assertEqual([r["document_number"] for r in listed], ["T-W1"])
+
     def test_query_budget(self):
         """One request for the whole screen must stay cheap: no query per row anywhere."""
         self.home()  # warm the permission cache and content types
@@ -216,6 +483,27 @@ class HomeFeedTests(TestCase):
 
 
 class HomeArithmeticTests(TestCase):
+    def test_customer_stock(self):
+        rows = [
+            {"party": 1, "name": "Alpha", "age": 381, "qty": D("400"), "value": D("1000"), "items": {10}, "units": {"NOS"}},
+            {"party": 1, "name": "Alpha", "age": 20, "qty": D("100"), "value": D("250"), "items": {10, 11}, "units": {"NOS"}},
+            {"party": 2, "name": "Beta", "age": 310, "qty": D("50"), "value": D("5000"), "items": {12}, "units": {"NOS"}},
+        ]
+        out = _customer_stock(rows, limit=365, warn=300)
+        self.assertEqual(out["stock"], {"qty": "550", "value": "6250.00", "items": 3, "unit": "NOS"})
+        self.assertEqual([(c["name"], c["challans"], c["qty"], c["value"], c["days"], c["over"], c["near"]) for c in out["by_customer"]],
+                         [("Beta", 1, "50", "5000.00", 310, 0, 1), ("Alpha", 2, "500", "1250.00", 381, 1, 0)])
+        self.assertEqual(out["by_customer"][1]["days_left"], -16)
+        rows[2]["units"] = {"KGS"}
+        self.assertIsNone(_customer_stock(rows)["stock"]["unit"])  # pieces and kilograms do not add up to one unit
+        self.assertEqual(_customer_stock([])["stock"], {"qty": "0", "value": "0.00", "items": 0, "unit": None})
+
+    def test_stock_steps(self):
+        from apps.core.alerts import stock_step
+
+        self.assertEqual([stock_step(D(b), D("100")) for b in ("50", "31", "30", "15", "3", "0", "-2")], [None, None, 30, 30, 30, 0, 0])
+        self.assertIsNone(stock_step(D("5"), D("0")))
+
     def test_challan_picture(self):
         pic = _challan_picture([(1, "Alpha", 5), (1, "Alpha", 160), (2, "Beta", 200), (2, "Beta", 170), (3, "Gamma", 150), (4, "Delta", 180)], limit=180, warn=150)
         self.assertEqual((pic["challans"], pic["customers"], pic["over_limit"], pic["near_limit"], pic["customers_over"]), (6, 4, 1, 4, 1))
@@ -236,24 +524,3 @@ class HomeArithmeticTests(TestCase):
         self.assertEqual((len(pic["flagged"]), pic["flagged_more"], pic["customers_over"]), (4, 3, 7))
         self.assertEqual(pic["flagged"][0]["name"], "Customer 6")
 
-    def test_schedule_due_by_today_uses_the_day_wise_quantities(self):
-        lines = [(1, "Alpha", 10, {"2": "100", "5": "100", "20": "100", "25": "100"}), (2, "Beta", 11, {"3": "50", "9": "50", "28": "100"})]
-        pos = _schedule_position(lines, {(1, 10): D("200"), (2, 11): D("20")}, day=10, days_in_month=30)
-        self.assertEqual((pos["scheduled"], pos["despatched"], pos["achieved_pct"], pos["due_pct"], pos["daywise"]), ("600", "220", "36.7", "50.0", True))
-        self.assertEqual(pos["behind"], {"party": 2, "name": "Beta"})  # Alpha has sent everything due so far
-
-    def test_sending_one_customer_extra_does_not_cover_another(self):
-        lines = [(1, "Alpha", 10, {"2": "500", "9": "500"}), (2, "Beta", 11, {"3": "1000", "12": "1000"})]
-        pos = _schedule_position(lines, {(1, 10): D("3000")}, day=28, days_in_month=30)
-        self.assertEqual((pos["scheduled"], pos["despatched"], pos["achieved_pct"]), ("3000", "1000", "33.3"))
-        self.assertEqual(pos["behind"], {"party": 2, "name": "Beta"})
-        # A part billed this month with nothing scheduled on its line adds nothing to the target.
-        pos = _schedule_position([(1, "Alpha", 10, {"5": "1000"}), (1, "Alpha", 12, {})], {(1, 10): D("100"), (1, 12): D("5000")}, day=10, days_in_month=30)
-        self.assertEqual((pos["scheduled"], pos["despatched"], pos["achieved_pct"]), ("1000", "100", "10.0"))
-
-    def test_schedule_entered_as_one_lump_falls_back_to_days_gone_by(self):
-        pos = _schedule_position([(1, "Alpha", 10, {"1": "900"})], {(1, 10): D("300")}, day=10, days_in_month=30)
-        self.assertEqual((pos["daywise"], pos["due_pct"], pos["achieved_pct"]), (False, "33.3", "33.3"))
-        self.assertIsNone(pos["behind"])
-        empty = _schedule_position([], {}, day=10, days_in_month=30)
-        self.assertEqual((empty["scheduled"], empty["achieved_pct"], empty["due_pct"], empty["behind"]), ("0", None, None, None))

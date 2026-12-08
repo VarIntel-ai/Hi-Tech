@@ -224,3 +224,18 @@ def update_vehicle(einv: EInvoice, *, vehicle_no, from_place, reason_code="1", r
     einv.save()
     audit.record("EWAYBILL", einv.document, user=user, changes={"vehicle": [old, vehicle_no]})
     return einv
+
+
+def ewb_ending_today(company, today=None):
+    """E-way bills that stop being valid today and were made before yesterday, as (made with the e-invoice,
+    made on their own). A one-day local e-way bill made yesterday always ends today and the goods have normally
+    arrived, so those are left out: raising them every day would be noise nobody can act on."""
+    from .models import EwayBill
+
+    today = today or timezone.localdate()
+    made_before = today - timedelta(days=1)
+    with_einvoice = (EInvoice.objects.filter(company=company, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
+                                             ewb_cancelled_at__isnull=True).exclude(ewb_no=""))
+    own = EwayBill.objects.filter(company=company, status=EwayBill.Status.GENERATED, valid_until__date=today,
+                                  ewb_date__date__lt=made_before, cancelled_at__isnull=True)
+    return with_einvoice, own

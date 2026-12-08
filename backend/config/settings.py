@@ -165,6 +165,9 @@ EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "billing@example.com")
+# Warning emails (low stock, bills stuck without an e-invoice) go to the company's own address and to these, e.g. the
+# people who support the software. Comma separated.
+ALERT_EMAILS = [e.strip() for e in env("ALERT_EMAILS", "").split(",") if e.strip()]
 
 # Automation (see apps/gst/management/commands/run_automation.py)
 EINVOICE_PROVIDER = env("EINVOICE_PROVIDER", "mock")

@@ -53,13 +53,15 @@ export function GateEntryList() {
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useParamState('status')
+  // From the dashboard's "loads waiting at the gate": open job work and purchase entries no receipt was made from yet.
+  const [waiting, setWaiting] = useParamState('waiting')
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
-  const [from, setFrom] = useState(status ? '' : firstOfMonth())
-  const [to, setTo] = useState(status ? '' : today())
+  const [from, setFrom] = useState(status || waiting ? '' : firstOfMonth())
+  const [to, setTo] = useState(status || waiting ? '' : today())
   const debounced = useDebounced(search, 300)
   const list = useQuery({
-    queryKey: ['/gate/entries', debounced, status, from, to],
-    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, date_from: from, date_to: to })}`),
+    queryKey: ['/gate/entries', debounced, status, waiting, from, to],
+    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`),
     placeholderData: keepPreviousData,
   })
   return (
@@ -68,6 +70,12 @@ export function GateEntryList() {
         {can('gate.add_gateentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/entries/new">New gate entry</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {waiting && (
+        <Notice>
+          Loads waiting at the gate: no receipt made yet.{' '}
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => setWaiting('')}>Show all entries</button>
+        </Notice>
+      )}
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-80" placeholder="Entry no., party, challan, bill, vehicle, e-way bill" aria-label="Search" value={search} onChange={setSearch} />

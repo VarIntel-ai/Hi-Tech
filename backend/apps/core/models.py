@@ -75,7 +75,7 @@ class CompanyMembership(models.Model):
     """Which companies a user may work in (legacy: per-company logins)."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships")
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="memberships")
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="memberships")
     is_default = models.BooleanField(default=False)
 
     class Meta:
@@ -85,8 +85,28 @@ class CompanyMembership(models.Model):
         return f"{self.user} @ {self.company.code}"
 
 
+class UserSecurity(models.Model):
+    """Password state of a login: a password set by an administrator must be changed at the next sign-in."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="security")
+    must_change_password = models.BooleanField(default=False)
+    password_changed_at = models.DateTimeField(null=True, blank=True)
+    phone = models.CharField(max_length=15, blank=True)
+    designation = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        verbose_name_plural = "user security"
+
+    def __str__(self):
+        return f"{self.user}"
+
+    @classmethod
+    def of(cls, user):
+        return cls.objects.get_or_create(user=user)[0]
+
+
 class FinancialYear(models.Model):
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="financial_years")
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="financial_years")
     name = models.CharField(max_length=9, help_text="e.g. 2026-27")
     start_date = models.DateField()
     end_date = models.DateField()
@@ -140,6 +160,8 @@ class DocType(models.TextChoices):
     WORK_ORDER = "WO", "Work order / production plan"
     PRODUCTION = "PE", "Production entry"
     STOCK_ISSUE = "NI", "Non-returnable issue"
+    INDENT = "IN", "Indent (purchase requisition)"
+    PURCHASE_RETURN = "PR", "Purchase return / debit note"
     ITEM_MERGE = "IM", "Item merging"
 
 
@@ -153,7 +175,7 @@ class NumberSeries(models.Model):
     characters, using only letters, digits, '/' and '-'.
     """
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="number_series")
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="number_series")
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.CASCADE, related_name="number_series")
     doc_type = models.CharField(max_length=2, choices=DocType.choices)
     code = models.CharField(max_length=10)
@@ -188,6 +210,20 @@ class NumberSeries(models.Model):
 
     def format(self, number):
         return f"{self.prefix}{str(number).zfill(self.padding)}"
+
+    @classmethod
+    def in_year(cls, series, fy):
+        """The series to use for a document dated in `fy`.
+
+        A screen may still offer last year's series after the year changes; the same series (same document type
+        and code) of the right year is used instead, so numbering restarts with the new year's prefix.
+        """
+        if series.financial_year_id == fy.pk:
+            return series
+        twin = cls.objects.filter(company_id=series.company_id, financial_year=fy, doc_type=series.doc_type, code=series.code).first()
+        if twin is None:
+            raise ValidationError({"series": f"There is no {series.code} series for {fy.name} yet. Start the new year under Financial years."})
+        return twin
 
     @classmethod
     def allocate(cls, series_id):

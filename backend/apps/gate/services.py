@@ -128,6 +128,7 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
     returned = defaultdict(lambda: ZERO)
     for row in explicit.values("receipt_line_id").annotate(q=Sum("qty")):
         returned[row["receipt_line_id"]] = row["q"] or ZERO
+    _less_credited(company, returned, party_ids=party_ids, item_ids=item_ids, as_on=as_on)
 
     implicit = SalesInvoiceLine.objects.filter(
         invoice__company=company, invoice__status=DocStatus.POSTED, invoice__party_id__in=party_ids,
@@ -161,6 +162,30 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
                     returned[line.pk] += used
                     left -= used
     return returned
+
+
+def _less_credited(company, returned, *, party_ids, item_ids, as_on=None):
+    """Parts a customer sent back on a rejection credit note are with us again: undo that much of the job work
+    invoice's challan matching, newest challan first."""
+    from apps.sales.models import JobWorkReturn, SalesNote, SalesNoteLine
+
+    notes = SalesNoteLine.objects.filter(
+        note__company=company, note__status=DocStatus.POSTED, note__note_type=SalesNote.NoteType.CREDIT,
+        note__reason=SalesNote.Reason.REJECTION, note__party_id__in=party_ids, item_id__in=item_ids,
+        note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
+    )
+    if as_on:
+        notes = notes.filter(note__date__lte=as_on)
+    for row in notes.values("note__against_invoice_id", "item_id").annotate(q=Sum("qty")):
+        left = row["q"] or ZERO
+        rows = (JobWorkReturn.objects.filter(invoice_id=row["note__against_invoice_id"], invoice_line__item_id=row["item_id"])
+                .order_by("-receipt_line__receipt__date", "-receipt_line_id"))
+        for jwr in rows:
+            if left <= 0:
+                break
+            back = min(left, jwr.qty, returned[jwr.receipt_line_id])
+            returned[jwr.receipt_line_id] -= back
+            left -= back
 
 
 def open_challan_lines(company, party, item, *, as_on, exclude_invoice=None):

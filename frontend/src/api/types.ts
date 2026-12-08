@@ -48,6 +48,7 @@ export interface User {
   email: string
   is_superuser: boolean
   permissions: string[]
+  must_change_password?: boolean
 }
 
 export interface Session {
@@ -126,6 +127,7 @@ export interface Item {
   weight_kg: Decimal
   pack_qty: Decimal
   is_stocked: boolean
+  reorder_level?: Decimal
   needs_inspection?: boolean
   is_active: boolean
 }
@@ -440,18 +442,6 @@ export interface EInvoiceRow {
   request_payload: unknown
 }
 
-export interface Dashboard {
-  sales_today: Decimal
-  sales_month: Decimal
-  invoices_month: number
-  drafts: number
-  receivable: Decimal
-  overdue: Decimal
-  einvoice_pending: number
-  einvoice_failed: number
-  open_orders: number
-}
-
 export interface AuditEntry {
   id: number
   created_at: string
@@ -627,6 +617,8 @@ export interface PurchaseOrderLine extends TaxAmounts {
   ship_date: string | null
   remarks: string
   received_qty?: Decimal
+  indent_line?: number | null
+  indent_number?: string
 }
 
 export type PoStatus = 'D' | 'A' | 'C' | 'X'

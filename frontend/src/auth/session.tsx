@@ -9,6 +9,7 @@ interface SessionValue {
   company: Company | null
   loading: boolean
   login: (username: string, password: string) => Promise<void>
+  changePassword: (oldPassword: string, newPassword: string) => Promise<void>
   logout: () => Promise<void>
   switchCompany: (id: number) => void
   refresh: () => Promise<void>
@@ -60,6 +61,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       refresh,
       async login(username, password) {
         const data = await api<Session>('/auth/login/', { method: 'POST', json: { username, password } })
+        storage.token = data.token
+        apply(data)
+      },
+      async changePassword(oldPassword, newPassword) {
+        const data = await api<Session>('/auth/change-password/', { method: 'POST', json: { old_password: oldPassword, new_password: newPassword } })
         storage.token = data.token
         apply(data)
       },

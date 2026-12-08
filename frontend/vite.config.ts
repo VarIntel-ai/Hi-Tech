@@ -13,7 +13,7 @@ export default defineConfig({
     proxy: {
       '/api': { target, changeOrigin: true },
       // Django admin, except the app's own screens under /admin/
-      '^/admin/(?!(company|series|years|audit)/?$)': { target, changeOrigin: true },
+      '^/admin/(?!(company|series|years|audit|users)/?$)': { target, changeOrigin: true },
       '/static': { target, changeOrigin: true },
     },
   },

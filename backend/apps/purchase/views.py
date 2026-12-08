@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
-from rest_framework import serializers
+from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
@@ -16,9 +16,18 @@ from apps.core.context import get_company
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party
 
-from . import pdf, services
-from .models import BillStatus, MaterialReceipt, PurchaseBill, PurchaseOrder
-from .serializers import MaterialReceiptSerializer, PurchaseBillSerializer, PurchaseOrderSerializer
+from . import buying, pdf, services
+from .models import BillStatus, IncomingInspection, Indent, MaterialReceipt, MaterialReceiptLine, PurchaseBill, PurchaseOrder, PurchaseReturn
+from .serializers import (
+    IncomingInspectionSerializer,
+    IndentSerializer,
+    InspectInput,
+    MaterialReceiptSerializer,
+    OrderFromIndentSerializer,
+    PurchaseBillSerializer,
+    PurchaseOrderSerializer,
+    PurchaseReturnSerializer,
+)
 
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -252,3 +261,173 @@ def calculate(request):
         "cess_amount": str(totals.cess_amount), "order_total": str(totals.grand_total),
         **{k: str(v) for k, v in extra.items()},
     })
+
+
+# ---------------------------------------------------------------- indent, incoming inspection, purchase return
+
+
+class IndentFilter(DateFilter):
+    class Meta:
+        model = Indent
+        fields = ["status", "priority", "department"]
+
+
+class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
+    """Indent (purchase requisition): a department asks for material; purchase orders are made from approved indents."""
+
+    queryset = Indent.objects.select_related("series", "approved_by", "created_by").prefetch_related("lines__item__uom")
+    serializer_class = IndentSerializer
+    filterset_class = IndentFilter
+    search_fields = ["number", "department", "requested_by_name", "lines__item__code", "lines__item__name"]
+
+    def get_queryset(self):
+        return super().get_queryset().distinct()
+
+    def perform_destroy(self, instance):
+        if instance.status != Indent.Status.DRAFT:
+            raise ValidationError("Only indents awaiting approval can be deleted. Cancel or close the others.")
+        super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        require_perm(request, "purchase.approve_indent")
+        return self._fresh(buying.approve_indent(self.get_object(), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "purchase.cancel_indent")
+        return self._fresh(buying.cancel_indent(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        require_perm(request, "purchase.cancel_indent")
+        return self._fresh(buying.cancel_indent(self.get_object(), reason=request.data.get("reason", ""), close=True,
+                                                user=request.user, request=request))
+
+    @action(detail=False, url_path="pending-lines")
+    def pending_lines(self, request):
+        p = request.query_params
+        item = p.get("item")
+        return Response(buying.pending_indent_lines(self.get_company(), item=int(item) if str(item or "").isdigit() else None,
+                                                    department=p.get("department") or None))
+
+    @action(detail=False, methods=["post"], url_path="make-order")
+    def make_order(self, request):
+        """Turn picked indent lines into a draft purchase order for one supplier."""
+        require_perm(request, "purchase.add_purchaseorder")
+        data = OrderFromIndentSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        company = self.get_company()
+        from apps.core.models import NumberSeries
+
+        party = Party.objects.filter(company=company, pk=data.validated_data["party"]).first()
+        series = NumberSeries.objects.filter(company=company, pk=data.validated_data["series"]).first()
+        if party is None or series is None:
+            raise ValidationError("Unknown supplier or series.")
+        if not party.is_active:
+            raise ValidationError({"party": f"{party.name} is inactive."})
+        order = buying.order_from_indent(company, party=party, series=series, date=data.validated_data["date"],
+                                         lines=data.validated_data["lines"], user=request.user)
+        return Response(PurchaseOrderSerializer(order, context=self.get_serializer_context()).data, status=201)
+
+
+class IncomingInspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Incoming inspection of purchased material held in the QC store."""
+
+    queryset = IncomingInspection.objects.select_related("mrn_line__receipt__party", "mrn_line__item", "reject_reason", "inspected_by")
+    serializer_class = IncomingInspectionSerializer
+    filterset_fields = ["status", "mrn_line", "mrn_line__receipt"]
+    search_fields = ["mrn_line__receipt__number", "mrn_line__item__code", "mrn_line__receipt__party__name", "report_no"]
+
+    def get_queryset(self):
+        return super().get_queryset().filter(company=get_company(self.request))
+
+    @action(detail=False)
+    def pending(self, request):
+        party = request.query_params.get("party")
+        return Response(buying.pending_incoming(get_company(request), party=int(party) if str(party or "").isdigit() else None))
+
+    @action(detail=False, methods=["post"])
+    def inspect(self, request):
+        require_perm(request, "purchase.add_incominginspection")
+        company = get_company(request)
+        data = InspectInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        d = data.validated_data
+        line = MaterialReceiptLine.objects.filter(pk=d["mrn_line"], receipt__company=company).first()
+        if line is None:
+            raise ValidationError({"mrn_line": "Unknown receipt line."})
+        reason = None
+        if d.get("reject_reason"):
+            from apps.production.models import Reason
+
+            reason = Reason.objects.filter(company=company, pk=d["reject_reason"], kind=Reason.Kind.REJECTION).first()
+            if reason is None:
+                raise ValidationError({"reject_reason": "Unknown rejection reason."})
+        insp = buying.inspect(company, mrn_line=line, date=d["date"], accepted=d["accepted_qty"], rejected=d["rejected_qty"],
+                              reject_reason=reason, report_no=d["report_no"], remarks=d["remarks"], user=request.user, request=request)
+        return Response(self.get_serializer(insp).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "purchase.cancel_incominginspection")
+        insp = buying.cancel_inspection(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(insp).data)
+
+
+class ReturnFilter(DateFilter):
+    class Meta:
+        model = PurchaseReturn
+        fields = ["status", "party", "bill"]
+
+
+class PurchaseReturnViewSet(CreatedByMixin, CompanyScopedViewSet):
+    """Purchase return to the supplier; a debit note when made against a passed bill."""
+
+    queryset = PurchaseReturn.objects.select_related("party", "series", "bill", "voucher").prefetch_related(
+        "lines__item__uom", "lines__location", "lines__mrn_line__receipt")
+    serializer_class = PurchaseReturnSerializer
+    filterset_class = ReturnFilter
+    search_fields = ["number", "party__name", "party__code", "bill__bill_no", "reason"]
+
+    def perform_destroy(self, instance):
+        if instance.status != BillStatus.DRAFT:
+            raise ValidationError("Only drafts can be deleted. Cancel a posted return instead.")
+        super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        require_perm(request, "purchase.post_purchasereturn")
+        return self._fresh(buying.post_return(self.get_object(), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "purchase.cancel_purchasereturn")
+        return self._fresh(buying.cancel_return(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
+
+    @action(detail=True, url_path="pdf")
+    def pdf(self, request, pk=None):
+        ret = self.get_object()
+        response = HttpResponse(pdf.render_return(ret), content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="purchase-return-{(ret.number or str(ret.pk)).replace("/", "-")}.pdf"'
+        return response
+
+    @action(detail=False, url_path="returnable")
+    def returnable(self, request):
+        """Receipt lines of a supplier that can still be returned, with what is billed."""
+        company = self.get_company()
+        party = request.query_params.get("party")
+        if not str(party or "").isdigit():
+            raise ValidationError({"party": "Choose the supplier."})
+        lines = (MaterialReceiptLine.objects.filter(receipt__company=company, receipt__party_id=party, receipt__status="A")
+                 .select_related("receipt", "item__uom", "location").order_by("-receipt__date", "-id")[:200])
+        rows = []
+        for l in lines:
+            room = l.accepted_qty - l.returned_qty()
+            if room <= 0:
+                continue
+            rows.append({"mrn_line": l.pk, "receipt_number": l.receipt.number, "receipt_date": l.receipt.date, "item": l.item_id,
+                         "item_code": l.item.code, "item_name": l.item.name, "uom": l.item.uom.code, "rate": str(l.rate),
+                         "location": l.location_id, "location_code": l.location.code, "returnable_qty": str(room),
+                         "billed_qty": str(l.billed_qty())})
+        return Response(rows)

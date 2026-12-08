@@ -65,7 +65,13 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = get_user_model()
-        fields = ["id", "username", "first_name", "last_name", "email", "is_superuser", "permissions"]
+        fields = ["id", "username", "first_name", "last_name", "email", "is_superuser", "permissions", "must_change_password"]
+
+    must_change_password = serializers.SerializerMethodField()
+
+    def get_must_change_password(self, user):
+        sec = getattr(user, "security", None) if hasattr(user, "security") else None
+        return bool(sec and sec.must_change_password)
 
     def get_permissions(self, user):
         return sorted(user.get_all_permissions())

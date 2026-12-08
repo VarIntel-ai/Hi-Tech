@@ -9,6 +9,11 @@ from apps.core.models import DocType, FinancialYear, NumberSeries
 from . import services
 from .models import (
     BillStatus,
+    IncomingInspection,
+    Indent,
+    IndentLine,
+    PurchaseReturn,
+    PurchaseReturnLine,
     MaterialReceipt,
     MaterialReceiptLine,
     PurchaseBill,
@@ -26,8 +31,7 @@ LINE_COMPUTED = [
 def _check_series(series, doc_type, fy):
     if series.doc_type != doc_type:
         raise serializers.ValidationError({"series": f"Choose a {DocType(doc_type).label.lower()} series."})
-    if series.financial_year_id != fy.pk:
-        raise serializers.ValidationError({"series": f"Choose a series for financial year {fy.name}."})
+    return NumberSeries.in_year(series, fy)
 
 
 def _fy(company, when):
@@ -52,12 +56,13 @@ class OrderLineSerializer(serializers.ModelSerializer):
     uom = serializers.CharField(source="item.uom.code", read_only=True)
     line_type_display = serializers.CharField(source="get_line_type_display", read_only=True)
     received_qty = serializers.SerializerMethodField()
+    indent_number = serializers.CharField(source="indent_line.indent.number", read_only=True, default="")
 
     class Meta:
         model = PurchaseOrderLine
         fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "description", "line_type", "line_type_display",
                   "qty", "conv_qty", "rate", "discount_pct", "delivery_days", "eta", "ship_date", "remarks",
-                  "received_qty", *LINE_COMPUTED]
+                  "received_qty", "indent_line", "indent_number", *LINE_COMPUTED]
         read_only_fields = ["line_no", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}}
 
@@ -110,6 +115,13 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
         if lines is not None and not lines:
             raise serializers.ValidationError({"lines": "Add at least one item."})
         _same_company([l["item"] for l in lines or []], company, "An item")
+        for line in lines or []:
+            il = line.get("indent_line")
+            if il is not None:
+                if il.indent.company_id != company.pk or il.item_id != line["item"].pk:
+                    raise serializers.ValidationError({"lines": "An indent line is for another item."})
+                if il.indent.status != Indent.Status.APPROVED:
+                    raise serializers.ValidationError({"lines": f"{il.indent} is not approved or is already closed."})
         if self.instance is not None and "party" in attrs and attrs["party"] != self.instance.party:
             if MaterialReceiptLine.objects.filter(po_line__order=self.instance).exists():
                 raise serializers.ValidationError({"party": "Material is received against this order; the supplier cannot change."})
@@ -132,7 +144,7 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
     def create(self, validated):
         lines = validated.pop("lines")
         fy = _fy(validated["company"], validated["date"])
-        _check_series(validated["series"], DocType.PURCHASE_ORDER, fy)
+        validated["series"] = _check_series(validated["series"], DocType.PURCHASE_ORDER, fy)
         validated["financial_year"] = fy
         validated["number"] = NumberSeries.allocate(validated["series"].pk)
         validated.setdefault("valid_from", validated["date"])
@@ -272,7 +284,7 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
     def create(self, validated):
         lines = validated.pop("lines")
         fy = _fy(validated["company"], validated["date"])
-        _check_series(validated["series"], DocType.MATERIAL_RECEIPT, fy)
+        validated["series"] = _check_series(validated["series"], DocType.MATERIAL_RECEIPT, fy)
         validated["financial_year"] = fy
         entry = validated.get("gate_entry")
         if entry is not None:
@@ -406,7 +418,7 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
     def create(self, validated):
         lines = validated.pop("lines")
         fy = _fy(validated["company"], validated["date"])
-        _check_series(validated["series"], DocType.PURCHASE_BILL, fy)
+        validated["series"] = _check_series(validated["series"], DocType.PURCHASE_BILL, fy)
         validated["financial_year"] = fy
         bill = PurchaseBill.objects.create(**validated)
         _save_bill_lines(bill, lines)
@@ -432,3 +444,243 @@ def _save_bill_lines(bill, lines):
         PurchaseBillLine(bill=bill, line_no=n, **{k: v for k, v in data.items() if k != "id"})
         for n, data in enumerate(lines, start=1)
     )
+
+
+# ---------------------------------------------------------------- indent
+
+
+class IndentLineSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True)
+    ordered_qty = serializers.SerializerMethodField()
+
+    class Meta:
+        model = IndentLine
+        fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "qty", "required_by", "purpose", "ordered_qty"]
+        read_only_fields = ["line_no"]
+
+    def get_ordered_qty(self, obj):
+        return str(obj.ordered_qty()) if obj.pk else "0"
+
+    def validate_qty(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+
+class IndentSerializer(CompanyScopedSerializer):
+    lines = IndentLineSerializer(many=True)
+    series_code = serializers.CharField(source="series.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    priority_display = serializers.CharField(source="get_priority_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default="")
+    orders = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Indent
+        fields = ["id", "series", "series_code", "number", "date", "department", "requested_by_name", "required_by", "priority",
+                  "priority_display", "remarks", "status", "status_display", "approved_by_name", "approved_at", "cancel_reason",
+                  "created_by_name", "orders", "lines", "created_at"]
+        read_only_fields = ["number", "status", "approved_at", "cancel_reason"]
+
+    def get_orders(self, obj):
+        seen = {}
+        for line in obj.lines.all():
+            for ol in line.order_lines.select_related("order__party").exclude(order__status=PurchaseOrder.Status.CANCELLED):
+                o = ol.order
+                seen[o.pk] = {"id": o.pk, "number": o.number, "date": o.date, "party_name": o.party.name, "status": o.status}
+        return list(seen.values())
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != Indent.Status.DRAFT:
+            raise serializers.ValidationError("Only indents awaiting approval can be changed.")
+        attrs = super().validate(attrs)
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one item."})
+        _same_company([l["item"] for l in lines or []], self.context["company"], "An item")
+        if len({l["item"].pk for l in lines or []}) != len(lines or []):
+            raise serializers.ValidationError({"lines": "An item is entered twice. Put the whole quantity on one line."})
+        if not (attrs.get("department") or (self.instance and self.instance.department)):
+            raise serializers.ValidationError({"department": "Say which department needs the material."})
+        return attrs
+
+    def _lines(self, indent, lines):
+        indent.lines.all().delete()
+        IndentLine.objects.bulk_create(IndentLine(indent=indent, line_no=n, **{k: v for k, v in d.items() if k != "id"})
+                                       for n, d in enumerate(lines, start=1))
+
+    @transaction.atomic
+    def create(self, validated):
+        lines = validated.pop("lines")
+        fy = _fy(validated["company"], validated["date"])
+        validated["series"] = _check_series(validated["series"], DocType.INDENT, fy)
+        validated["financial_year"] = fy
+        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        indent = Indent.objects.create(**validated)
+        self._lines(indent, lines)
+        return indent
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        if _fy(instance.company, instance.date).pk != instance.financial_year_id:
+            raise serializers.ValidationError({"date": "Keep the date within the same financial year."})
+        instance.save()
+        if lines is not None:
+            self._lines(instance, lines)
+        return instance
+
+
+class OrderFromIndentSerializer(serializers.Serializer):
+    party = serializers.IntegerField()
+    series = serializers.IntegerField()
+    date = serializers.DateField()
+    lines = serializers.ListField(child=serializers.DictField(), allow_empty=False)
+
+
+# ---------------------------------------------------------------- incoming inspection
+
+
+class IncomingInspectionSerializer(serializers.ModelSerializer):
+    receipt = serializers.IntegerField(source="mrn_line.receipt_id", read_only=True)
+    receipt_number = serializers.CharField(source="mrn_line.receipt.number", read_only=True)
+    party_name = serializers.CharField(source="mrn_line.receipt.party.name", read_only=True)
+    item_code = serializers.CharField(source="mrn_line.item.code", read_only=True)
+    item_name = serializers.CharField(source="mrn_line.item.name", read_only=True)
+    reject_reason_name = serializers.CharField(source="reject_reason.name", read_only=True, default="")
+    inspected_by_name = serializers.CharField(source="inspected_by.username", read_only=True, default="")
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = IncomingInspection
+        fields = ["id", "mrn_line", "receipt", "receipt_number", "party_name", "item_code", "item_name", "date", "accepted_qty",
+                  "rejected_qty", "reject_reason", "reject_reason_name", "report_no", "remarks", "status", "status_display",
+                  "inspected_by_name", "created_at"]
+        read_only_fields = fields
+
+
+class InspectInput(serializers.Serializer):
+    mrn_line = serializers.IntegerField()
+    date = serializers.DateField()
+    accepted_qty = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=0, default=0)
+    rejected_qty = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=0, default=0)
+    reject_reason = serializers.IntegerField(required=False, allow_null=True)
+    report_no = serializers.CharField(required=False, allow_blank=True, max_length=30, default="")
+    remarks = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
+
+
+# ---------------------------------------------------------------- purchase return
+
+
+class ReturnLineSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True)
+    location_code = serializers.CharField(source="location.code", read_only=True)
+    mrn_number = serializers.CharField(source="mrn_line.receipt.number", read_only=True, default="")
+
+    class Meta:
+        model = PurchaseReturnLine
+        fields = ["id", "line_no", "mrn_line", "mrn_number", "item", "item_code", "item_name", "uom", "location", "location_code",
+                  "description", "qty", "rate", "discount_pct", *LINE_COMPUTED]
+        read_only_fields = ["id", "line_no", *LINE_COMPUTED]
+        extra_kwargs = {"description": {"required": False}, "item": {"required": False}}
+
+    def validate(self, attrs):
+        if attrs.get("qty") is not None and attrs["qty"] <= 0:
+            raise serializers.ValidationError({"qty": "Quantity must be more than zero."})
+        if attrs.get("rate") is not None and attrs["rate"] < 0:
+            raise serializers.ValidationError({"rate": "Rate cannot be negative."})
+        if attrs.get("discount_pct") is not None and not (0 <= attrs["discount_pct"] <= 100):
+            raise serializers.ValidationError({"discount_pct": "Discount must be between 0 and 100 percent."})
+        return attrs
+
+
+class PurchaseReturnSerializer(CompanyScopedSerializer):
+    lines = ReturnLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    bill_no = serializers.CharField(source="bill.bill_no", read_only=True, default="")
+    bill_date = serializers.DateField(source="bill.bill_date", read_only=True, default=None)
+    series_code = serializers.CharField(source="series.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    voucher_lines = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PurchaseReturn
+        fields = ["id", "series", "series_code", "number", "date", "status", "status_display", "party", "party_code", "party_name",
+                  "bill", "bill_no", "bill_date", "reason", "transporter", "vehicle_no", "remarks", "taxable_value", "cgst_amount",
+                  "sgst_amount", "igst_amount", "cess_amount", "grand_total", "voucher_lines", "posted_at", "cancelled_at",
+                  "cancel_reason", "lines", "created_at"]
+        read_only_fields = ["number", "status", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount",
+                            "grand_total", "posted_at", "cancelled_at", "cancel_reason"]
+
+    def get_voucher_lines(self, obj):
+        if not obj.voucher_id:
+            return []
+        return [{"code": l.account.code, "account": l.account.name, "debit": str(l.debit), "credit": str(l.credit)}
+                for l in obj.voucher.lines.select_related("account")]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != BillStatus.DRAFT:
+            raise serializers.ValidationError("Posted or cancelled returns cannot be changed.")
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        party = attrs.get("party") or (self.instance and self.instance.party)
+        bill = attrs.get("bill", self.instance.bill if self.instance else None)
+        if bill is not None and (bill.party_id != party.pk or bill.status != BillStatus.POSTED):
+            raise serializers.ValidationError({"bill": "Pick a posted bill of this supplier."})
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one item."})
+        for line in lines or []:
+            mrn = line.get("mrn_line")
+            if mrn is not None:
+                if mrn.receipt.company_id != company.pk or mrn.receipt.party_id != party.pk:
+                    raise serializers.ValidationError({"lines": "A receipt line belongs to another supplier."})
+                line["item"] = mrn.item
+                line.setdefault("rate", mrn.rate)
+            elif line.get("item") is None:
+                raise serializers.ValidationError({"lines": "Pick a receipt line or an item for every line."})
+            _same_company([line["item"], line["location"]], company, "An item or store")
+        return attrs
+
+    def _lines(self, ret, lines):
+        ret.lines.all().delete()
+        PurchaseReturnLine.objects.bulk_create(PurchaseReturnLine(ret=ret, line_no=n, **{k: v for k, v in d.items() if k != "id"})
+                                               for n, d in enumerate(lines, start=1))
+
+    @transaction.atomic
+    def create(self, validated):
+        from .buying import recalculate_return
+
+        lines = validated.pop("lines")
+        fy = _fy(validated["company"], validated["date"])
+        validated["series"] = _check_series(validated["series"], DocType.PURCHASE_RETURN, fy)
+        validated["financial_year"] = fy
+        ret = PurchaseReturn.objects.create(**validated)
+        self._lines(ret, lines)
+        recalculate_return(ret)
+        return ret
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        from .buying import recalculate_return
+
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        instance.financial_year = _fy(instance.company, instance.date)
+        instance.save()
+        if lines is not None:
+            self._lines(instance, lines)
+        recalculate_return(instance)
+        return instance

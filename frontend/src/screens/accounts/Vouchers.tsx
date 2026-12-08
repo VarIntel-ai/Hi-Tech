@@ -11,7 +11,7 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
+  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -41,14 +41,15 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useParamState('status')
+  const [pdc, setPdc] = useParamState('pdc')
   const [from, setFrom] = useState(firstOfMonth())
   const [to, setTo] = useState(today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
   const list = useQuery({
-    queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page],
-    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page, pdc],
+    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -64,6 +65,11 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
           <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
           <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
           <Select aria-label="Status" className="w-40" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
+          {pdc && (
+            <button type="button" onClick={() => { setPdc(''); setPage(1) }} className="rounded-lg bg-information-lighter px-2.5 py-1.5 text-label-xs text-information-base ring-1 ring-inset ring-information-light" title="Remove this filter">
+              Post-dated cheques only ×
+            </button>
+          )}
         </FilterBar>
         <div className="p-2">
           <Table>

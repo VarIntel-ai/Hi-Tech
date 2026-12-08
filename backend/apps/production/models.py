@@ -26,7 +26,7 @@ QTY = dict(max_digits=14, decimal_places=3)
 
 
 class _Master(models.Model):
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     code = models.CharField(max_length=10)
     name = models.CharField(max_length=60)
     is_active = models.BooleanField(default=True)
@@ -79,7 +79,7 @@ class Reason(_Master):
 class QualitySettings(models.Model):
     """Default stores for production and QC (legacy ITLOC)."""
 
-    company = models.OneToOneField(Company, on_delete=models.CASCADE, related_name="quality_settings")
+    company = models.OneToOneField(Company, on_delete=models.PROTECT, related_name="quality_settings")
     qc_hold_location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                                          help_text="Production waiting for inspection")
     finished_location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
@@ -101,7 +101,7 @@ class Approval(models.TextChoices):
 class Bom(models.Model):
     """What one unit of an item needs at a process (location), by revision. Approved revisions are locked."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="boms")
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="+", help_text="Process / stage")
     rev_no = models.PositiveSmallIntegerField(default=0)
@@ -153,7 +153,7 @@ class BomLine(models.Model):
 class InspectionPlan(models.Model):
     """Check sheet: what to measure on an item, by revision (legacy INSMAS/INSPARA)."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="inspection_plans")
     rev_no = models.PositiveSmallIntegerField(default=0)
     rev_date = models.DateField()
@@ -208,7 +208,7 @@ class WorkOrder(models.Model):
         OPEN = "A", "Approved"
         CLOSED = "C", "Closed"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=20)
@@ -268,7 +268,7 @@ class ProductionEntry(models.Model):
         POSTED = "P", "Posted"
         CANCELLED = "X", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=20, blank=True, help_text="Allocated on posting")
@@ -350,7 +350,7 @@ class Inspection(models.Model):
         SEGREGATION = "SEG", "Segregation"
         CERTIFICATE = "MTC", "Waiting for test certificate"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     production_line = models.ForeignKey(ProductionLine, on_delete=models.PROTECT, related_name="inspections")
     plan = models.ForeignKey(InspectionPlan, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     date = models.DateField()

@@ -1,0 +1,267 @@
+import {
+  RiAddLine, RiCheckLine, RiKey2Line, RiLockPasswordLine, RiRefreshLine, RiSearchLine, RiShieldUserLine, RiUserForbidLine,
+  RiUserFollowLine, RiUserSettingsLine,
+} from '@remixicon/react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { api, qs } from '../../api/client'
+import { useSession } from '../../auth/session'
+import {
+  Button, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, HintText, Modal, Notice, PageHeader, Select, StatusBadge,
+  Table, Td, TextInput, Th, Tr, cn, useDebounced,
+} from '../../components/ui'
+import { dateTime } from '../../format'
+
+interface Role { id: number; name: string; users: number; permissions: number; note: string }
+interface ManagedUser {
+  id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
+  is_active: boolean; is_superuser: boolean; roles: number[]; role_names: string[]; company_ids: number[]
+  must_change_password: boolean; password_changed_at: string | null; last_login: string | null; date_joined: string
+}
+
+const fullName = (u: Pick<ManagedUser, 'first_name' | 'last_name' | 'username'>) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.username
+const initials = (s: string) => s.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
+
+/** A readable random password: three words-ish chunks and digits, e.g. "Kito-Rame-47". */
+function suggestPassword() {
+  const c = 'bcdfghjklmnprstvz', v = 'aeiou'
+  const rnd = (n: number) => crypto.getRandomValues(new Uint32Array(1))[0] % n
+  const chunk = () => c[rnd(c.length)].toUpperCase() + v[rnd(5)] + c[rnd(c.length)] + v[rnd(5)]
+  return `${chunk()}-${chunk()}-${10 + rnd(90)}`
+}
+
+export function UsersScreen() {
+  const { can, user: me } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('true')
+  const [role, setRole] = useState('')
+  const [editing, setEditing] = useState<ManagedUser | 'new' | null>(null)
+  const [resetting, setResetting] = useState<ManagedUser | null>(null)
+  const [given, setGiven] = useState<{ name: string; username: string; password: string } | null>(null)
+  const debounced = useDebounced(search, 250)
+  const users = useQuery({
+    queryKey: ['/users', debounced, status, role],
+    queryFn: () => api<ManagedUser[]>(`/users/${qs({ search: debounced, is_active: status, role })}`),
+  })
+  const roles = useQuery({ queryKey: ['/users/roles'], queryFn: () => api<Role[]>('/users/roles/') })
+  const rows = users.data ?? []
+
+  return (
+    <div>
+      <PageHeader title="Users & roles" code="S9002" icon={RiUserSettingsLine}
+        description="Who can sign in, what each person may do, and their passwords. Switch people off when they leave; their entries stay in the records.">
+        {can('auth.add_user') && <Button tone="primary" icon={RiAddLine} onClick={() => setEditing('new')}>New user</Button>}
+      </PageHeader>
+      <ErrorBanner error={users.error ?? roles.error} />
+      {given && (
+        <Notice tone="success" className="mb-4">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>Give <b>{given.name}</b> these details in person:</span>
+            <span>username <code className="rounded bg-bg-white-0 px-1.5 py-0.5 font-mono">{given.username}</code></span>
+            <span>temporary password <code className="rounded bg-bg-white-0 px-1.5 py-0.5 font-mono">{given.password}</code></span>
+            <span className="text-text-sub-600">They choose their own at the first sign-in. Don't send passwords by WhatsApp or email.</span>
+            <button type="button" className="ml-auto text-label-xs text-text-sub-600 underline" onClick={() => setGiven(null)}>Hide</button>
+          </div>
+        </Notice>
+      )}
+      <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
+        <Card flush>
+          <FilterBar>
+            <TextInput icon={RiSearchLine} className="w-64" placeholder="Name, username, email" aria-label="Search" value={search} onChange={setSearch} />
+            <Select aria-label="Status" className="w-40" value={status} onChange={setStatus} placeholder="Everyone"
+              options={[{ value: 'true', label: 'Active' }, { value: 'false', label: 'Switched off' }]} />
+            <Select aria-label="Role" className="w-48" value={role} onChange={setRole} placeholder="All roles"
+              options={(roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))} />
+          </FilterBar>
+          <div className="p-2">
+            <Table>
+              <thead><tr><Th>Person</Th><Th>Roles</Th><Th>Last sign-in</Th><Th>Status</Th><Th /></tr></thead>
+              <tbody>
+                {rows.map((u) => (
+                  <Tr key={u.id} onClick={can('auth.change_user') && !(u.is_superuser && !me?.is_superuser) ? () => setEditing(u) : undefined}>
+                    <Td>
+                      <div className="flex items-center gap-3">
+                        <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-full text-label-xs ring-1 ring-inset',
+                          u.is_active ? 'bg-primary-alpha-10 text-primary-base ring-primary-alpha-16' : 'bg-bg-weak-50 text-text-soft-400 ring-stroke-soft-200')}>
+                          {initials(fullName(u))}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-label-sm text-text-strong-950">{fullName(u)}{u.id === me?.id && <span className="ml-1.5 text-paragraph-xs text-text-soft-400">(you)</span>}</div>
+                          <div className="truncate text-paragraph-xs text-text-sub-600">{u.username}{u.designation ? ` · ${u.designation}` : ''}</div>
+                        </div>
+                      </div>
+                    </Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-1">
+                        {u.is_superuser && <span className="rounded-md bg-feature-lighter px-1.5 py-0.5 text-label-xs text-feature-base">Super administrator</span>}
+                        {u.role_names.map((r) => <span key={r} className="rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{r}</span>)}
+                      </div>
+                    </Td>
+                    <Td muted className="whitespace-nowrap">{u.last_login ? dateTime(u.last_login) : 'Never'}</Td>
+                    <Td>
+                      {!u.is_active ? <StatusBadge status="X" label="switched off" />
+                        : u.must_change_password ? <StatusBadge status="D" label="temporary password" />
+                        : <StatusBadge status="P" label="active" />}
+                    </Td>
+                    <Td align="right" onClick={(e) => e.stopPropagation()}>
+                      {can('auth.change_user') && u.is_active && u.id !== me?.id && !(u.is_superuser && !me?.is_superuser) &&
+                        <Button size="xsmall" icon={RiKey2Line} onClick={() => setResetting(u)}>Reset password</Button>}
+                    </Td>
+                  </Tr>
+                ))}
+                {!users.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiUserSettingsLine}>No users match.</EmptyRow>}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+        <Card title="Roles" description="A person can have more than one role." icon={RiShieldUserLine}>
+          <ul className="m-0 flex list-none flex-col gap-3 p-0">
+            {(roles.data ?? []).map((r) => (
+              <li key={r.id}>
+                <button type="button" className="w-full text-left" onClick={() => setRole(role === String(r.id) ? '' : String(r.id))}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className={cn('text-label-sm', role === String(r.id) ? 'text-primary-base' : 'text-text-strong-950')}>{r.name}</span>
+                    <span className="text-paragraph-xs tabular-nums text-text-sub-600">{r.users} {r.users === 1 ? 'person' : 'people'}</span>
+                  </div>
+                  {r.note && <div className="text-paragraph-xs text-text-sub-600">{r.note}</div>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+      {editing && <UserDialog user={editing === 'new' ? null : editing} roles={roles.data ?? []} onClose={() => setEditing(null)}
+        onCreated={(u, password) => setGiven({ name: fullName(u), username: u.username, password })} />}
+      {resetting && <ResetDialog user={resetting} onClose={() => setResetting(null)}
+        onDone={(password) => setGiven({ name: fullName(resetting), username: resetting.username, password })} />}
+    </div>
+  )
+}
+
+function UserDialog({ user, roles, onClose, onCreated }: {
+  user: ManagedUser | null; roles: Role[]; onClose: () => void; onCreated: (u: ManagedUser, password: string) => void
+}) {
+  const { companies, company, user: me } = useSession()
+  const queryClient = useQueryClient()
+  const isNew = user === null
+  const self = user?.id === me?.id
+  const [f, setF] = useState(() => ({
+    username: user?.username ?? '', first_name: user?.first_name ?? '', last_name: user?.last_name ?? '', email: user?.email ?? '',
+    phone: user?.phone ?? '', designation: user?.designation ?? '', roles: user?.roles ?? [] as number[],
+    companies: user?.company_ids ?? (company ? [company.id] : []), is_active: user?.is_active ?? true, password: isNew ? suggestPassword() : '',
+  }))
+  const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }))
+  const save = useMutation({
+    mutationFn: () => {
+      const { password, ...rest } = f
+      const body = isNew ? { ...rest, password } : self ? { first_name: f.first_name, last_name: f.last_name, email: f.email, phone: f.phone, designation: f.designation } : rest
+      return api<ManagedUser>(isNew ? '/users/' : `/users/${user!.id}/`, { method: isNew ? 'POST' : 'PATCH', json: body })
+    },
+    onSuccess: (u) => {
+      queryClient.invalidateQueries({ queryKey: ['/users'] })
+      queryClient.invalidateQueries({ queryKey: ['/users/roles'] })
+      if (isNew) onCreated(u, f.password)
+      onClose()
+    },
+  })
+  const err = (n: string) => fieldError(save.error, n)
+  const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+  const sortedRoles = useMemo(() => [...roles].sort((a, b) => a.name.localeCompare(b.name)), [roles])
+
+  return (
+    <Modal wide title={isNew ? 'New user' : `Edit ${fullName(user!)}`} icon={RiUserSettingsLine}
+      description={isNew ? 'They sign in with the username and the temporary password below, then choose their own.' : undefined}
+      onClose={onClose}
+      footer={<>
+        {!isNew && !self && (f.is_active
+          ? <Button tone="danger" icon={RiUserForbidLine} className="mr-auto" onClick={() => set({ is_active: false })}>Switch off</Button>
+          : <Button icon={RiUserFollowLine} className="mr-auto" onClick={() => set({ is_active: true })}>Switch back on</Button>)}
+        <Button onClick={onClose}>Cancel</Button>
+        <Button tone="primary" icon={RiCheckLine} disabled={save.isPending} onClick={() => save.mutate()}>{isNew ? 'Create user' : 'Save'}</Button>
+      </>}>
+      <ErrorBanner error={save.error && !Object.keys(f).some((k) => err(k)) ? save.error : null} />
+      {!f.is_active && <Notice tone="warning" className="mb-3">Switched off: this person can't sign in. Their past entries stay.</Notice>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="First name" error={err('first_name')}><TextInput value={f.first_name} onChange={(v) => set({ first_name: v })} maxLength={150} /></Field>
+        <Field label="Last name" error={err('last_name')}><TextInput value={f.last_name} onChange={(v) => set({ last_name: v })} maxLength={150} /></Field>
+        <Field label="Username" required error={err('username')} hint="Used to sign in; small letters, no spaces">
+          <TextInput value={f.username} onChange={(v) => set({ username: v.toLowerCase().replace(/\s/g, '') })} maxLength={150} autoCapitalize="none" />
+        </Field>
+        <Field label="Designation" error={err('designation')}><TextInput value={f.designation} onChange={(v) => set({ designation: v })} maxLength={60} placeholder="Billing executive" /></Field>
+        <Field label="Email" error={err('email')}><TextInput type="email" value={f.email} onChange={(v) => set({ email: v })} /></Field>
+        <Field label="Mobile" error={err('phone')}><TextInput inputMode="tel" value={f.phone} onChange={(v) => set({ phone: v.replace(/[^\d+]/g, '') })} maxLength={15} /></Field>
+        {isNew && (
+          <Field label="Temporary password" required error={err('password')} full hint="Tell them in person. They must change it when they first sign in.">
+            <div className="flex gap-2">
+              <TextInput className="flex-1" inputClassName="font-mono" value={f.password} onChange={(v) => set({ password: v })} autoComplete="new-password" />
+              <Button icon={RiRefreshLine} onClick={() => set({ password: suggestPassword() })}>New one</Button>
+            </div>
+          </Field>
+        )}
+      </div>
+
+      <div className="mt-5">
+        <div className="mb-2 flex items-baseline justify-between">
+          <span className="text-label-sm text-text-strong-950">Roles</span>
+          {err('roles') && <span className="text-paragraph-xs text-error-base">{err('roles')}</span>}
+        </div>
+        {self && <HintText className="mb-2">You can't change your own roles. Ask another administrator.</HintText>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {sortedRoles.map((r) => (
+            <label key={r.id} className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
+              f.roles.includes(r.id) ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50', self && 'pointer-events-none opacity-60')}>
+              <Checkbox label="" checked={f.roles.includes(r.id)} onChange={() => set({ roles: toggle(f.roles, r.id) })} disabled={self} />
+              <span>
+                <span className="block text-label-sm text-text-strong-950">{r.name}</span>
+                <span className="block text-paragraph-xs text-text-sub-600">{r.note}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {companies.length > 1 && (
+        <div className="mt-5">
+          <div className="mb-2 flex items-baseline justify-between">
+            <span className="text-label-sm text-text-strong-950">Companies</span>
+            {err('companies') && <span className="text-paragraph-xs text-error-base">{err('companies')}</span>}
+          </div>
+          <div className="flex flex-wrap gap-4">
+            {companies.map((c) => (
+              <Checkbox key={c.id} label={`${c.code} – ${c.name}`} checked={f.companies.includes(c.id)} disabled={self}
+                onChange={() => set({ companies: toggle(f.companies, c.id) })} />
+            ))}
+          </div>
+        </div>
+      )}
+      {!isNew && (
+        <p className="mt-5 text-paragraph-xs text-text-soft-400">
+          Last sign-in {user!.last_login ? dateTime(user!.last_login) : 'never'} · password {user!.password_changed_at ? `changed ${dateTime(user!.password_changed_at)}` : 'not changed yet'}
+        </p>
+      )}
+    </Modal>
+  )
+}
+
+function ResetDialog({ user, onClose, onDone }: { user: ManagedUser; onClose: () => void; onDone: (password: string) => void }) {
+  const queryClient = useQueryClient()
+  const [password, setPassword] = useState(suggestPassword)
+  const reset = useMutation({
+    mutationFn: () => api<ManagedUser>(`/users/${user.id}/reset-password/`, { method: 'POST', json: { password } }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['/users'] }); onDone(password); onClose() },
+  })
+  return (
+    <Modal title={`Reset password for ${fullName(user)}`} icon={RiLockPasswordLine}
+      description="They are signed out everywhere and must choose a new password when they sign in with this one."
+      onClose={onClose}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" icon={RiKey2Line} disabled={reset.isPending} onClick={() => reset.mutate()}>Set temporary password</Button></>}>
+      <Field label="Temporary password" error={fieldError(reset.error, 'password')}>
+        <div className="flex gap-2">
+          <TextInput className="flex-1" inputClassName="font-mono" value={password} onChange={setPassword} autoComplete="new-password" />
+          <Button icon={RiRefreshLine} onClick={() => setPassword(suggestPassword())}>New one</Button>
+        </div>
+      </Field>
+      {reset.error && !fieldError(reset.error, 'password') ? <div className="mt-3"><ErrorBanner error={reset.error} /></div> : null}
+    </Modal>
+  )
+}

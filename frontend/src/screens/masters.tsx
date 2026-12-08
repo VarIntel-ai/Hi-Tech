@@ -3,6 +3,7 @@ import { MasterScreen, useStates, type MasterConfig } from '../components/Master
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
 import { Button, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
 import { date, money } from '../format'
+import { NextYearCard } from './NextYear'
 
 const code = (r: { code: string; name: string }) => `${r.code} - ${r.name}`
 
@@ -124,10 +125,11 @@ const items: MasterConfig<Item> = {
     { name: 'weight_kg', label: 'Weight per unit (kg)', type: 'number' },
     { name: 'pack_qty', label: 'Standard qty per packet / box', type: 'number' },
     { name: 'is_stocked', label: 'Maintain stock', type: 'checkbox' },
+    { name: 'reorder_level', label: 'Reorder level (home screen warns below this)', type: 'number', hint: '0 = no warning' },
     { name: 'needs_inspection', label: 'Production needs QC inspection', type: 'checkbox' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, needs_inspection: false, is_active: true, uom: null, hsn: null },
+  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null },
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {
@@ -206,6 +208,9 @@ const rateList: MasterConfig<any> = {
   blank: { party: null, item: null, discount_pct: '0', rate: '0' },
 }
 
+// GST unit quantity codes (same list as the backend's masters.models.GST_UQC)
+const GST_UQC = [{ value: 'BAG', label: 'BAG – Bags' }, { value: 'BAL', label: 'BAL – Bale' }, { value: 'BDL', label: 'BDL – Bundles' }, { value: 'BKL', label: 'BKL – Buckles' }, { value: 'BOU', label: 'BOU – Billion of units' }, { value: 'BOX', label: 'BOX – Box' }, { value: 'BTL', label: 'BTL – Bottles' }, { value: 'BUN', label: 'BUN – Bunches' }, { value: 'CAN', label: 'CAN – Cans' }, { value: 'CBM', label: 'CBM – Cubic meters' }, { value: 'CCM', label: 'CCM – Cubic centimeters' }, { value: 'CMS', label: 'CMS – Centimeters' }, { value: 'CTN', label: 'CTN – Cartons' }, { value: 'DOZ', label: 'DOZ – Dozens' }, { value: 'DRM', label: 'DRM – Drums' }, { value: 'GGK', label: 'GGK – Great gross' }, { value: 'GMS', label: 'GMS – Grammes' }, { value: 'GRS', label: 'GRS – Gross' }, { value: 'GYD', label: 'GYD – Gross yards' }, { value: 'KGS', label: 'KGS – Kilograms' }, { value: 'KLR', label: 'KLR – Kilolitre' }, { value: 'KME', label: 'KME – Kilometre' }, { value: 'LTR', label: 'LTR – Litres' }, { value: 'MLT', label: 'MLT – Millilitre' }, { value: 'MTR', label: 'MTR – Meters' }, { value: 'MTS', label: 'MTS – Metric ton' }, { value: 'NOS', label: 'NOS – Numbers' }, { value: 'OTH', label: 'OTH – Others' }, { value: 'PAC', label: 'PAC – Packs' }, { value: 'PCS', label: 'PCS – Pieces' }, { value: 'PRS', label: 'PRS – Pairs' }, { value: 'QTL', label: 'QTL – Quintal' }, { value: 'ROL', label: 'ROL – Rolls' }, { value: 'SET', label: 'SET – Sets' }, { value: 'SQF', label: 'SQF – Square feet' }, { value: 'SQM', label: 'SQM – Square meters' }, { value: 'SQY', label: 'SQY – Square yards' }, { value: 'TBS', label: 'TBS – Tablets' }, { value: 'TGM', label: 'TGM – Ten gross' }, { value: 'THD', label: 'THD – Thousands' }, { value: 'TON', label: 'TON – Tonnes' }, { value: 'TUB', label: 'TUB – Tubes' }, { value: 'UGS', label: 'UGS – US gallons' }, { value: 'UNT', label: 'UNT – Units' }, { value: 'YDS', label: 'YDS – Yards' }]
+
 const uoms: MasterConfig<Uom> = {
   title: 'Units of measure',
   code: 'S1001',
@@ -220,7 +225,7 @@ const uoms: MasterConfig<Uom> = {
   fields: [
     { name: 'code', label: 'Code', maxLength: 10 },
     { name: 'name', label: 'Name' },
-    { name: 'gst_uqc', label: 'GST unit code (UQC)', maxLength: 3, hint: 'e.g. NOS, KGS, MTR, SET' },
+    { name: 'gst_uqc', label: 'GST unit code (UQC)', type: 'select', options: GST_UQC, hint: 'Printed on e-invoices and e-way bills' },
     { name: 'decimals', label: 'Decimals', type: 'number' },
   ],
   blank: { gst_uqc: 'NOS', decimals: 0 },
@@ -343,4 +348,4 @@ export const UomScreen = () => <MasterScreen config={uoms} />
 export const LocationScreen = () => <MasterScreen config={locations} />
 export const LedgerScreen = () => <MasterScreen config={ledgers} />
 export const SeriesScreen = () => <MasterScreen config={series} />
-export const YearsScreen = () => <MasterScreen config={years} />
+export const YearsScreen = () => <><MasterScreen config={years} /><NextYearCard /></>

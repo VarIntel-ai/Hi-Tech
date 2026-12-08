@@ -69,6 +69,65 @@ class EwayBillFlowTests(TestCase):
         # A new one can be made after cancelling
         self.assertEqual(self.client.post(f"{self.url}/e-way-bill/", {"distance": 0, "vehicle_no": "HR55AB1234"}, format="json").status_code, 200)
 
+    def test_lost_reply_for_irn_is_recovered(self):
+        from apps.gst.providers import MockProvider
+
+        cache.clear()
+        real = MockProvider.generate_ewb
+        made = []
+
+        def lose_reply(provider, gstin, irn, details):
+            made.append(real(provider, gstin, irn, details))
+            raise ProviderError("Could not reach the GST provider: timed out")
+
+        with mock.patch.object(MockProvider, "generate_ewb", autospec=True, side_effect=lose_reply):
+            res = self.client.post(f"{self.url}/e-way-bill/", {"distance": 100, "vehicle_no": "HR55AB1234"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["ewb_no"], made[0].ewb_no)
+        # Asking again finds the same one instead of a second
+        self.einv.refresh_from_db()
+        self.einv.ewb_no = ""
+        self.einv.save()
+        res = self.client.post(f"{self.url}/e-way-bill/", {"distance": 100, "vehicle_no": "HR55AB1234"}, format="json")
+        self.assertEqual(res.data["ewb_no"], made[0].ewb_no)
+
+    def test_lost_cancel_replies_are_recovered(self):
+        """The portal cancelled the e-way bill and the IRN but both replies were lost: the invoice still cancels."""
+        from apps.gst.providers import MockProvider
+
+        cache.clear()
+        self.client.post(f"{self.url}/e-way-bill/", {"distance": 100, "vehicle_no": "HR55AB1234"}, format="json")
+        real_ewb, real_irn = MockProvider.cancel_ewb, MockProvider.cancel_irn
+
+        def lose_ewb(provider, *args):
+            real_ewb(provider, *args)
+            raise ProviderError("Could not reach the GST provider: timed out")
+
+        def lose_irn(provider, *args):
+            real_irn(provider, *args)
+            raise ProviderError("Could not reach the GST provider: timed out")
+
+        with mock.patch.object(MockProvider, "cancel_ewb", autospec=True, side_effect=lose_ewb), \
+             mock.patch.object(MockProvider, "cancel_irn", autospec=True, side_effect=lose_irn):
+            res = self.client.post(f"/api/sales/invoices/{self.inv_id}/cancel/", {"reason": "wrong rate"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.einv.refresh_from_db()
+        self.assertEqual(self.einv.status, "CANCELLED")
+        self.assertIsNotNone(self.einv.ewb_cancelled_at)
+        self.assertTrue(self.einv.response["cancel"]["recovered"])
+
+    def test_real_cancel_refusal_keeps_invoice(self):
+        from apps.gst.providers import MockProvider
+
+        cache.clear()
+        with mock.patch.object(MockProvider, "cancel_irn", autospec=True, side_effect=ProviderError("2270: time limit crossed")):
+            res = self.client.post(f"/api/sales/invoices/{self.inv_id}/cancel/", {"reason": "wrong rate"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("2270", str(res.data))
+        self.einv.refresh_from_db()
+        self.assertEqual(self.einv.status, "GENERATED")
+        self.assertEqual(self.client.get(f"/api/sales/invoices/{self.inv_id}/").data["status"], "P")
+
     def test_cancelling_invoice_cancels_ewb_first(self):
         self.client.post(f"{self.url}/e-way-bill/", {"distance": 100, "vehicle_no": "HR55AB1234"}, format="json")
         res = self.client.post(f"/api/sales/invoices/{self.inv_id}/cancel/", {"reason": "wrong rate"}, format="json")
@@ -211,6 +270,24 @@ class SandboxProviderTests(SimpleTestCase):
         with self.assertRaisesMessage(ProviderError, "E-way bill error 312 (e-way bill cannot be cancelled after 24 hours)"):
             self.run_with(lambda p: p.cancel_ewb("G", "171010315489", 2, "x"))
 
+    def test_lookups(self):
+        self.auth_routes()
+        irn = "e" * 64
+        self.routes["/gst/compliance/e-way-bill/consignor/bill"] = {"code": 200, "data": {
+            "status": "1", "data": {"ewayBillNo": 231010079649, "ewayBillDate": "13/05/2026 12:50:00 PM", "validUpto": "18/05/2026 11:59:00 PM"}}}
+        r = self.run_with(lambda p: p.find_bill("G", "INV", "BJ/26-27/00001"))
+        self.assertEqual((r.ewb_no, r.ewb_date.isoformat()), ("231010079649", "2026-05-13T12:50:00+05:30"))
+        self.assertIn("document_number=BJ%2F26-27%2F00001", self.calls[-1][1])
+        self.routes["/gst/compliance/e-way-bill/consignor/bill"] = {"code": 200, "data": {"status": "0", "error": {"errorCodes": "418"}}}
+        self.assertIsNone(self.run_with(lambda p: p.find_bill("G", "INV", "X")))
+        path = f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}/e-way-bill"
+        self.routes[path] = ok_einv({"EwbNo": 601010206231, "EwbDt": "2026-03-30 17:46:00", "EwbValidTill": "2026-03-31 23:59:00", "Status": "ACT"})
+        self.assertEqual(self.run_with(lambda p: p.find_ewb_by_irn("G", irn)).ewb_no, "601010206231")
+        self.routes[path] = ok_einv({"EwbNo": 601010206231, "Status": "CNL"})
+        self.assertIsNone(self.run_with(lambda p: p.find_ewb_by_irn("G", irn)))
+        self.routes[path] = {"code": 200, "data": {"Status": 0, "Data": None, "ErrorDetails": [{"ErrorCode": "4005", "ErrorMessage": "Eway Bill details are not found"}]}}
+        self.assertIsNone(self.run_with(lambda p: p.find_ewb_by_irn("G", irn)))
+
     def test_missing_portal_login(self):
         self.routes["/authenticate"] = {"code": 200, "data": {"access_token": "api-tok"}}
         with override_settings(SANDBOX_IRP_USERNAME=""):
@@ -220,3 +297,12 @@ class SandboxProviderTests(SimpleTestCase):
     def test_parse_datetime(self):
         self.assertEqual(parse_datetime("01/05/2024 07:04:00 PM").hour, 19)
         self.assertIsNone(parse_datetime(""))
+
+    def test_irn_status(self):
+        self.auth_routes()
+        irn = "c" * 64
+        self.routes[f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}"] = ok_einv({"Irn": irn, "Status": "CNL"})
+        self.assertEqual(self.run_with(lambda p: p.irn_status("G", irn)), "CNL")
+        self.routes[f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}"] = {"code": 200, "data": {
+            "Status": 0, "Data": None, "ErrorDetails": [{"ErrorCode": "2283", "ErrorMessage": "generated more than 2 days prior"}]}}
+        self.assertIsNone(self.run_with(lambda p: p.irn_status("G", irn)))

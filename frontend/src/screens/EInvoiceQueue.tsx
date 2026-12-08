@@ -1,12 +1,11 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RiQrCodeLine, RiRefreshLine, RiSendPlaneLine } from '@remixicon/react'
-import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, downloadJson, qs, type Page } from '../api/client'
 import type { EInvoiceRow } from '../api/types'
 import { useSession } from '../auth/session'
 import {
-  Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, Notice, PageHeader, Select, StatusBadge, Table, Td, TextButton, Th, Tr,
+  Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, Notice, PageHeader, Select, StatusBadge, Table, Td, TextButton, Th, Tr, useParamState,
 } from '../components/ui'
 import { date, dateTime, money } from '../format'
 
@@ -14,7 +13,7 @@ import { date, dateTime, money } from '../format'
 export function EInvoiceQueue() {
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useParamState('status')
   const list = useQuery({
     queryKey: ['/gst/einvoices', status],
     queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ status })}`),

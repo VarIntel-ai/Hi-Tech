@@ -142,6 +142,7 @@ def post_account_voucher(voucher, *, user=None, request=None):
     fy = FinancialYear.for_date(voucher.company, voucher.date)
     fy.check_date(voucher.date)
     voucher.financial_year = fy
+    voucher.series = NumberSeries.in_year(voucher.series, fy)
     if voucher.series.doc_type != DOC_TYPE[voucher.kind] or voucher.series.financial_year_id != fy.pk:
         raise ValidationError({"series": f"Choose a {DOC_TYPE[voucher.kind].label.lower()} series for {fy.name}."})
     check_voucher(voucher)

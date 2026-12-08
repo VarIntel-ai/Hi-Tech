@@ -15,6 +15,9 @@ router.register("entries", views.ProductionEntryViewSet)
 router.register("inspections", views.InspectionViewSet)
 urlpatterns = [
     path("settings/", views.quality_settings),
+    path("plan/", views.schedule_plan),
+    path("plan/work-orders/", views.plan_work_orders),
+    path("shortage/", views.material_shortage),
     path("reports/register/", views.production_register),
     path("reports/plan-vs-actual/", views.plan_vs_actual),
     path("reports/rejection-analysis/", views.rejection_analysis),

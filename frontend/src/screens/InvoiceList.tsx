@@ -1,11 +1,11 @@
-import { RiAddLine, RiExchangeDollarLine, RiReceiptLine, RiSearchLine } from '@remixicon/react'
+import { RiAddLine, RiCloseLine, RiExchangeDollarLine, RiReceiptLine, RiSearchLine } from '@remixicon/react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
-import { ButtonLink, Card, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Pager, Select, StatusBadge, Table, Td, Tf, TextInput, Th, Tr, useDebounced } from '../components/ui'
+import { ButtonLink, Card, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Pager, Select, StatusBadge, Table, Td, Tf, TextInput, Th, Tr, useDebounced, useParamState } from '../components/ui'
 import { date, firstOfMonth, money, today } from '../format'
 
 interface Props {
@@ -17,18 +17,20 @@ export function DocumentList({ kind }: Props) {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
+  const [status, setStatus] = useParamState('status')
+  const [ewb, setEwb] = useParamState('ewb')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status || ewb ? '' : firstOfMonth())
+  const [to, setTo] = useState(status || ewb ? '' : today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
   const isInvoice = kind === 'invoices'
 
   const list = useQuery({
-    queryKey: ['/sales/' + kind, debounced, status, from, to, page],
+    queryKey: ['/sales/' + kind, debounced, status, ewb, from, to, page],
     queryFn: () =>
       api<Page<SalesInvoice | SalesNote>>(
-        `/sales/${kind}/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`,
+        `/sales/${kind}/${qs({ search: debounced, status, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page, ordering: '-date' })}`,
       ),
     placeholderData: keepPreviousData,
   })
@@ -67,6 +69,11 @@ export function DocumentList({ kind }: Props) {
             options={[{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]}
             onChange={(v) => { setStatus(v); setPage(1) }}
           />
+          {ewb === 'missing' && (
+            <button type="button" onClick={() => { setEwb(''); setPage(1) }} className="flex items-center gap-1.5 rounded-lg bg-error-lighter px-2.5 py-1.5 text-label-xs text-error-base ring-1 ring-inset ring-error-light" title="Remove this filter">
+              Posted invoices without an e-way bill <RiCloseLine className="size-3.5" />
+            </button>
+          )}
         </FilterBar>
         <div className="p-2">
           <Table>

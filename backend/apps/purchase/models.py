@@ -7,6 +7,9 @@ Legacy mapping (CMC ERP V5):
   authorisation (ppMRAuthorise) -> MaterialReceipt / Line
 - S7051 "Pending MRN for Bill Pass" -> services.pending_mrn_lines
 - S7048 "Purchase Bill Entry (GST)" (MBMAS/MBDATA) -> PurchaseBill / Line
+- Indent (purchase requisition) -> Indent / IndentLine; purchase order lines point back to it
+- Incoming inspection of purchased material -> IncomingInspection
+- Purchase return / debit note to the supplier -> PurchaseReturn / Line
 
 Flow: purchase order -> approval -> supplier delivers (gate entry) -> material
 receipt against the order -> authorisation brings accepted quantity into
@@ -84,7 +87,7 @@ class PurchaseOrder(Amounts):
         CLOSED = "C", "Closed"
         CANCELLED = "X", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
@@ -137,6 +140,10 @@ class PurchaseOrderLine(LineAmounts):
         max_digits=14, decimal_places=3, default=0, help_text="Quantity in the supplier's unit, if different (for reference)"
     )
     delivery_days = models.PositiveSmallIntegerField(default=0)
+    indent_line = models.ForeignKey(
+        "purchase.IndentLine", null=True, blank=True, on_delete=models.PROTECT, related_name="order_lines",
+        help_text="Indent this line was ordered against",
+    )
     eta = models.DateField(null=True, blank=True, help_text="Expected arrival")
     ship_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
@@ -167,7 +174,7 @@ class MaterialReceipt(models.Model):
         AUTHORISED = "A", "Authorised"
         CANCELLED = "X", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
@@ -217,6 +224,10 @@ class MaterialReceiptLine(models.Model):
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT)
     rack = models.CharField(max_length=20, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
+    qc_location = models.ForeignKey(
+        "masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Set when the material was put in the QC hold store to wait for incoming inspection",
+    )
 
     class Meta:
         ordering = ["line_no"]
@@ -224,6 +235,29 @@ class MaterialReceiptLine(models.Model):
     @property
     def accepted_qty(self):
         return self.received_qty - self.rejected_qty
+
+    def inspected(self):
+        """(accepted, rejected) on incoming inspections that are not cancelled."""
+        ok = bad = ZERO
+        for insp in self.inspections.exclude(status=IncomingInspection.Status.CANCELLED).only("accepted_qty", "rejected_qty"):
+            ok += insp.accepted_qty
+            bad += insp.rejected_qty
+        return ok, bad
+
+    def inspection_pending(self):
+        if not self.qc_location_id:
+            return ZERO
+        ok, bad = self.inspected()
+        return self.accepted_qty - ok - bad
+
+    def returned_qty(self, exclude_return=None, unbilled_only=False):
+        """Quantity sent back on purchase returns that are not cancelled; unbilled_only = returns made before the bill."""
+        qs = self.return_lines.exclude(ret__status=BillStatus.CANCELLED)
+        if unbilled_only:
+            qs = qs.filter(ret__bill__isnull=True)
+        if exclude_return is not None:
+            qs = qs.exclude(ret=exclude_return)
+        return sum((l.qty for l in qs.only("qty")), ZERO)
 
     def billed_qty(self, exclude_bill=None):
         qs = self.bill_lines.exclude(bill__status=BillStatus.CANCELLED)
@@ -244,7 +278,7 @@ class BillStatus(models.TextChoices):
 class PurchaseBill(Amounts):
     """Supplier's invoice, passed against material receipts (legacy Purchase Bill Entry (GST))."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16, blank=True, help_text="Voucher number, allocated when posted")
@@ -278,7 +312,7 @@ class PurchaseBill(Amounts):
     )
     due_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=300, blank=True)
-    voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -315,3 +349,156 @@ class PurchaseBillLine(LineAmounts):
 
     class Meta:
         ordering = ["line_no"]
+
+
+# ---------------------------------------------------------------- indent
+
+
+class Indent(models.Model):
+    """A department's request for material (purchase requisition). Purchase orders are made from approved indents."""
+
+    class Status(models.TextChoices):
+        DRAFT = "D", "Awaiting approval"
+        APPROVED = "A", "Approved"
+        CLOSED = "C", "Closed"
+        CANCELLED = "X", "Cancelled"
+
+    class Priority(models.TextChoices):
+        NORMAL = "N", "Normal"
+        URGENT = "U", "Urgent"
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
+    number = models.CharField(max_length=16)
+    date = models.DateField()
+    department = models.CharField(max_length=60)
+    requested_by_name = models.CharField(max_length=100, blank=True, help_text="Person asking for the material")
+    required_by = models.DateField(null=True, blank=True)
+    priority = models.CharField(max_length=1, choices=Priority.choices, default=Priority.NORMAL)
+    remarks = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=1, choices=Status.choices, default=Status.DRAFT)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        unique_together = [("company", "financial_year", "number")]
+        indexes = [models.Index(fields=["company", "status"])]
+        permissions = [("approve_indent", "Can approve indent"), ("cancel_indent", "Can cancel or close indent")]
+
+    def __str__(self):
+        return f"Indent {self.number}"
+
+
+class IndentLine(models.Model):
+    indent = models.ForeignKey(Indent, on_delete=models.CASCADE, related_name="lines")
+    line_no = models.PositiveSmallIntegerField()
+    item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
+    qty = models.DecimalField(max_digits=14, decimal_places=3)
+    required_by = models.DateField(null=True, blank=True)
+    purpose = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["line_no"]
+        constraints = [models.CheckConstraint(condition=Q(qty__gt=0), name="indentline_qty_positive")]
+
+    def __str__(self):
+        return f"{self.indent.number}/{self.line_no}"
+
+    def ordered_qty(self, exclude_order=None):
+        """Quantity on purchase orders that are not cancelled (drafts count, so the same need isn't ordered twice)."""
+        qs = self.order_lines.exclude(order__status=PurchaseOrder.Status.CANCELLED)
+        if exclude_order is not None:
+            qs = qs.exclude(order=exclude_order)
+        return sum((l.qty for l in qs.only("qty")), ZERO)
+
+
+# ---------------------------------------------------------------- incoming inspection
+
+
+class IncomingInspection(models.Model):
+    """Quality check of purchased material held in the QC store: accepted goes to its store, rejected to the rejection store."""
+
+    class Status(models.TextChoices):
+        POSTED = "P", "Posted"
+        CANCELLED = "X", "Cancelled"
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    mrn_line = models.ForeignKey(MaterialReceiptLine, on_delete=models.PROTECT, related_name="inspections")
+    date = models.DateField()
+    accepted_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    rejected_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    reject_reason = models.ForeignKey("production.Reason", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    report_no = models.CharField(max_length=30, blank=True, help_text="Inspection report / form number")
+    remarks = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=1, choices=Status.choices, default=Status.POSTED)
+    inspected_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(accepted_qty__gte=0) & Q(rejected_qty__gte=0), name="incominginspection_qty_not_negative"),
+        ]
+        permissions = [("cancel_incominginspection", "Can cancel incoming inspection")]
+
+    def __str__(self):
+        return f"Incoming inspection {self.pk} of {self.mrn_line}"
+
+
+# ---------------------------------------------------------------- purchase return
+
+
+class PurchaseReturn(Amounts):
+    """Goods sent back to a supplier. Against a passed bill it is also a debit note that reduces what we owe."""
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
+    number = models.CharField(max_length=16, blank=True, help_text="Allocated when posted")
+    date = models.DateField()
+    status = models.CharField(max_length=1, choices=BillStatus.choices, default=BillStatus.DRAFT)
+    party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="purchase_returns")
+    bill = models.ForeignKey(PurchaseBill, null=True, blank=True, on_delete=models.PROTECT, related_name="returns",
+                             help_text="The supplier's bill this return is against; makes it a debit note")
+    reason = models.CharField(max_length=200)
+    transporter = models.CharField(max_length=100, blank=True)
+    vehicle_no = models.CharField(max_length=15, blank=True)
+    remarks = models.CharField(max_length=300, blank=True)
+    voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    posted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    posted_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "financial_year", "number"], condition=~Q(number=""), name="uniq_purchase_return_number")
+        ]
+        permissions = [("post_purchasereturn", "Can post purchase return"), ("cancel_purchasereturn", "Can cancel purchase return")]
+
+    def __str__(self):
+        return f"Purchase return {self.number or '(draft #%s)' % self.pk}"
+
+
+class PurchaseReturnLine(LineAmounts):
+    ret = models.ForeignKey(PurchaseReturn, on_delete=models.CASCADE, related_name="lines")
+    line_no = models.PositiveSmallIntegerField()
+    mrn_line = models.ForeignKey(MaterialReceiptLine, null=True, blank=True, on_delete=models.PROTECT, related_name="return_lines")
+    item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
+    location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="+", help_text="Store the goods leave from")
+    description = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["line_no"]
+        constraints = [models.CheckConstraint(condition=Q(qty__gt=0), name="purchasereturnline_qty_positive")]

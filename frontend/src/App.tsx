@@ -10,6 +10,8 @@ import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './scr
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
+import { ForcedPasswordChange } from './screens/auth/Login'
+import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
@@ -21,11 +23,13 @@ import { PendingMrn, PurchaseBillEditor, PurchaseBillList } from './screens/purc
 import { PurchaseOrderEditor, PurchaseOrderList } from './screens/purchase/PurchaseOrders'
 import { SupplierEditor, SupplierList } from './screens/purchase/Suppliers'
 import { MaterialReceiptEditor, MaterialReceiptList } from './screens/purchase/Receipts'
+import { IncomingInspections, IndentEditor, IndentList, PendingIndents, PurchaseReturnEditor, PurchaseReturnList } from './screens/purchase/Buying'
 import { ProductionEditor, ProductionList } from './screens/production/Entries'
 import {
   BomEditor, BomList, CheckSheetEditor, CheckSheetList, MachineScreen, OperatorScreen, ProductionSettings, ReasonScreen, ShiftScreen,
 } from './screens/production/Masters'
 import { HeldParts, InspectForm, InspectionView, QcPending } from './screens/production/Quality'
+import { MaterialShortage, ProductionPlan } from './screens/production/Planning'
 import { PlanVsActual, ProductionRegister, RejectionAnalysis } from './screens/production/Reports'
 import { WorkOrderEditor, WorkOrderList } from './screens/production/WorkOrders'
 import { PaymentAllocation } from './screens/accounts/Allocation'
@@ -47,6 +51,7 @@ export default function App() {
       </Routes>
     )
   }
+  if (user.must_change_password) return <ForcedPasswordChange />
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />
@@ -79,6 +84,12 @@ export default function App() {
         <Route path="purchase/pending-mrn" element={<PendingMrn />} />
         <Route path="purchase/bills" element={<PurchaseBillList />} />
         <Route path="purchase/bills/:id" element={<PurchaseBillEditor />} />
+        <Route path="purchase/indents" element={<IndentList />} />
+        <Route path="purchase/indents/:id" element={<IndentEditor />} />
+        <Route path="purchase/pending-indents" element={<PendingIndents />} />
+        <Route path="purchase/incoming-inspection" element={<IncomingInspections />} />
+        <Route path="purchase/returns" element={<PurchaseReturnList />} />
+        <Route path="purchase/returns/:id" element={<PurchaseReturnEditor />} />
         <Route path="sales/orders" element={<OrderList />} />
         <Route path="sales/orders/:id" element={<OrderEditor />} />
         <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
@@ -110,6 +121,8 @@ export default function App() {
         <Route path="production/entries/:id" element={<ProductionEditor />} />
         <Route path="production/register" element={<ProductionRegister />} />
         <Route path="production/plan-vs-actual" element={<PlanVsActual />} />
+        <Route path="production/plan" element={<ProductionPlan />} />
+        <Route path="production/shortage" element={<MaterialShortage />} />
         <Route path="quality/inspection" element={<QcPending />} />
         <Route path="quality/inspect/:lineId" element={<InspectForm />} />
         <Route path="quality/inspections/:id" element={<InspectionView />} />
@@ -139,6 +152,7 @@ export default function App() {
         <Route path="reports/gstr1" element={<Gstr1Report />} />
         <Route path="admin/company" element={<CompanySettings />} />
         <Route path="admin/series" element={<SeriesScreen />} />
+        <Route path="admin/users" element={<UsersScreen />} />
         <Route path="admin/years" element={<YearsScreen />} />
         <Route path="admin/audit" element={<AuditLog />} />
         <Route path="*" element={<Card title="Page not found">This screen does not exist. Use the menu on the left.</Card>} />

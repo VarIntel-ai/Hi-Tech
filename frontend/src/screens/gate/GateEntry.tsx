@@ -11,7 +11,7 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, InlineField,
-  Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr, useDebounced,
+  Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 
@@ -52,9 +52,10 @@ export function GateEntryList() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
+  const [status, setStatus] = useParamState('status')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status ? '' : firstOfMonth())
+  const [to, setTo] = useState(status ? '' : today())
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gate/entries', debounced, status, from, to],

@@ -48,10 +48,30 @@ made-up addresses, GSTINs, bank details, items and customers, plus the
 *Administration → Company settings* and load real masters before use. Set
 `SEED_DEMO=0` in `.env` once real data is in.
 
+### Demo company for showing the home screen
+
+`demo_data` builds a separate company, **Demo Plating Works** (`DEMO`), with about
+eight months of job-work plating history that ends today: customer challans, plating
+and QC, job-work bills with e-way bills, chemical purchases, receipts and payments.
+Everything is entered through the app's own API, so stock, books and challan balances
+agree. Names, GSTINs and addresses are invented; e-invoices use the mock provider only;
+demo customers have no e-mail, so nothing is sent.
+
+```
+docker compose exec backend python manage.py demo_data load            # about 2-5 minutes
+docker compose exec backend python manage.py demo_data load --reset    # rebuild it with today's dates
+docker compose exec backend python manage.py demo_data remove          # delete the DEMO company and all its data
+```
+
+Pick *Demo Plating Works* in the company switcher at the top of the menu. Removing it
+touches nothing outside that company. The script is
+`backend/apps/core/management/commands/demo_data.py`.
+
 ## What is built
 
 | Old screen (menu code)            | New screen                         |
 |-----------------------------------|------------------------------------|
+| (none; home screen)               | Dashboard: attention list, sales, cash & dues, customer material (57F4), schedule pace, production, low stock; role-aware; `/api/home/` |
 | Party master (S1014)              | Masters → Parties, with consignee addresses |
 | Item master (S1009)               | Masters → Items                    |
 | HSN master (S1070)                | Masters → HSN / SAC, with GST rates by date |
@@ -280,7 +300,7 @@ Type an old menu code (e.g. `S5052`) in the menu search box to jump to a screen.
   set `EINVOICE_PROVIDER=sandbox`, `SANDBOX_BASE_URL=https://api.sandbox.co.in`
   and the company's e-invoice portal API user (`SANDBOX_IRP_USERNAME` /
   `SANDBOX_IRP_PASSWORD`), after ASP onboarding with Quicko.
-- **WhatsApp delivery**, purchase returns, indent and incoming inspection, stores,
+- **WhatsApp delivery**, stores,
   payroll-type modules and the other ~1,100 old screens.
 - **GSTR-1 sections** CDNUR (notes to unregistered buyers), advances, nil-rated
   and document summary.
@@ -333,6 +353,58 @@ frontend/src/
 
 Posting needs the `post_…` permission and cancelling the `cancel_…` permission (Stores in-charge has both).
 
+## Buying: indents, incoming inspection, purchase returns (Purchase)
+
+- **Indents** (`/purchase/indents`, S2001): a department asks for material. Purchase head approves it. **Pending indents**
+  (S2002) lists what is still to order; tick lines, pick a supplier and a draft purchase order is made (rate from the last
+  order). An order can't be approved for more than the indent asked. The indent closes itself when fully ordered, reopens if
+  that order is cancelled, and can be closed by hand. Roles: stores and production raise indents; purchase head approves.
+- **Incoming inspection** (`/purchase/incoming-inspection`, S3004): items marked *needs inspection* go to the QC hold store when
+  the MRN is authorised. Quality enters accepted / rejected quantity (part now, rest later); accepted moves to the receiving
+  store, rejected to the rejection store with a reason. A receipt can't be cancelled while inspections stand.
+- **Purchase returns** (`/purchase/returns`, S7049): material sent back. Not billed yet: stock goes out and that quantity
+  drops off "pending MRN for bill pass". Already billed: pick the bill; posting also makes a debit note (Dr supplier,
+  Cr input GST, Cr purchase) and a negative payable, capped at what the bill holds. A bill can't be cancelled while a return
+  against it stands.
+- **Supplier payments** were already there: Accounts > Bank voucher, paying the supplier with bill-wise allocation.
+
+## New financial year, credit note limits, lost e-way bill replies
+
+- **Next financial year** (Admin > Financial years, S9020): "Start 2027-28" makes the year and copies every number
+  series. A prefix with the year in it (BJ/26-27/) becomes BJ/27-28/ and starts at 1; one without (PK-) keeps
+  counting. Only one year ahead can be set up; pressing again only fills in what is missing. A document dated in the
+  new year that still points at last year's series is numbered from the new year's twin automatically, and the
+  number-series list shows the newest year first. Do it any time in March.
+- **Credit notes**: never more than the invoice's value; for rejection / short supply also never more quantity per item
+  than the invoice had (counting earlier notes), and the invoice must be named. A rejection credit note on a job work
+  invoice puts the parts back on the customer's challans (newest challan first); it can't be cancelled once those parts
+  are billed again.
+- **E-way bill reply lost**: if generating fails (timeout, or the portal says it already exists: 604 / 4002), the app
+  asks the portal for the e-way bill of that document or IRN (`find_bill`, `find_ewb_by_irn`) and saves it instead of
+  failing or making a second one.
+
+## Users, roles and passwords; login page
+
+- **Users & roles** (Administration > Users & roles, S9002; also from the user menu): add a person with roles
+  (groups) and companies and a temporary password; switch people off when they leave (never deleted, so the audit
+  trail keeps their name; switching off ends their sessions); reset a password to a temporary one. Needs the
+  `auth.*_user` permissions: the super administrator or the new **Administrator** role. An office administrator can't
+  touch a super administrator, can't switch themselves off or change their own roles, and only grants companies they
+  work in. API: `/api/users/`, `/api/users/{id}/reset-password/`, `/api/users/roles/`.
+- **Temporary passwords** must be changed at the next sign-in: until then the API refuses everything except
+  `/api/auth/me/`, `/api/auth/change-password/` and logout. Anyone can change their own password from the user
+  menu; other sessions are signed out. Django's password rules apply (length, common, numeric, similar to name).
+- **Login page** (`screens/auth/Login.tsx`, `LoginShell`): a framed teal panel with a live plating-plant
+  illustration (`screens/auth/PlantScene.tsx`: hoist carries a rack through degrease > rinse > zinc > passivate
+  and the parts change colour, bubbles, smoke, gears, workers), the sign-in card on the right and a help note in
+  the curved corner. Around the frame (large screens) `screens/auth/Backdrop.tsx` draws a faint blueprint dot
+  grid, slowly turning gears, nuts, a bolt and rising bubbles. Teal + amber colours; styles are the `login-*` / `pl-*` rules in `index.css`. Clock and a
+  light/dark switch in the header. No company data is shown before sign-in; motion stops for reduced-motion
+  users; on phones the scene sits above the card. The forced "choose your own password" screen uses the same
+  frame. Caps Lock warning, show/hide password.
+- `/admin/users` is an app screen: it is listed in `frontend/nginx.conf` and `vite.config.ts` next to the other
+  app screens under `/admin/`, so it is not sent to Django admin.
+
 ## Security settings for a server
 
 Set these in `.env` when the app goes on a server:
@@ -342,3 +414,19 @@ Set these in `.env` when the app goes on a server:
 - `LOGIN_RATE` / `LOGIN_USER_RATE` (default `20/min`, `8/min`): limits on password attempts.
 - Keep `SEED_DEMO=0`. `seed_demo` refuses to run without `SEED_DEMO=1` or `--force`, because it adds demo data and resets role permissions.
 - Restrict `/admin/` (Django admin) to your office IP or a VPN in the outer web server.
+
+## Data-safety rules, purchase return print / e-way bill, production plan
+
+- Deleting a company, e-invoice or a document's ledger voucher is refused while records point at it (PROTECT).
+- HSN rates used by posted sales/purchase documents are frozen; new rates must start after the last posted date.
+- A party's ledger moves between Sundry Debtors and Sundry Creditors when its type changes (unless moved by hand).
+- Autopack bills are job-work bills when the customer sent those parts on a challan; manual invoices cannot use
+  stock that is packed for other packing lists. GST unit codes must be from the official UQC list.
+- IRN and e-way bill cancels recover a lost portal reply by asking the portal (`irn_status`: ACT / CNL).
+- Purchase return: `GET /api/purchase/returns/{id}/pdf/` (debit note when against a bill, else return challan);
+  e-way bill pre-filled from `GET /api/gst/eway-bills/prefill/?purchase_return=` (outward, sub type Others
+  "Purchase return", doc type challan; editable). A return with an active e-way bill cannot be cancelled.
+- Production plan S4009 (`/api/production/plan/?year=&month=&upto=`): schedule minus despatched, finished-store
+  stock and open work orders = to make; BOM explosion (semi-finished components exploded for their shortfall)
+  against free stock (not QC hold / rejection / rework) and open POs. `POST /api/production/plan/work-orders/`
+  makes draft work orders, one per process (job work per customer). Material shortage S4010: `/api/production/shortage/`.

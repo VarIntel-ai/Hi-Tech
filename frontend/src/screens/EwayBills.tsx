@@ -12,7 +12,7 @@ import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Notice,
-  PageHeader, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  PageHeader, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced, useParamState,
 } from '../components/ui'
 import { date, dateTime, money } from '../format'
 import { CancelDialog, MODES, VehicleDialog } from './EwayBill'
@@ -34,7 +34,7 @@ export function EwayBillList() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useParamState('status')
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gst/eway-bills', debounced, status],
@@ -107,9 +107,10 @@ export function EwayBillEditor() {
 
   const doc = useQuery({ queryKey: ['/gst/eway-bills', id], queryFn: () => api<EwayBillDoc>(`/gst/eway-bills/${id}/`), enabled: !isNew })
   const invoiceId = params.get('invoice')
+  const returnId = params.get('purchase_return')
   const prefill = useQuery({
-    queryKey: ['/gst/eway-bills/prefill', invoiceId],
-    queryFn: () => api<Form>(`/gst/eway-bills/prefill/${qs({ invoice: invoiceId ?? '' })}`),
+    queryKey: ['/gst/eway-bills/prefill', invoiceId, returnId],
+    queryFn: () => api<Form>(`/gst/eway-bills/prefill/${qs({ invoice: invoiceId ?? '', purchase_return: returnId ?? '' })}`),
     enabled: isNew,
   })
   useEffect(() => { if (doc.data) setForm({ ...doc.data }) }, [doc.data])

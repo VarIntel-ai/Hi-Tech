@@ -39,6 +39,11 @@ PARTY_CATEGORIES = [
 ]
 
 ROLES = {
+    "Administrator": {
+        "view": ["auth.user", "auth.group", "core.*", "masters.*"],
+        "add": ["auth.user", "core.financialyear", "core.numberseries"],
+        "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
+    },
     "Billing clerk": {
         "view": ["masters.*", "sales.*", "despatch.*", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
         "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
@@ -66,37 +71,42 @@ ROLES = {
     },
     "Purchase": {
         "view": ["masters.*", "purchase.*", "gate.gateentry", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
-        "add": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party"],
-        "change": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party"],
-        "delete": ["purchase.purchaseorder"],
+        "add": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party", "purchase.indent", "purchase.indentline",
+                "purchase.purchasereturn", "purchase.purchasereturnline"],
+        "change": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party", "purchase.indent", "purchase.indentline",
+                   "purchase.purchasereturn", "purchase.purchasereturnline"],
+        "delete": ["purchase.purchaseorder", "purchase.indent", "purchase.purchasereturn"],
         "custom": [],
     },
     "Purchase head": {
         "view": ["masters.*", "purchase.*", "gate.gateentry", "inventory.stockmovement", "accounts.openitem",
                  "core.numberseries", "core.financialyear"],
-        "add": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party", "masters.suppliergroup", "masters.partycategory"],
-        "change": ["purchase.purchaseorder", "purchase.purchaseorderline", "masters.party", "masters.suppliergroup", "masters.partycategory"],
+        "add": ["purchase.purchaseorder", "purchase.purchaseorderline", "purchase.indent", "purchase.indentline",
+                "purchase.purchasereturn", "purchase.purchasereturnline", "masters.party", "masters.suppliergroup", "masters.partycategory"],
+        "change": ["purchase.purchaseorder", "purchase.purchaseorderline", "purchase.indent", "purchase.indentline",
+                   "purchase.purchasereturn", "purchase.purchasereturnline", "masters.party", "masters.suppliergroup", "masters.partycategory"],
         "delete": ["purchase.purchaseorder"],
-        "custom": ["purchase.authorise_purchaseorder", "purchase.cancel_purchaseorder", "masters.approve_party"],
+        "custom": ["purchase.authorise_purchaseorder", "purchase.cancel_purchaseorder", "masters.approve_party",
+                   "purchase.approve_indent", "purchase.cancel_indent", "purchase.post_purchasereturn", "purchase.cancel_purchasereturn"],
     },
     "Gate & stores": {
-        "view": ["masters.*", "gate.*", "sales.customerorder", "sales.customerorderline", "inventory.*",
+        "view": ["purchase.indent", "purchase.indentline", "masters.*", "gate.*", "sales.customerorder", "sales.customerorderline", "inventory.*",
                  "purchase.purchaseorder", "purchase.purchaseorderline", "purchase.materialreceipt",
                  "purchase.materialreceiptline", "core.numberseries", "core.financialyear"],
-        "add": ["gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
+        "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
                 "inventory.stockissue", "inventory.stockissueline"],
-        "change": ["gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
+        "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
                    "inventory.stockissue", "inventory.stockissueline"],
         "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue"],
         "custom": [],
     },
     "Stores in-charge": {
-        "view": ["masters.*", "gate.*", "sales.*", "purchase.purchaseorder", "purchase.purchaseorderline",
+        "view": ["purchase.indent", "purchase.indentline", "masters.*", "gate.*", "sales.*", "purchase.purchaseorder", "purchase.purchaseorderline",
                  "purchase.materialreceipt", "purchase.materialreceiptline", "inventory.*",
                  "core.numberseries", "core.financialyear"],
-        "add": ["gate.gateentry", "gate.jobworkreceipt", "inventory.stockmovement", "purchase.materialreceipt",
+        "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "inventory.stockmovement", "purchase.materialreceipt",
                 "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
-        "change": ["gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
+        "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
                    "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
         "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge"],
         "custom": ["inventory.post_stockissue", "inventory.cancel_stockissue", "inventory.post_itemmerge", "inventory.cancel_itemmerge",
@@ -104,28 +114,28 @@ ROLES = {
                    "purchase.authorise_materialreceipt", "purchase.cancel_materialreceipt"],
     },
     "Production": {
-        "view": ["masters.*", "production.*", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
-        "add": ["production.workorder", "production.workorderline", "production.productionentry", "production.productionline"],
-        "change": ["production.workorder", "production.workorderline", "production.productionentry", "production.productionline"],
+        "view": ["purchase.indent", "purchase.indentline", "masters.*", "production.*", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
+        "add": ["purchase.indent", "purchase.indentline", "production.workorder", "production.workorderline", "production.productionentry", "production.productionline"],
+        "change": ["purchase.indent", "purchase.indentline", "production.workorder", "production.workorderline", "production.productionentry", "production.productionline"],
         "delete": ["production.workorder", "production.productionentry"],
         "custom": ["production.post_productionentry"],
     },
     "Production head": {
-        "view": ["masters.*", "production.*", "inventory.stockmovement", "sales.customerorder", "sales.customerorderline",
+        "view": ["purchase.indent", "purchase.indentline", "masters.*", "production.*", "inventory.stockmovement", "sales.customerorder", "sales.customerorderline",
                  "core.numberseries", "core.financialyear"],
-        "add": ["production.*"],
-        "change": ["production.*"],
+        "add": ["purchase.indent", "purchase.indentline", "production.*"],
+        "change": ["purchase.indent", "purchase.indentline", "production.*"],
         "delete": ["production.workorder", "production.productionentry", "production.bom", "production.machine",
                    "production.operator", "production.shift", "production.reason"],
         "custom": ["production.approve_workorder", "production.close_workorder", "production.post_productionentry",
                    "production.cancel_productionentry", "production.approve_bom"],
     },
     "Quality": {
-        "view": ["masters.*", "production.*", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
-        "add": ["production.inspection", "production.inspectionplan", "production.inspectionparameter"],
+        "view": ["purchase.incominginspection", "purchase.materialreceipt", "purchase.materialreceiptline", "masters.*", "production.*", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
+        "add": ["purchase.incominginspection", "production.inspection", "production.inspectionplan", "production.inspectionparameter"],
         "change": ["production.inspectionplan", "production.inspectionparameter"],
         "delete": ["production.inspection", "production.inspectionplan"],
-        "custom": ["production.approve_inspectionplan", "production.decide_inspection"],
+        "custom": ["purchase.cancel_incominginspection", "production.approve_inspectionplan", "production.decide_inspection"],
     },
     "Master data": {
         "view": ["masters.*", "core.*"],
@@ -238,7 +248,8 @@ class Command(BaseCommand):
         fy = FinancialYear.objects.filter(company=company, name="2026-27").first()
         if fy is None:
             return
-        for doc_type, code, name in ((DocType.STOCK_ISSUE, "NRI", "Non-returnable issue"), (DocType.ITEM_MERGE, "IM", "Item merging")):
+        for doc_type, code, name in ((DocType.STOCK_ISSUE, "NRI", "Non-returnable issue"), (DocType.ITEM_MERGE, "IM", "Item merging"),
+                                     (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return")):
             NumberSeries.objects.get_or_create(
                 company=company, financial_year=fy, doc_type=doc_type, code=code,
                 defaults={"name": name, "prefix": f"{code}/26-27/", "is_default": True})

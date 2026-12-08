@@ -11,7 +11,7 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
+  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, useParty, useSeries } from './common'
@@ -26,9 +26,10 @@ export function MaterialReceiptList() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
+  const [status, setStatus] = useParamState('status')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status ? '' : firstOfMonth())
+  const [to, setTo] = useState(status ? '' : today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
   const list = useQuery({

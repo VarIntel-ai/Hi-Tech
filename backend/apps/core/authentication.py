@@ -15,6 +15,18 @@ def token_expired(token):
 class ExpiringTokenAuthentication(TokenAuthentication):
     """A login lasts AUTH_TOKEN_HOURS; after that the user signs in again."""
 
+    ALLOWED_WHILE_TEMPORARY = ("/api/auth/me/", "/api/auth/change-password/", "/api/auth/logout/")
+
+    def authenticate(self, request):
+        result = super().authenticate(request)
+        if result is not None:
+            from .models import UserSecurity
+
+            if (request.path not in self.ALLOWED_WHILE_TEMPORARY
+                    and UserSecurity.objects.filter(user=result[0], must_change_password=True).exists()):
+                raise exceptions.PermissionDenied("Change your temporary password first.")
+        return result
+
     def authenticate_credentials(self, key):
         user, token = super().authenticate_credentials(key)
         if token_expired(token):

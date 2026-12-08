@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { RiFileExcel2Line, RiPrinterLine, RiTimeLine } from '@remixicon/react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { Item, Party, PendingChallanRow } from '../../api/types'
 import { Lookup } from '../../components/Lookup'
@@ -22,16 +22,20 @@ function exportCsv(rows: PendingChallanRow[]) {
 
 /** Party and item wise pending job work challans (legacy "F57 Pending Report"). */
 export function PendingChallans() {
-  const [from, setFrom] = useState('2026-04-01')
+  const [params] = useSearchParams()
+  // A pending report has no start date: an old challan that is still open is exactly what it is for, and the home
+  // screen counts every open challan whatever its age.
+  const [from, setFrom] = useState('')
   const [to, setTo] = useState(today())
-  const [party, setParty] = useState<number | null>(null)
+  const [party, setParty] = useState<number | null>(params.get('party') ? Number(params.get('party')) : null)
+  const [minAge, setMinAge] = useState(params.get('min_age') ?? '')
   const [item, setItem] = useState<number | null>(null)
   const [show, setShow] = useState('pending')
   const report = useQuery({
     queryKey: ['pending-challans', from, to, party, item, show],
     queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ from, to, party, item, show })}`),
   })
-  const rows = report.data ?? []
+  const rows = useMemo(() => (report.data ?? []).filter((r) => !minAge || r.age_days >= Number(minAge)), [report.data, minAge])
 
   // Group by party, then item, with totals, like the old printed report.
   const groups = useMemo(() => {
@@ -65,6 +69,7 @@ export function PendingChallans() {
           </div>
           <Select aria-label="Show" className="w-36" value={show} onChange={setShow}
             options={[{ value: 'pending', label: 'Pending' }, { value: 'complete', label: 'Complete' }, { value: 'all', label: 'All' }]} />
+          <InlineField label="Age at least"><TextInput type="number" className="w-24" value={minAge} onChange={setMinAge} suffix="days" aria-label="Minimum age in days" /></InlineField>
         </FilterBar>
         <div className="no-print border-b border-stroke-soft-200 px-5 py-3">
           <HintText>Dispatches on posted sales invoices to the same party for the same item are set against the oldest challan first. Under GST, material received for job work must go back within one year; challans older than 300 days are highlighted.</HintText>

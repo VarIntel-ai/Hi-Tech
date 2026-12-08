@@ -62,7 +62,9 @@ def _plain(message):
 
 
 def _has_company(model):
-    return any(f.name == "company" for f in model._meta.get_fields())
+    # Only a model's own company column counts. A reverse relation also called "company" (State, which companies point
+    # at) must not, or every state choice would be limited to the company's own state.
+    return any(f.name == "company" and f.concrete for f in model._meta.get_fields())
 
 
 class CompanyScopedViewSet(viewsets.ModelViewSet):

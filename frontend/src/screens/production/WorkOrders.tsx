@@ -11,7 +11,7 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
-  Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -25,9 +25,10 @@ export function WorkOrderList() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
+  const [status, setStatus] = useParamState('status')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status ? '' : firstOfMonth())
+  const [to, setTo] = useState(status ? '' : today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
   const list = useQuery({

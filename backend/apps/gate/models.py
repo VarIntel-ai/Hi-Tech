@@ -49,7 +49,7 @@ class GateEntry(models.Model):
         BUNDLE = "BDL", "Bundle"
         LOOSE = "LSE", "Loose"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
@@ -113,7 +113,7 @@ class JobWorkReceipt(models.Model):
         AUTHORISED = "A", "Authorised"
         CANCELLED = "X", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)

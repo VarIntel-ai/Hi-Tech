@@ -3,7 +3,7 @@
  * screens the way they are used to (type the code in the menu search).
  */
 import {
-  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal,
+  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine,
 } from '@remixicon/react'
 
 export interface MenuItem {
@@ -49,11 +49,15 @@ export const MENU: MenuGroup[] = [
     label: 'Purchase',
     items: [
       { code: 'S1014S', label: 'Suppliers (vendor master)', path: '/purchase/suppliers', icon: RiBuilding2Line, perm: 'masters.view_party' },
+      { code: 'S2001', label: 'Indents (material requests)', path: '/purchase/indents', icon: RiFileList3Line, perm: 'purchase.view_indent' },
+      { code: 'S2002', label: 'Pending indents', path: '/purchase/pending-indents', icon: RiListCheck2, perm: 'purchase.view_purchaseorder' },
       { code: 'S2029', label: 'Purchase / job orders', path: '/purchase/orders', icon: RiShoppingBag3Line, perm: 'purchase.view_purchaseorder' },
       { code: 'S2021', label: 'Purchase order approval', path: '/purchase/approval', icon: RiCheckDoubleLine, perm: 'purchase.authorise_purchaseorder' },
       { code: 'S3003', label: 'Material receipt (MRN)', path: '/purchase/receipts', icon: RiInboxArchiveLine, perm: 'purchase.view_materialreceipt' },
+      { code: 'S3004', label: 'Incoming inspection', path: '/purchase/incoming-inspection', icon: RiShieldCheckLine, perm: 'purchase.view_incominginspection' },
       { code: 'S7051', label: 'Pending MRN for bill pass', path: '/purchase/pending-mrn', icon: RiFileList2Line, perm: 'purchase.view_materialreceipt' },
       { code: 'S7048', label: 'Purchase bills (GST)', path: '/purchase/bills', icon: RiReceiptLine, perm: 'purchase.view_purchasebill' },
+      { code: 'S7049', label: 'Purchase returns / debit notes', path: '/purchase/returns', icon: RiArrowGoBackLine, perm: 'purchase.view_purchasereturn' },
     ],
   },
   {
@@ -81,7 +85,9 @@ export const MENU: MenuGroup[] = [
   {
     label: 'Production',
     items: [
+      { code: 'S4009', label: 'Production plan', path: '/production/plan', icon: RiCalendarScheduleLine, perm: 'production.view_workorder' },
       { code: 'S4001', label: 'Work orders', path: '/production/work-orders', icon: RiHammerLine, perm: 'production.view_workorder' },
+      { code: 'S4010', label: 'Material shortage', path: '/production/shortage', icon: RiStackLine, perm: 'production.view_workorder' },
       { code: 'S4004', label: 'Production entry', path: '/production/entries', icon: RiToolsLine, perm: 'production.view_productionentry' },
       { code: 'S4005', label: 'Production register', path: '/production/register', icon: RiFileList2Line, perm: 'production.view_productionentry' },
       { code: 'S4015', label: 'Plan vs actual', path: '/production/plan-vs-actual', icon: RiBarChart2Line, perm: 'production.view_workorder' },
@@ -130,6 +136,7 @@ export const MENU: MenuGroup[] = [
     label: 'Administration',
     items: [
       { code: 'S9001', label: 'Company settings', path: '/admin/company', icon: RiBuilding2Line, perm: 'core.change_company' },
+      { code: 'S9002', label: 'Users & roles', path: '/admin/users', icon: RiUserSettingsLine, perm: 'auth.view_user' },
       { code: 'S1027', label: 'Number series', path: '/admin/series', icon: RiListOrdered2, perm: 'core.view_numberseries' },
       { code: 'S9020', label: 'Financial years & date locking', path: '/admin/years', icon: RiCalendarScheduleLine, perm: 'core.view_financialyear' },
       { code: 'S8016', label: 'Audit log', path: '/admin/audit', icon: RiHistoryLine, perm: 'core.view_auditlog' },

@@ -11,7 +11,7 @@ import {
   type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref,
   type TdHTMLAttributes, type ThHTMLAttributes,
 } from 'react'
-import { Link, type LinkProps } from 'react-router-dom'
+import { Link, useSearchParams, type LinkProps } from 'react-router-dom'
 import * as Alert from '../alignui/alert'
 import * as AButton from '../alignui/button'
 import * as ACheckbox from '../alignui/checkbox'
@@ -409,7 +409,7 @@ export function Th({ align, className, children, ...rest }: ThHTMLAttributes<HTM
   return (
     <th
       className={cn(
-        'whitespace-nowrap bg-bg-weak-50 px-3 py-2 text-left text-paragraph-xs font-normal text-text-sub-600 first:rounded-l-lg last:rounded-r-lg',
+        'whitespace-nowrap bg-bg-weak-50 px-3 py-2 text-left text-paragraph-xs font-semibold text-text-sub-600 first:rounded-l-lg last:rounded-r-lg',
         align === 'right' && 'text-right',
         align === 'center' && 'text-center',
         className,
@@ -576,6 +576,13 @@ export function ReasonDialog({ title, onSubmit, onClose, busy }: { title: string
 }
 
 /* ------------------------------------------------------------------- hooks */
+
+/** useState whose first value comes from the URL (?name=), so a home-screen tile can open a list already filtered. */
+export function useParamState(name: string, fallback = ''): [string, (v: string) => void] {
+  const [params] = useSearchParams()
+  const [value, setValue] = useState(params.get(name) ?? fallback)
+  return [value, setValue]
+}
 
 export function useDebounced<T>(value: T, ms = 400): T {
   const [debounced, setDebounced] = useState(value)

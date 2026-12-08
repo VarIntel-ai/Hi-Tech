@@ -95,10 +95,19 @@ def cancel_irn(einv: EInvoice, reason_code="2", remarks="Cancelled", *, user=Non
         if einv.ewb_active:
             cancel_ewb(einv, reason_code=2, remarks=remarks, user=user)
         gstin = einv.company.gstin
+        provider = get_provider()
         try:
-            result = get_provider().cancel_irn(gstin, einv.irn, reason_code, remarks)
+            result = provider.cancel_irn(gstin, einv.irn, reason_code, remarks)
         except ProviderError as exc:
-            raise ValidationError(f"The e-invoice portal did not cancel the IRN: {exc}")
+            # The reply to an earlier attempt may have been lost after the portal cancelled it: ask the portal.
+            try:
+                status = provider.irn_status(gstin, einv.irn)
+            except ProviderError:
+                status = None
+            if status != "CNL":
+                raise ValidationError(f"The e-invoice portal did not cancel the IRN: {exc}")
+            result = {"Irn": einv.irn, "recovered": True, "error": str(exc)[:300]}
+            logger.warning("IRN %s was already cancelled on the portal; recorded as cancelled", einv.irn)
         einv.response = {**einv.response, "cancel": result}
     einv.status = EInvoice.Status.CANCELLED
     einv.cancelled_at = timezone.now()
@@ -143,11 +152,18 @@ def generate_ewb(einv: EInvoice, *, distance, trans_mode="1", vehicle_no="", tra
         "TransDocDt": trans_doc_date.strftime("%d/%m/%Y") if trans_doc_date else "",
         "VehNo": vehicle_no, "VehType": "R" if vehicle_no else "",
     }
+    provider = get_provider()
     try:
-        result = get_provider().generate_ewb(einv.company.gstin, einv.irn, details)
+        result = provider.generate_ewb(einv.company.gstin, einv.irn, details)
     except ProviderError as exc:
-        audit.record("EWAYBILL", einv.document, user=user, changes={"result": "error", "error": str(exc)})
-        raise ValidationError(f"E-way bill not generated: {exc}")
+        from .ewaybill import _recover
+
+        # A lost reply or a retry: the portal may already hold an e-way bill for this IRN. Use it, never make a second.
+        result = _recover(provider.find_ewb_by_irn, einv.company.gstin, einv.irn)
+        if result is None:
+            audit.record("EWAYBILL", einv.document, user=user, changes={"result": "error", "error": str(exc)})
+            raise ValidationError(f"E-way bill not generated: {exc}")
+        audit.record("EWAYBILL", einv.document, user=user, changes={"result": "recovered", "ewb_no": result.ewb_no, "error": str(exc)})
     einv.ewb_no, einv.ewb_date, einv.ewb_valid_until = result.ewb_no, result.ewb_date, result.valid_until
     einv.ewb_vehicle_no, einv.ewb_cancelled_at = vehicle_no, None
     einv.response = {**einv.response, "ewb": result.raw}
@@ -161,10 +177,18 @@ def cancel_ewb(einv: EInvoice, *, reason_code=2, remarks="", user=None):
         raise ValidationError("There is no active e-way bill to cancel.")
     if einv.ewb_date and timezone.now() - einv.ewb_date > CANCEL_WINDOW:
         raise ValidationError("The e-way bill is more than 24 hours old and cannot be cancelled on the portal.")
+    provider = get_provider()
     try:
-        result = get_provider().cancel_ewb(einv.company.gstin, einv.ewb_no, int(reason_code), remarks or EWB_CANCEL_REASONS.get(int(reason_code), ""))
+        result = provider.cancel_ewb(einv.company.gstin, einv.ewb_no, int(reason_code), remarks or EWB_CANCEL_REASONS.get(int(reason_code), ""))
     except ProviderError as exc:
-        raise ValidationError(f"E-way bill not cancelled: {exc}")
+        # A lost reply: if the portal no longer has an active e-way bill for this IRN, it was cancelled.
+        try:
+            still_active = provider.find_ewb_by_irn(einv.company.gstin, einv.irn)
+        except ProviderError:
+            still_active = True
+        if still_active:
+            raise ValidationError(f"E-way bill not cancelled: {exc}")
+        result = {"ewbNo": einv.ewb_no, "recovered": True, "error": str(exc)[:300]}
     einv.ewb_cancelled_at = timezone.now()
     einv.response = {**einv.response, "ewb_cancel": result}
     einv.save()

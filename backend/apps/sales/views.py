@@ -30,9 +30,14 @@ class DocumentFilter(django_filters.FilterSet):
 
 
 class InvoiceFilter(DocumentFilter):
+    ewb = django_filters.CharFilter(method="filter_ewb", help_text="missing = posted invoices without a live e-way bill")
+
     class Meta:
         model = SalesInvoice
         fields = ["status", "party", "invoice_type", "series", "order"]
+
+    def filter_ewb(self, qs, name, value):
+        return services.without_eway_bill(qs) if value == "missing" else qs
 
 
 class NoteFilter(DocumentFilter):

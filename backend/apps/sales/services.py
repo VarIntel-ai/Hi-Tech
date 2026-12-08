@@ -5,6 +5,7 @@ allocates the document number and books stock, the accounting voucher and the
 receivable in one transaction.
 """
 
+from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
@@ -21,10 +22,26 @@ from apps.inventory.models import StockMovement, stock_on_hand
 from apps.masters.models import Party, PartyItem
 
 from . import tax
-from .models import DocStatus, InvoiceType, JobWorkReturn, SalesInvoice, SalesNote
+
+ZERO = Decimal(0)
+from .models import DocStatus, InvoiceType, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
 
 K = LedgerAccount.SystemKey
 NEEDS_GSTIN = {InvoiceType.B2B, InvoiceType.SEZ_WITH_PAY, InvoiceType.SEZ_WITHOUT_PAY, InvoiceType.DEEMED_EXPORT}
+
+
+def without_eway_bill(invoices):
+    """Posted invoices that still have no live e-way bill: nothing on the e-invoice, no stand-alone
+    e-way bill, and no e-invoice still waiting in the queue (the worker will bring that one)."""
+    from apps.gst.models import EInvoice, EwayBill
+
+    covered = EwayBill.objects.filter(status=EwayBill.Status.GENERATED, cancelled_at__isnull=True, invoice__isnull=False).values("invoice_id")
+    return (
+        invoices.filter(status=DocStatus.POSTED)
+        .exclude(einvoice__ewb_no__gt="", einvoice__ewb_cancelled_at__isnull=True)
+        .exclude(einvoice__status=EInvoice.Status.PENDING)
+        .exclude(pk__in=covered)
+    )
 
 
 def allocate_job_work(invoice):
@@ -206,6 +223,8 @@ def _validate_common(doc, doc_type):
         raise ValidationError("This document is already posted or cancelled.")
     doc.financial_year = FinancialYear.for_date(doc.company, doc.date)
     doc.financial_year.check_date(doc.date)
+    if doc.series.doc_type == doc_type:
+        doc.series = NumberSeries.in_year(doc.series, doc.financial_year)
     if doc.series.doc_type != doc_type or doc.series.financial_year_id != doc.financial_year.pk:
         raise ValidationError({"series": f"Choose a {DocType(doc_type).label.lower()} series for {doc.financial_year.name}."})
     if not doc.lines.exists():
@@ -310,15 +329,20 @@ def post_invoice(invoice, *, user=None, request=None):
 
     invoice.number = NumberSeries.allocate(invoice.series_id)
 
-    # Stock issue
+    # Stock issue; stock packed for other customers' packing lists is not free to bill
     for line in invoice.lines.select_related("item"):
         if not line.item.is_stocked:
             continue
         if not company.allow_negative_stock:
-            available = stock_on_hand(line.item, invoice.location, lock=True)
-            if available < line.qty:
+            from apps.despatch.models import reserved_stock
+
+            on_hand = stock_on_hand(line.item, invoice.location, lock=True)
+            held = reserved_stock(line.item, invoice.location, exclude_invoice=invoice)
+            if on_hand - held < line.qty:
+                packed = f" ({held} of it is packed for other invoices)" if held else ""
                 raise ValidationError(
-                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {available} available, {line.qty} needed."
+                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {on_hand} on hand{packed}, "
+                    f"{line.qty} needed."
                 )
         StockMovement.objects.create(
             company=company, item=line.item, location=invoice.location, date=invoice.date, qty_out=line.qty,
@@ -455,6 +479,48 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
     return invoice
 
 
+def _gives_parts_back(note):
+    """A rejection credit note on a job work invoice: the customer's parts are with us again."""
+    return (note.returns_stock and note.against_invoice_id is not None
+            and JobWorkReturn.objects.filter(invoice_id=note.against_invoice_id).exists())
+
+
+QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.SHORT)
+
+
+def _check_credit_note(note, inv):
+    """A credit note can't give back more than the invoice: in value, and for returns / short supply in quantity per item."""
+    if inv is None:
+        if note.reason in QTY_REASONS:
+            raise ValidationError({"against_invoice": "Pick the invoice the goods were billed on."})
+        return
+    earlier = inv.notes.filter(status=DocStatus.POSTED, note_type=SalesNote.NoteType.CREDIT).exclude(pk=note.pk)
+    credited = earlier.aggregate(t=Sum("grand_total"))["t"] or ZERO
+    if credited + note.grand_total > inv.grand_total:
+        left = max(inv.grand_total - credited, ZERO)
+        raise ValidationError(f"Credit notes would exceed invoice {inv.number}: only {left} of {inv.grand_total} is left to credit.")
+    if note.reason not in QTY_REASONS:
+        return
+    billed = defaultdict(lambda: ZERO)
+    for row in inv.lines.values("item_id").annotate(q=Sum("qty")):
+        billed[row["item_id"]] = row["q"] or ZERO
+    taken = defaultdict(lambda: ZERO)
+    for row in SalesNoteLine.objects.filter(note__in=earlier.filter(reason__in=QTY_REASONS)).values("item_id").annotate(q=Sum("qty")):
+        taken[row["item_id"]] = row["q"] or ZERO
+    mine = defaultdict(lambda: ZERO)
+    codes = {}
+    for line in note.lines.select_related("item"):
+        mine[line.item_id] += line.qty
+        codes[line.item_id] = line.item.code
+    for item_id, qty in mine.items():
+        if item_id not in billed:
+            raise ValidationError(f"{codes[item_id]} is not on invoice {inv.number}.")
+        room = billed[item_id] - taken[item_id]
+        if qty > room:
+            raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id]}, and {taken[item_id]} is already "
+                                  f"credited; only {max(room, ZERO)} can come back.")
+
+
 @transaction.atomic
 def post_note(note, *, user=None, request=None):
     note = SalesNote.objects.select_for_update().select_related("company__state", "party", "series").get(pk=note.pk)
@@ -470,10 +536,8 @@ def post_note(note, *, user=None, request=None):
         raise ValidationError({"location": "Choose the location that receives the returned goods."})
     recalculate(note)
     _check_einvoice_rates(note)
-    if inv is not None and note.note_type == SalesNote.NoteType.CREDIT:
-        credited = inv.notes.filter(status=DocStatus.POSTED, note_type="CN").aggregate(t=Sum("grand_total"))["t"] or 0
-        if credited + note.grand_total > inv.grand_total:
-            raise ValidationError("Credit notes would exceed the value of the original invoice.")
+    if note.note_type == SalesNote.NoteType.CREDIT:
+        _check_credit_note(note, inv)
 
     company, party = note.company, note.party
     note.number = NumberSeries.allocate(note.series_id)
@@ -510,6 +574,8 @@ def post_note(note, *, user=None, request=None):
     note.posted_at = timezone.now()
     note.save()
     _maybe_queue_einvoice(note, note=note)
+    if _gives_parts_back(note):
+        refresh_job_work_drafts(company, party.pk)
     audit.record("POST", note, user=user, request=request, changes={"number": note.number, "total": str(note.grand_total)})
     return note
 
@@ -522,6 +588,13 @@ def cancel_note(note, *, reason, user=None, request=None):
     if not reason:
         raise ValidationError({"reason": "Give a reason for cancelling."})
     note.financial_year.check_date(note.date)
+    if _gives_parts_back(note):
+        rebilled = JobWorkReturn.objects.filter(
+            invoice__status=DocStatus.POSTED, invoice__date__gte=note.date, invoice__party_id=note.party_id,
+            receipt_line__in=note.against_invoice.job_work_returns.values("receipt_line"),
+        ).exclude(invoice_id=note.against_invoice_id).select_related("invoice").first()
+        if rebilled:
+            raise ValidationError(f"The returned parts are already billed again on invoice {rebilled.invoice.number}. Cancel that first.")
     _cancel_einvoice(note)
     cancel_open_items(note)
     cancel_voucher(note.voucher)
@@ -537,5 +610,7 @@ def cancel_note(note, *, reason, user=None, request=None):
     note.cancelled_at = timezone.now()
     note.cancel_reason = reason[:200]
     note.save()
+    if _gives_parts_back(note):
+        refresh_job_work_drafts(note.company, note.party_id)
     audit.record("CANCEL", note, user=user, request=request, changes={"reason": reason})
     return note

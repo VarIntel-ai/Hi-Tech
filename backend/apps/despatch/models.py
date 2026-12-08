@@ -29,7 +29,7 @@ def _active_packing(qs):
 class MonthlySchedule(models.Model):
     """A customer's monthly schedule: quantity per item per day, plus two months tentative."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="schedules")
     year = models.PositiveSmallIntegerField(validators=[MinValueValidator(2000), MaxValueValidator(2100)])
     month = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(12)])
@@ -68,7 +68,7 @@ class MonthlyScheduleLine(models.Model):
 class DeliveryInstruction(models.Model):
     """The customer's delivery instructions (DI) for one day. Keyed by party and date, as in the old screen."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="delivery_instructions")
     date = models.DateField()
     remarks = models.CharField(max_length=300, blank=True)
@@ -126,7 +126,7 @@ class PackingList(models.Model):
         REEL = "REEL", "Reel"
         LOOSE = "LOOSE", "Loose"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
@@ -202,10 +202,12 @@ def order_line_balance(order_line, exclude_packing=None):
     return order_line.qty - order_line.invoiced_qty() - packed_unbilled_qty(order_line, exclude_packing)
 
 
-def reserved_stock(item, location, exclude_packing=None):
+def reserved_stock(item, location, exclude_packing=None, exclude_invoice=None):
     """Stock held by packing lists that are not yet invoiced (the invoice issues the stock)."""
     qs = _active_packing(PackingLine.objects.filter(item=item, packing_list__location=location)).filter(
         Q(invoice__isnull=True) | Q(invoice__status=DocStatus.DRAFT))
     if exclude_packing is not None:
         qs = qs.exclude(packing_list=exclude_packing)
+    if exclude_invoice is not None:
+        qs = qs.exclude(invoice=exclude_invoice)
     return qs.aggregate(q=Sum("qty"))["q"] or ZERO

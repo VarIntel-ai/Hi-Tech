@@ -152,3 +152,40 @@ class StandaloneEwayBillTests(test_jobwork_invoice.JobWorkInvoiceTests):
         self.assertEqual(call.call_args[0][1:3], ("POST", "/gst/compliance/e-way-bill/consignor/bill"))
         self.assertEqual(result.ewb_no, "331001234567")
         self.assertEqual(result.valid_until.day, 7)
+
+
+class LostReplyTests(StandaloneEwayBillTests):
+    """The portal made the e-way bill but our side never heard back."""
+
+    test_job_work_invoice_prefill_and_generate = test_checks_before_sending = test_service_hsn_item_reuses_last_goods_hsn = None
+    test_cancelling_invoice_cancels_its_eway_bill = test_old_bill_cannot_be_cancelled = None
+    test_challan_from_party_and_permissions = test_sandbox_generate_bill = None
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_lost_reply_is_recovered_not_made_twice(self):
+        from apps.gst.providers import MockProvider, ProviderError
+
+        real = MockProvider.generate_bill
+        made = []
+
+        def lose_reply(provider, gstin, body):
+            made.append(real(provider, gstin, body))
+            raise ProviderError("Could not reach the GST provider: timed out")
+
+        inv = self._posted_job_work_invoice()
+        draft = self._draft_from(inv)
+        with mock.patch.object(MockProvider, "generate_bill", autospec=True, side_effect=lose_reply):
+            res = self.client.post(f"/api/gst/eway-bills/{draft['id']}/generate/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["status"], res.data["ewb_no"]), ("GENERATED", made[0].ewb_no))
+
+        # A plain failure with nothing on the portal still fails
+        other = self._draft_from(inv, doc_no="X-1")
+        with mock.patch.object(MockProvider, "generate_bill", autospec=True, side_effect=ProviderError("timed out")):
+            res = self.client.post(f"/api/gst/eway-bills/{other['id']}/generate/")
+        self.assertEqual(res.status_code, 400)

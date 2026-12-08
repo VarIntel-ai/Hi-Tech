@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom'
 import { api, downloadJson, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
 
@@ -118,7 +118,8 @@ interface AgeingRow {
 
 export function Outstanding() {
   const [asOn, setAsOn] = useState(today())
-  const [side, setSide] = useState<'R' | 'P'>('R')
+  const [sideParam] = useParamState('side', 'R')
+  const [side, setSide] = useState<'R' | 'P'>(sideParam === 'P' ? 'P' : 'R')
   const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
   const rows = ageing.data ?? []
   const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)

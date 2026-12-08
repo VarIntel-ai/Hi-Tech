@@ -355,8 +355,7 @@ class PackingListSerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         fy = FinancialYear.for_date(validated["company"], validated["date"])
         fy.check_date(validated["date"])
-        if validated["series"].financial_year_id != fy.pk:
-            raise serializers.ValidationError({"series": f"Choose a series for financial year {fy.name}."})
+        validated["series"] = NumberSeries.in_year(validated["series"], fy)
         validated["financial_year"] = fy
         validated["number"] = NumberSeries.allocate(validated["series"].pk)
         packing = PackingList.objects.create(**validated)

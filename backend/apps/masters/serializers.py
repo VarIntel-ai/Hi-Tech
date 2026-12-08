@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import transaction
 from rest_framework import serializers
 
@@ -10,6 +12,16 @@ class UomSerializer(CompanyScopedSerializer):
     class Meta:
         model = Uom
         fields = ["id", "code", "name", "gst_uqc", "decimals"]
+
+    def validate_gst_uqc(self, value):
+        from .models import GST_UQC
+
+        value = (value or "").strip().upper()
+        if value not in GST_UQC:
+            raise serializers.ValidationError(
+                "Not a GST unit code. Common ones: NOS (numbers), PCS (pieces), KGS (kilograms), LTR (litres), "
+                "MTR (metres), SET (sets), BOX (boxes), OTH (others).")
+        return value
 
 
 class HsnRateSerializer(serializers.ModelSerializer):
@@ -56,13 +68,57 @@ class HsnSerializer(CompanyScopedSerializer):
     @transaction.atomic
     def update(self, instance, validated):
         rates = validated.pop("rates", None)
+        if rates is not None:
+            self._check_history(instance, rates)
         instance = super().update(instance, validated)
         if rates is not None:
-            instance.rates.all().delete()
-            HsnRate.objects.bulk_create(
-                HsnRate(hsn=instance, **{k: v for k, v in r.items() if k != "id"}) for r in rates
-            )
+            wanted = {r["effective_from"]: r for r in rates}
+            instance.rates.exclude(effective_from__in=list(wanted)).delete()
+            for when, r in wanted.items():
+                HsnRate.objects.update_or_create(
+                    hsn=instance, effective_from=when,
+                    defaults={"gst_rate": r["gst_rate"], "cess_rate": r.get("cess_rate", 0)},
+                )
         return instance
+
+    @staticmethod
+    def _check_history(hsn, rates):
+        """Rates already used by a posted document are history: they cannot be changed, removed or back-dated into."""
+        used_until = hsn_used_until(hsn)
+        if used_until is None:
+            return
+        fmt = used_until.strftime("%d-%m-%Y")
+        sent = {r["effective_from"]: r for r in rates}
+        for old in hsn.rates.filter(effective_from__lte=used_until):
+            new = sent.get(old.effective_from)
+            if new is None or Decimal(new["gst_rate"]) != old.gst_rate or Decimal(new.get("cess_rate", 0) or 0) != old.cess_rate:
+                raise serializers.ValidationError({"rates": (
+                    f"The {old.gst_rate}% rate from {old.effective_from:%d-%m-%Y} is already used on posted documents "
+                    f"(up to {fmt}). Keep it, and add a new rate from a later date instead.")})
+        old_dates = set(hsn.rates.values_list("effective_from", flat=True))
+        for when in sent:
+            if when not in old_dates and when <= used_until:
+                raise serializers.ValidationError({"rates": (
+                    f"A new rate must start after {fmt}: documents up to that date are already posted with the old rate.")})
+
+
+def hsn_used_until(hsn):
+    """Latest date of a posted (or later cancelled) sales or purchase document with an item of this HSN."""
+    from django.db.models import Max
+
+    from apps.purchase.models import BillStatus, PurchaseBillLine, PurchaseReturnLine
+    from apps.sales.models import DocStatus, SalesInvoiceLine, SalesNoteLine
+
+    dates = [
+        SalesInvoiceLine.objects.filter(item__hsn=hsn).exclude(invoice__status=DocStatus.DRAFT).aggregate(d=Max("invoice__date"))["d"],
+        SalesNoteLine.objects.filter(item__hsn=hsn).exclude(note__status=DocStatus.DRAFT).aggregate(d=Max("note__date"))["d"],
+        PurchaseReturnLine.objects.filter(item__hsn=hsn).exclude(ret__status=BillStatus.DRAFT).aggregate(d=Max("ret__date"))["d"],
+    ]
+    bills = PurchaseBillLine.objects.filter(item__hsn=hsn).exclude(bill__status=BillStatus.DRAFT)
+    agg = bills.aggregate(a=Max("bill__date"), b=Max("bill__bill_date"))
+    dates += [agg["a"], agg["b"]]
+    dates = [d for d in dates if d]
+    return max(dates) if dates else None
 
 
 class LocationSerializer(CompanyScopedSerializer):
@@ -80,7 +136,7 @@ class ItemSerializer(CompanyScopedSerializer):
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
-            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "needs_inspection", "is_active",
+            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "is_active",
         ]
 
 

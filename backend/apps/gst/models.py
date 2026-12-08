@@ -19,11 +19,11 @@ class EInvoice(models.Model):
         FAILED = "FAILED", "Failed"
         CANCELLED = "CANCELLED", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     invoice = models.OneToOneField(
-        "sales.SalesInvoice", null=True, blank=True, on_delete=models.CASCADE, related_name="einvoice"
+        "sales.SalesInvoice", null=True, blank=True, on_delete=models.PROTECT, related_name="einvoice"
     )
-    note = models.OneToOneField("sales.SalesNote", null=True, blank=True, on_delete=models.CASCADE, related_name="einvoice")
+    note = models.OneToOneField("sales.SalesNote", null=True, blank=True, on_delete=models.PROTECT, related_name="einvoice")
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     irn = models.CharField(max_length=64, blank=True)
     ack_no = models.CharField(max_length=20, blank=True)
@@ -83,8 +83,10 @@ class EwayBill(models.Model):
     TRANSACTION_TYPES = [(1, "Regular"), (2, "Bill to - ship to"), (3, "Bill from - dispatch from"), (4, "Combination of 2 and 3")]
     MODES = [("1", "Road"), ("2", "Rail"), ("3", "Air"), ("4", "Ship")]
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     invoice = models.ForeignKey("sales.SalesInvoice", null=True, blank=True, on_delete=models.PROTECT, related_name="eway_bills")
+    purchase_return = models.ForeignKey("purchase.PurchaseReturn", null=True, blank=True, on_delete=models.PROTECT,
+                                        related_name="eway_bills", help_text="Goods going back to a supplier")
     party = models.ForeignKey("masters.Party", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
 

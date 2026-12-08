@@ -36,7 +36,7 @@ class CustomerOrder(models.Model):
         CLOSED = "C", "Closed"
         CANCELLED = "X", "Cancelled"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
@@ -93,7 +93,7 @@ class CustomerOrderLine(models.Model):
 class TaxDocument(models.Model):
     """Fields shared by invoices and debit/credit notes."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16, blank=True, help_text="Allocated when the document is posted")
@@ -116,7 +116,7 @@ class TaxDocument(models.Model):
     round_off = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     grand_total = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     remarks = models.CharField(max_length=300, blank=True)
-    voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

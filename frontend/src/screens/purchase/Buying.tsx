@@ -1,0 +1,606 @@
+import {
+  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiPrinterLine, RiSaveLine, RiSearchLine,
+  RiShieldCheckLine, RiShoppingBag3Line, RiStopCircleLine, RiTruckLine,
+} from '@remixicon/react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { api, openFile, qs, type Page } from '../../api/client'
+import type { Item, Location, NumberSeries, Party } from '../../api/types'
+import { useSession } from '../../auth/session'
+import { Lookup } from '../../components/Lookup'
+import {
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Modal,
+  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+} from '../../components/ui'
+import { date, money, qty, today } from '../../format'
+import { SupplierStrip, sumTax, TotalsList, useParty } from './common'
+
+function useSeries(docType: string) {
+  return useQuery({ queryKey: ['/number-series', docType], queryFn: () => api<NumberSeries[]>(`/number-series/?doc_type=${docType}&is_active=true`) })
+}
+const defaultSeries = (s?: NumberSeries[]) => s?.find((x) => x.is_default)?.id ?? s?.[0]?.id ?? null
+
+/** Shared save / action / delete plumbing for a document with lines. */
+function useDoc<T extends { id: number; status: string }>(base: string, path: string, id: string | undefined, blank: Partial<T>) {
+  const isNew = id === 'new'
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [form, setForm] = useState<Partial<T>>(blank)
+  const doc = useQuery({ queryKey: [base, id], queryFn: () => api<T>(`${base}/${id}/`), enabled: !isNew })
+  useEffect(() => { if (doc.data) setForm({ ...doc.data }) }, [doc.data])
+  const done = (d: T) => { queryClient.invalidateQueries({ queryKey: [base] }); queryClient.setQueryData([base, String(d.id)], d); setForm({ ...d }) }
+  const save = useMutation({
+    mutationFn: (body: unknown) => api<T>(isNew ? `${base}/` : `${base}/${id}/`, { method: isNew ? 'POST' : 'PATCH', json: body }),
+    onSuccess: (d) => { done(d); if (isNew) navigate(`${path}/${d.id}`, { replace: true }) },
+  })
+  const act = useMutation({
+    mutationFn: ({ action, body }: { action: string; body?: unknown }) => api<T>(`${base}/${id}/${action}/`, { method: 'POST', json: body ?? {} }),
+    onSuccess: done,
+  })
+  const remove = useMutation({
+    mutationFn: () => api(`${base}/${id}/`, { method: 'DELETE' }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: [base] }); navigate(path) },
+  })
+  const status = isNew ? 'D' : doc.data?.status ?? 'D'
+  return { isNew, form, setForm, doc, save, act, remove, status, error: save.error ?? act.error ?? remove.error ?? doc.error }
+}
+
+// ================================================================= indent
+
+const PRIORITIES = [{ value: 'N', label: 'Normal' }, { value: 'U', label: 'Urgent' }]
+const INDENT_STATUS = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]
+
+interface IndentLine { id?: number; item: number | null; item_code?: string; item_name?: string; uom?: string; qty: string; required_by: string | null; purpose: string; ordered_qty?: string }
+interface Indent {
+  id: number; series: number | null; number: string; date: string; department: string; requested_by_name: string; required_by: string | null
+  priority: string; priority_display: string; remarks: string; status: string; status_display: string; approved_by_name: string; cancel_reason: string
+  created_by_name: string; orders: { id: number; number: string; date: string; party_name: string; status: string }[]; lines: IndentLine[]
+}
+interface PendingIndentLine {
+  indent_line: number; indent: number; indent_number: string; indent_date: string; department: string; priority: string; item: number; item_code: string
+  item_name: string; uom: string; qty: string; ordered_qty: string; balance_qty: string; required_by: string | null; overdue: boolean; purpose: string
+  stock: string; last_rate: string
+}
+
+export function IndentList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/purchase/indents', debounced, status, page],
+    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader title="Indents" code="S2001" icon={RiFileList3Line}
+        description="A department asks for material. Once approved, purchase makes orders from it and it closes when everything is ordered.">
+        {can('purchase.view_purchaseorder') && <ButtonLink icon={RiShoppingBag3Line} to="/purchase/pending-indents">Pending indents</ButtonLink>}
+        {can('purchase.add_indent') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/indents/new">New indent</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, department, item" aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <Select aria-label="Status" className="w-48" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={INDENT_STATUS} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Department</Th><Th>Asked by</Th><Th>Items</Th><Th>Needed by</Th><Th>Priority</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/purchase/indents/${r.id}`)}>
+                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.department}</Td><Td>{r.requested_by_name}</Td>
+                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td><Td className="whitespace-nowrap">{date(r.required_by)}</Td>
+                  <Td>{r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal'}</Td>
+                  <Td><StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiFileList3Line}>No indents yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="indents" />}
+      </Card>
+    </div>
+  )
+}
+
+const blankIndentLine = (): IndentLine => ({ item: null, qty: '', required_by: null, purpose: '' })
+
+export function IndentEditor() {
+  const { id } = useParams()
+  const { can } = useSession()
+  const series = useSeries('IN')
+  const d = useDoc<Indent>('/purchase/indents', '/purchase/indents', id, {
+    date: today(), department: '', requested_by_name: '', required_by: null, priority: 'N', remarks: '', lines: [blankIndentLine()],
+  })
+  const { form, setForm, status } = d
+  const [closing, setClosing] = useState<'' | 'cancel' | 'close'>('')
+  const lines = form.lines ?? []
+  const editable = status === 'D' && (d.isNew ? can('purchase.add_indent') : can('purchase.change_indent'))
+  const set = (patch: Partial<Indent>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<IndentLine>) => set({ lines: lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  const err = (name: string) => fieldError(d.save.error, name)
+
+  if (!d.isNew && d.doc.isLoading) return <Loading />
+  const body = () => ({
+    series: form.series ?? defaultSeries(series.data), date: form.date, department: form.department, requested_by_name: form.requested_by_name,
+    required_by: form.required_by || null, priority: form.priority, remarks: form.remarks,
+    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', required_by: l.required_by || null, purpose: l.purpose })),
+  })
+  return (
+    <div>
+      <PageHeader title={d.isNew ? 'New indent' : `Indent ${form.number ?? ''}`} code="S2001" icon={RiFileList3Line}
+        badge={!d.isNew && <StatusBadge status={status === 'A' ? 'P' : status} label={(form.status_display ?? '').toLowerCase()} />}>
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/indents">Back</ButtonLink>
+        {editable && <Button icon={RiSaveLine} tone={d.isNew ? 'primary' : 'neutral'} disabled={d.save.isPending} onClick={() => d.save.mutate(body())}>Save</Button>}
+        {!d.isNew && status === 'D' && can('purchase.approve_indent') && (
+          <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
+            onClick={async () => { if (editable) await d.save.mutateAsync(body()); d.act.mutate({ action: 'approve' }) }}>Approve</Button>
+        )}
+        {status === 'A' && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiShoppingBag3Line} to="/purchase/pending-indents">Make purchase order</ButtonLink>}
+        {!d.isNew && status === 'D' && can('purchase.delete_indent') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this indent?') && d.remove.mutate()}>Delete</Button>}
+        {status === 'A' && can('purchase.cancel_indent') && <Button icon={RiStopCircleLine} onClick={() => setClosing('close')}>Close (stop ordering)</Button>}
+        {(status === 'D' || (status === 'A' && !(form.orders ?? []).length)) && !d.isNew && can('purchase.cancel_indent') &&
+          <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing('cancel')}>Cancel</Button>}
+      </PageHeader>
+      <ErrorBanner error={d.error} />
+      {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}</Notice>}
+      {status === 'C' && <Notice tone="success" className="mb-4">Closed{form.cancel_reason ? `: ${form.cancel_reason}` : ' — everything on it has been ordered'}.</Notice>}
+      {status === 'A' && <Notice tone="information" className="mb-4">Approved by {form.approved_by_name}. Purchase can now order it.</Notice>}
+      <Card title="Indent">
+        <FormGrid as="fieldset" disabled={!editable}>
+          <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
+          <Field label="Department" required error={err('department')} hint="Plating, maintenance, stores, office…">
+            <TextInput value={form.department ?? ''} onChange={(v) => set({ department: v })} maxLength={60} />
+          </Field>
+          <Field label="Asked by" error={err('requested_by_name')}><TextInput value={form.requested_by_name ?? ''} onChange={(v) => set({ requested_by_name: v })} maxLength={60} /></Field>
+          <Field label="Needed by" error={err('required_by')}><TextInput type="date" value={form.required_by ?? ''} onChange={(v) => set({ required_by: v || null })} /></Field>
+          <Field label="Priority"><Select value={form.priority ?? 'N'} onChange={(v) => set({ priority: v })} options={PRIORITIES} /></Field>
+          <Field label="Remarks" wide><TextInput value={form.remarks ?? ''} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
+        </FormGrid>
+      </Card>
+      <Card title="Items" className="mt-4" flush actions={editable && <Button icon={RiAddLine} onClick={() => set({ lines: [...lines, blankIndentLine()] })}>Add item</Button>}>
+        <div className="p-2">
+          {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
+          <Table dense>
+            <thead><tr><Th>Item</Th><Th align="right">Quantity</Th><Th>Needed by</Th><Th>Purpose</Th>{!d.isNew && status !== 'D' && <Th align="right">Ordered</Th>}<Th /></tr></thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={i}>
+                  <Td className="min-w-72"><Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v })} disabled={!editable} aria-label="Item" /></Td>
+                  <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} disabled={!editable} aria-label="Quantity" suffix={l.uom} /></Td>
+                  <Td><TextInput type="date" className="w-40" value={l.required_by ?? ''} onChange={(v) => setLine(i, { required_by: v || null })} disabled={!editable} aria-label="Needed by" /></Td>
+                  <Td><TextInput value={l.purpose} onChange={(v) => setLine(i, { purpose: v })} disabled={!editable} aria-label="Purpose" maxLength={200} /></Td>
+                  {!d.isNew && status !== 'D' && <Td align="right" className="tabular-nums">{qty(l.ordered_qty)}</Td>}
+                  <Td>{editable && lines.length > 1 && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+      {(form.orders ?? []).length > 0 && (
+        <Card title="Purchase orders made from this indent" className="mt-4" flush>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Order</Th><Th>Date</Th><Th>Supplier</Th><Th>Status</Th></tr></thead>
+              <tbody>
+                {form.orders!.map((o) => (
+                  <tr key={o.id}><Td strong><Link to={`/purchase/orders/${o.id}`}>{o.number}</Link></Td><Td>{date(o.date)}</Td><Td>{o.party_name}</Td><Td><StatusBadge status={o.status} /></Td></tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+      )}
+      {closing && <ReasonDialog title={closing === 'close' ? `Close indent ${form.number}` : `Cancel indent ${form.number}`} busy={d.act.isPending}
+        onClose={() => setClosing('')} onSubmit={(reason) => d.act.mutate({ action: closing, body: { reason } }, { onSuccess: () => setClosing('') })} />}
+    </div>
+  )
+}
+
+/** Approved indent lines still to be ordered; pick some and a supplier to make a draft purchase order. */
+export function PendingIndents() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [picked, setPicked] = useState<Record<number, string>>({})
+  const [party, setParty] = useState<number | null>(null)
+  const [department, setDepartment] = useState('')
+  const debounced = useDebounced(department, 300)
+  const series = useSeries('PO')
+  const pending = useQuery({
+    queryKey: ['/purchase/indents/pending-lines', debounced],
+    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department: debounced })}`),
+  })
+  const make = useMutation({
+    mutationFn: () => api<{ id: number }>('/purchase/indents/make-order/', {
+      method: 'POST',
+      json: { party, series: defaultSeries(series.data), date: today(), lines: Object.entries(picked).map(([k, v]) => ({ indent_line: Number(k), qty: v })) },
+    }),
+    onSuccess: (po) => navigate(`/purchase/orders/${po.id}`),
+  })
+  const rows = pending.data ?? []
+  const count = Object.keys(picked).length
+  return (
+    <div>
+      <PageHeader title="Pending indents" code="S2002" icon={RiShoppingBag3Line}
+        description="Approved indents not yet fully ordered. Tick the lines one supplier will supply and make a draft purchase order; rates come from the last order.">
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/indents">Indents</ButtonLink>
+      </PageHeader>
+      <ErrorBanner error={pending.error ?? make.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput className="w-56" placeholder="Department" aria-label="Department" value={department} onChange={setDepartment} />
+          {can('purchase.add_purchaseorder') && <>
+            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
+              display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" /></div>
+            <Button tone="primary" icon={RiShoppingBag3Line} disabled={!party || !count || make.isPending} onClick={() => make.mutate()}>
+              Make purchase order{count ? ` (${count})` : ''}
+            </Button>
+          </>}
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th /><Th>Indent</Th><Th>Department</Th><Th>Item</Th><Th align="right">Asked</Th><Th align="right">Ordered</Th><Th align="right">To order</Th><Th align="right">In stock</Th><Th align="right">Last rate</Th><Th>Needed by</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const on = r.indent_line in picked
+                return (
+                  <Tr key={r.indent_line} selected={on}>
+                    <Td><Checkbox label="" checked={on} onChange={(v) => setPicked((p) => {
+                      const next = { ...p }
+                      if (v) next[r.indent_line] = r.balance_qty; else delete next[r.indent_line]
+                      return next
+                    })} /></Td>
+                    <Td strong className="whitespace-nowrap"><Link to={`/purchase/indents/${r.indent}`}>{r.indent_number}</Link>{r.priority === 'U' && <span className="ml-2"><StatusBadge status="X" label="urgent" /></span>}</Td>
+                    <Td>{r.department}</Td>
+                    <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
+                    <Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
+                    <Td align="right" className="tabular-nums">{qty(r.ordered_qty)}</Td>
+                    <Td align="right">{on
+                      ? <TextInput className="ml-auto w-24" align="right" inputMode="decimal" value={picked[r.indent_line]} onChange={(v) => setPicked((p) => ({ ...p, [r.indent_line]: v }))} aria-label="Quantity to order" />
+                      : <span className="tabular-nums">{qty(r.balance_qty)}</span>}</Td>
+                    <Td align="right" className="tabular-nums">{qty(r.stock)}</Td>
+                    <Td align="right" className="tabular-nums">{r.last_rate ? money(r.last_rate) : '—'}</Td>
+                    <Td className={r.overdue ? 'whitespace-nowrap font-medium text-error-base' : 'whitespace-nowrap'}>{date(r.required_by)}</Td>
+                  </Tr>
+                )
+              })}
+              {!pending.isLoading && rows.length === 0 && <EmptyRow colSpan={10} icon={RiShoppingBag3Line}>Nothing waiting to be ordered.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+      <HintText className="mt-3">The order opens as a draft: check the rates, then send it for approval as usual. An order can't be approved for more than the indent asked.</HintText>
+    </div>
+  )
+}
+
+// ================================================================= incoming inspection
+
+interface PendingIncoming {
+  mrn_line: number; receipt: number; receipt_number: string; receipt_date: string; party_name: string; item_code: string; item_name: string; uom: string
+  received_qty: string; pending_qty: string; store: string; qc_store: string; age_days: number
+}
+interface Inspection {
+  id: number; receipt: number; receipt_number: string; party_name: string; item_code: string; item_name: string; date: string; accepted_qty: string
+  rejected_qty: string; reject_reason_name: string; report_no: string; remarks: string; status: string; status_display: string; inspected_by_name: string
+}
+
+export function IncomingInspections() {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState<PendingIncoming | null>(null)
+  const [page, setPage] = useState(1)
+  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/') })
+  const done = useQuery({
+    queryKey: ['/purchase/incoming-inspections', 'done', page],
+    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`),
+    placeholderData: keepPreviousData,
+  })
+  const cancel = useMutation({
+    mutationFn: (id: number) => api(`/purchase/incoming-inspections/${id}/cancel/`, { method: 'POST', json: {} }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['/purchase/incoming-inspections'] }),
+  })
+  const rows = pending.data ?? []
+  return (
+    <div>
+      <PageHeader title="Incoming inspection" code="S3004" icon={RiShieldCheckLine}
+        description="Purchased items marked 'needs inspection' wait in the QC store after the receipt. Accepted quantity goes to the receiving store, rejected quantity to the rejection store.">
+        <ButtonLink icon={RiArrowGoBackLine} to="/purchase/returns/new">Return rejected material</ButtonLink>
+      </PageHeader>
+      <ErrorBanner error={pending.error ?? done.error ?? cancel.error} />
+      <Card title="Waiting for inspection" flush>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Receipt</Th><Th>Date</Th><Th>Supplier</Th><Th>Item</Th><Th align="right">Received</Th><Th align="right">Waiting</Th><Th>Goes to</Th><Th align="right">Days</Th><Th /></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.mrn_line}>
+                  <Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
+                  <Td>{r.party_name}</Td><Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
+                  <Td align="right" className="tabular-nums">{qty(r.received_qty)}</Td><Td align="right" strong className="tabular-nums">{qty(r.pending_qty)} {r.uom}</Td>
+                  <Td muted>{r.qc_store} → {r.store}</Td>
+                  <Td align="right" className={r.age_days > 3 ? 'font-medium text-error-base tabular-nums' : 'tabular-nums'}>{r.age_days}</Td>
+                  <Td align="right">{can('purchase.add_incominginspection') && <Button size="xsmall" tone="primary" icon={RiShieldCheckLine} onClick={() => setOpen(r)}>Inspect</Button>}</Td>
+                </Tr>
+              ))}
+              {!pending.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiShieldCheckLine}>Nothing waiting for inspection.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+      <Card title="Inspections done" className="mt-4" flush>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Date</Th><Th>Receipt</Th><Th>Supplier</Th><Th>Item</Th><Th align="right">Accepted</Th><Th align="right">Rejected</Th><Th>Reason</Th><Th>Report</Th><Th>By</Th><Th>Status</Th><Th /></tr></thead>
+            <tbody>
+              {(done.data?.results ?? []).map((r) => (
+                <Tr key={r.id}>
+                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td>{r.party_name}</Td>
+                  <Td>{r.item_code}</Td><Td align="right" className="tabular-nums">{qty(r.accepted_qty)}</Td><Td align="right" className="tabular-nums">{qty(r.rejected_qty)}</Td>
+                  <Td>{r.reject_reason_name}</Td><Td>{r.report_no}</Td><Td muted>{r.inspected_by_name}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
+                  <Td align="right">{r.status === 'P' && can('purchase.cancel_incominginspection') &&
+                    <IconButton icon={RiCloseCircleLine} label="Cancel inspection" onClick={() => confirm('Cancel this inspection? The quantity goes back to the QC store.') && cancel.mutate(r.id)} />}</Td>
+                </Tr>
+              ))}
+              {done.data?.results.length === 0 && <EmptyRow colSpan={11} icon={RiShieldCheckLine}>No inspections yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {done.data && <Pager page={page} count={done.data.count} hasPrev={Boolean(done.data.previous)} hasNext={Boolean(done.data.next)} onPage={setPage} noun="inspections" />}
+      </Card>
+      {open && <InspectDialog line={open} onClose={() => setOpen(null)} />}
+    </div>
+  )
+}
+
+function InspectDialog({ line, onClose }: { line: PendingIncoming; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [f, setF] = useState({ date: today(), accepted_qty: line.pending_qty, rejected_qty: '0', reject_reason: null as number | null, report_no: '', remarks: '' })
+  const save = useMutation({
+    mutationFn: () => api('/purchase/incoming-inspections/inspect/', { method: 'POST', json: { ...f, mrn_line: line.mrn_line } }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['/purchase/incoming-inspections'] }); onClose() },
+  })
+  const err = (n: string) => fieldError(save.error, n)
+  const rejecting = Number(f.rejected_qty || 0) > 0
+  return (
+    <Modal title={`Inspect ${line.item_code}`} description={`${line.receipt_number} · ${line.party_name} · ${qty(line.pending_qty)} ${line.uom} waiting`}
+      icon={RiShieldCheckLine} onClose={onClose}
+      footer={<><Button onClick={onClose}>Back</Button><Button tone="primary" icon={RiCheckLine} disabled={save.isPending} onClick={() => save.mutate()}>Save inspection</Button></>}>
+      <ErrorBanner error={save.error && !err('date') && !err('reject_reason') ? save.error : null} />
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Date" error={err('date')}><TextInput type="date" value={f.date} onChange={(v) => setF({ ...f, date: v })} /></Field>
+        <Field label="Report no."><TextInput value={f.report_no} onChange={(v) => setF({ ...f, report_no: v })} maxLength={30} /></Field>
+        <Field label="Accepted"><TextInput align="right" inputMode="decimal" value={f.accepted_qty} onChange={(v) => setF({ ...f, accepted_qty: v })} suffix={line.uom} /></Field>
+        <Field label="Rejected"><TextInput align="right" inputMode="decimal" value={f.rejected_qty} onChange={(v) => setF({ ...f, rejected_qty: v })} suffix={line.uom} /></Field>
+        {rejecting && <Field label="Rejection reason" required error={err('reject_reason')} full>
+          <Lookup<{ id: number; code: string; name: string }> endpoint="/production/reasons/" params={{ kind: 'R' }} value={f.reject_reason}
+            display={(r) => `${r.code} - ${r.name}`} onChange={(v) => setF({ ...f, reject_reason: v })} />
+        </Field>}
+        <Field label="Remarks" full><TextInput value={f.remarks} onChange={(v) => setF({ ...f, remarks: v })} maxLength={300} /></Field>
+      </div>
+      <HintText className="mt-3">You can inspect part now and the rest later. Rejected material can then be sent back with a purchase return.</HintText>
+    </Modal>
+  )
+}
+
+// ================================================================= purchase return
+
+const RETURN_STATUS = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
+
+interface ReturnLine {
+  id?: number; mrn_line: number | null; mrn_number?: string; item: number | null; item_code?: string; item_name?: string; uom?: string
+  location: number | null; location_code?: string; qty: string; rate: string; discount_pct: string; taxable_value?: string
+  cgst_amount?: string; sgst_amount?: string; igst_amount?: string; cess_amount?: string; line_total?: string; gst_rate?: string
+}
+interface PurchaseReturn {
+  id: number; series: number | null; number: string; date: string; status: string; status_display: string; party: number | null; party_code: string
+  party_name: string; bill: number | null; bill_no: string; bill_date: string | null; reason: string; transporter: string; vehicle_no: string; remarks: string
+  taxable_value: string; cgst_amount: string; sgst_amount: string; igst_amount: string; cess_amount: string; grand_total: string; cancel_reason: string
+  voucher_lines: { code: string; account: string; debit: string; credit: string }[]; lines: ReturnLine[]
+}
+interface Returnable {
+  mrn_line: number; receipt_number: string; receipt_date: string; item: number; item_code: string; item_name: string; uom: string; rate: string
+  location: number; location_code: string; returnable_qty: string; billed_qty: string
+}
+
+export function PurchaseReturnList() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const [page, setPage] = useState(1)
+  const debounced = useDebounced(search, 300)
+  const list = useQuery({
+    queryKey: ['/purchase/returns', debounced, status, page],
+    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    placeholderData: keepPreviousData,
+  })
+  const rows = list.data?.results ?? []
+  return (
+    <div>
+      <PageHeader title="Purchase returns" code="S7049" icon={RiArrowGoBackLine}
+        description="Material sent back to a supplier. Against a passed bill it also makes a debit note that reduces what we owe the supplier.">
+        {can('purchase.add_purchasereturn') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/returns/new">New return</ButtonLink>}
+      </PageHeader>
+      <ErrorBanner error={list.error} />
+      <Card flush>
+        <FilterBar>
+          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, supplier, bill no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <Select aria-label="Status" className="w-40" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={RETURN_STATUS} />
+        </FilterBar>
+        <div className="p-2">
+          <Table>
+            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Supplier</Th><Th>Against bill</Th><Th>Reason</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.id} onClick={() => navigate(`/purchase/returns/${r.id}`)}>
+                  <Td strong>{r.number || '—'}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name}</Td>
+                  <Td>{r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>}</Td>
+                  <Td>{r.reason}</Td><Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
+                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
+                </Tr>
+              ))}
+              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={7} icon={RiArrowGoBackLine}>No purchase returns yet.</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="returns" />}
+      </Card>
+    </div>
+  )
+}
+
+export function PurchaseReturnEditor() {
+  const { id } = useParams()
+  const { can } = useSession()
+  const series = useSeries('PR')
+  const d = useDoc<PurchaseReturn>('/purchase/returns', '/purchase/returns', id, {
+    date: today(), party: null, bill: null, reason: '', transporter: '', vehicle_no: '', remarks: '', lines: [],
+  })
+  const { form, setForm, status } = d
+  const [cancelling, setCancelling] = useState(false)
+  const [fileError, setFileError] = useState<unknown>(null)
+  const lines = form.lines ?? []
+  const editable = status === 'D' && (d.isNew ? can('purchase.add_purchasereturn') : can('purchase.change_purchasereturn'))
+  const party = useParty(form.party)
+  const set = (patch: Partial<PurchaseReturn>) => setForm((f) => ({ ...f, ...patch }))
+  const setLine = (i: number, patch: Partial<ReturnLine>) => set({ lines: lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  const err = (name: string) => fieldError(d.save.error, name)
+  const returnable = useQuery({
+    queryKey: ['/purchase/returns/returnable', form.party],
+    queryFn: () => api<Returnable[]>(`/purchase/returns/returnable/${qs({ party: form.party })}`),
+    enabled: editable && !!form.party,
+  })
+
+  if (!d.isNew && d.doc.isLoading) return <Loading />
+  const body = () => ({
+    series: form.series ?? defaultSeries(series.data), date: form.date, party: form.party, bill: form.bill || null, reason: form.reason,
+    transporter: form.transporter, vehicle_no: form.vehicle_no, remarks: form.remarks,
+    lines: lines.map((l) => ({ mrn_line: l.mrn_line, item: l.item, location: l.location, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
+  })
+  const add = (r: Returnable) => set({
+    lines: [...lines, { mrn_line: r.mrn_line, mrn_number: r.receipt_number, item: r.item, item_code: r.item_code, item_name: r.item_name, uom: r.uom,
+      location: r.location, location_code: r.location_code, qty: r.returnable_qty, rate: r.rate, discount_pct: '0' }],
+  })
+  const used = new Set(lines.map((l) => l.mrn_line))
+  const saved = !d.isNew && !!d.doc.data
+  return (
+    <div>
+      <PageHeader title={d.isNew ? 'New purchase return' : `Purchase return ${form.number || '(draft)'}`} code="S7049" icon={RiArrowGoBackLine}
+        badge={!d.isNew && <StatusBadge status={status} label={(form.status_display ?? '').toLowerCase()} />}>
+        <ButtonLink icon={RiArrowLeftLine} to="/purchase/returns">Back</ButtonLink>
+        {editable && <Button icon={RiSaveLine} tone={d.isNew ? 'primary' : 'neutral'} disabled={d.save.isPending} onClick={() => d.save.mutate(body())}>Save</Button>}
+        {!d.isNew && status === 'D' && can('purchase.post_purchasereturn') && (
+          <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
+            onClick={async () => { if (editable) await d.save.mutateAsync(body()); d.act.mutate({ action: 'post' }) }}>
+            {form.bill ? 'Post (stock out + debit note)' : 'Post (take out of stock)'}
+          </Button>
+        )}
+        {!d.isNew && status === 'D' && can('purchase.delete_purchasereturn') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
+        {!d.isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/returns/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={`/gst/eway-bills/new?purchase_return=${id}`}>E-way bill</ButtonLink>}
+        {status === 'P' && can('purchase.cancel_purchasereturn') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
+      </PageHeader>
+      <ErrorBanner error={d.error ?? fileError} />
+      {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}. The stock was put back{form.bill_no ? ' and the debit note reversed' : ''}.</Notice>}
+      {status === 'P' && <Notice tone="success" className="mb-4">Posted. The material is out of stock{form.bill_no ? `, and a debit note of ₹ ${money(form.grand_total)} reduces what we owe the supplier` : ''}.</Notice>}
+      <Card title="Return">
+        <FormGrid as="fieldset" disabled={!editable}>
+          <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
+          <Field label="Supplier" required error={err('party')}>
+            <Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={form.party ?? null} display={(p) => `${p.code} - ${p.name}`}
+              onChange={(v) => set({ party: v, bill: null, lines: [] })} disabled={!editable || saved} />
+          </Field>
+          <SupplierStrip party={party.data} />
+          <Field label="Against bill" error={err('bill')} hint="Pick the supplier's bill if the material is already billed: a debit note is made. Leave empty if it is not billed yet.">
+            <Lookup<{ id: number; number: string; bill_no: string; bill_date: string }> endpoint="/purchase/bills/" params={{ party: form.party ?? undefined, status: 'P' }}
+              value={form.bill ?? null} display={(b) => `${b.bill_no} · ${date(b.bill_date)} (${b.number})`} onChange={(v) => set({ bill: v })} disabled={!editable || !form.party} />
+          </Field>
+          <Field label="Reason" required error={err('reason')}><TextInput value={form.reason ?? ''} onChange={(v) => set({ reason: v })} maxLength={200} placeholder="Rejected in inspection, wrong grade…" /></Field>
+          <Field label="Transporter"><TextInput value={form.transporter ?? ''} onChange={(v) => set({ transporter: v })} maxLength={100} /></Field>
+          <Field label="Vehicle no."><TextInput value={form.vehicle_no ?? ''} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} maxLength={15} /></Field>
+          <Field label="Remarks" wide><TextInput value={form.remarks ?? ''} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
+        </FormGrid>
+      </Card>
+      <Card title="Items" className="mt-4" flush>
+        <div className="p-2">
+          {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
+          <Table dense>
+            <thead><tr><Th>Receipt</Th><Th>Item</Th><Th>From store</Th><Th align="right">Quantity</Th><Th align="right">Rate</Th><Th align="right">GST</Th><Th align="right">Amount</Th><Th /></tr></thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={i}>
+                  <Td strong>{l.mrn_number || '—'}</Td>
+                  <Td>{l.item_code} <span className="text-paragraph-xs text-text-sub-600">{l.item_name}</span></Td>
+                  <Td className="min-w-40"><Lookup<Location> endpoint="/masters/locations/" value={l.location} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => setLine(i, { location: v })} disabled={!editable} aria-label="Store" /></Td>
+                  <Td align="right"><TextInput className="ml-auto w-28" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} disabled={!editable} aria-label="Quantity" suffix={l.uom} /></Td>
+                  <Td align="right"><TextInput className="ml-auto w-28" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v })} disabled={!editable} aria-label="Rate" /></Td>
+                  <Td align="right" className="tabular-nums">{l.gst_rate != null ? `${Number(l.gst_rate)}%` : ''}</Td>
+                  <Td align="right" className="tabular-nums">{l.line_total ? money(l.line_total) : ''}</Td>
+                  <Td>{editable && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
+                </tr>
+              ))}
+              {lines.length === 0 && <EmptyRow colSpan={8} icon={RiArrowGoBackLine}>{form.party ? 'Pick receipt lines below.' : 'Choose the supplier first.'}</EmptyRow>}
+            </tbody>
+          </Table>
+        </div>
+      </Card>
+      {editable && form.party && (
+        <Card title="Received from this supplier" description="Accepted quantity still in hand that can go back." className="mt-4" flush>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Receipt</Th><Th>Date</Th><Th>Item</Th><Th>Store</Th><Th align="right">Can return</Th><Th align="right">Billed</Th><Th align="right">Rate</Th><Th /></tr></thead>
+              <tbody>
+                {(returnable.data ?? []).filter((r) => !used.has(r.mrn_line)).map((r) => (
+                  <Tr key={r.mrn_line}>
+                    <Td strong>{r.receipt_number}</Td><Td>{date(r.receipt_date)}</Td><Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
+                    <Td>{r.location_code}</Td><Td align="right" className="tabular-nums">{qty(r.returnable_qty)} {r.uom}</Td><Td align="right" className="tabular-nums">{qty(r.billed_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{money(r.rate)}</Td>
+                    <Td align="right"><Button size="xsmall" icon={RiAddLine} onClick={() => add(r)}>Add</Button></Td>
+                  </Tr>
+                ))}
+                {returnable.data?.length === 0 && <EmptyRow colSpan={8}>Nothing received from this supplier can be returned.</EmptyRow>}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+      )}
+      {!d.isNew && (
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <Card title="Totals">
+            <TotalsList rows={[['Taxable value', form.taxable_value], ['CGST', form.cgst_amount], ['SGST', form.sgst_amount], ['IGST', form.igst_amount],
+              ['Cess', form.cess_amount], ['GST', sumTax(form as PurchaseReturn)], ['Return value', form.grand_total, true]]} />
+          </Card>
+          {(form.voucher_lines ?? []).length > 0 && (
+            <Card title="Debit note entry" flush>
+              <div className="p-2">
+                <Table dense>
+                  <thead><tr><Th>Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th></tr></thead>
+                  <tbody>{form.voucher_lines!.map((v, i) => (
+                    <tr key={i}><Td>{v.account}</Td><Td align="right" className="tabular-nums">{Number(v.debit) ? money(v.debit) : ''}</Td><Td align="right" className="tabular-nums">{Number(v.credit) ? money(v.credit) : ''}</Td></tr>
+                  ))}</tbody>
+                </Table>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+      <HintText className="mt-3">
+        Not billed yet: the returned quantity simply won't be billed. Already billed: pick the bill, and only what is on that bill can come back on it.
+        GST follows the bill's rates.
+      </HintText>
+      {cancelling && <ReasonDialog title={`Cancel return ${form.number}`} busy={d.act.isPending} onClose={() => setCancelling(false)}
+        onSubmit={(reason) => d.act.mutate({ action: 'cancel', body: { reason } }, { onSuccess: () => setCancelling(false) })} />}
+    </div>
+  )
+}

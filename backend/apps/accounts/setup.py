@@ -59,13 +59,25 @@ def ensure_company_ledgers(company):
         )
 
 
+PARTY_GROUPS = ("Sundry Debtors", "Sundry Creditors")
+
+
 def ensure_party_ledger(party):
-    if party.ledger_id:
-        if party.ledger.name != party.name:
-            LedgerAccount.objects.filter(pk=party.ledger_id).update(name=party.name)
-        return party.ledger
-    ensure_company_ledgers(party.company)
     group_name = "Sundry Creditors" if party.party_type == "S" else "Sundry Debtors"
+    if party.ledger_id:
+        ledger = party.ledger
+        changes = {}
+        if ledger.name != party.name:
+            changes["name"] = party.name
+        # Follow a change of party type, unless someone moved the ledger to another group on purpose.
+        if ledger.group.name in PARTY_GROUPS and ledger.group.name != group_name:
+            changes["group"] = AccountGroup.objects.get(company=party.company, name=group_name)
+        if changes:
+            LedgerAccount.objects.filter(pk=ledger.pk).update(**changes)
+            for k, v in changes.items():
+                setattr(ledger, k, v)
+        return ledger
+    ensure_company_ledgers(party.company)
     group = AccountGroup.objects.get(company=party.company, name=group_name)
     code = f"P-{party.code}"[:20]
     ledger, _ = LedgerAccount.objects.get_or_create(

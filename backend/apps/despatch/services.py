@@ -221,8 +221,7 @@ def autopack(company, *, party, series, when, line_ids, user=None, request=None)
         raise ValidationError({"series": "Choose a sales invoice series."})
     fy = FinancialYear.for_date(company, when)
     fy.check_date(when)
-    if series.financial_year_id != fy.pk:
-        raise ValidationError({"series": f"Choose a series for financial year {fy.name}."})
+    series = NumberSeries.in_year(series, fy)
     lines = list(billable_packing_lines(company, party).select_for_update(of=("self",)).filter(pk__in=line_ids))
     if not lines or len(lines) != len(set(line_ids)):
         raise ValidationError({"lines": "Some packing lines are already billed, expired or belong to another customer. Reload and try again."})
@@ -234,8 +233,14 @@ def autopack(company, *, party, series, when, line_ids, user=None, request=None)
     ship_tos = {p.ship_to_id for p in packings}
     orders = {l.order_line.order for l in lines}
     order = next(iter(orders)) if len(orders) == 1 else None
+    # The customer's own parts sent in on job-work challans make this a job-work bill (annexure, place of supply).
+    from apps.gate.models import JobWorkReceipt, JobWorkReceiptLine
+
+    job_work = JobWorkReceiptLine.objects.filter(
+        receipt__company=company, receipt__party=party, item__in={l.item_id for l in lines},
+    ).exclude(receipt__status=JobWorkReceipt.Status.CANCELLED).exists()
     invoice = SalesInvoice.objects.create(
-        company=company, financial_year=fy, series=series, date=when, party=party,
+        company=company, financial_year=fy, series=series, date=when, party=party, job_work=job_work,
         invoice_type=sales_services.default_invoice_type(party), location=first.location,
         ship_to=first.ship_to if len(ship_tos) == 1 else None,
         order=order, customer_po_no=order.customer_po_no if order else "",
@@ -254,6 +259,8 @@ def autopack(company, *, party, series, when, line_ids, user=None, request=None)
     )
     PackingLine.objects.filter(pk__in=[l.pk for l in lines]).update(invoice=invoice)
     sales_services.recalculate(invoice)
+    if job_work:
+        sales_services.allocate_job_work(invoice)
     audit.record("CREATE", invoice, user=user, request=request,
                  changes={"autopack": [p.number for p in packings], "lines": len(lines)})
     return invoice

@@ -110,7 +110,7 @@ class EwayBillViewSet(CompanyScopedViewSet):
 
     @action(detail=False)
     def prefill(self, request):
-        """Part A filled in from a posted invoice (?invoice=) or a party (?party=), for a new e-way bill."""
+        """Part A filled in from a posted invoice (?invoice=), purchase return (?purchase_return=) or a party (?party=)."""
         company = self.get_company()
         p = request.query_params
         if p.get("invoice"):
@@ -118,6 +118,13 @@ class EwayBillViewSet(CompanyScopedViewSet):
             if invoice is None:
                 raise ValidationError({"invoice": "Unknown invoice."})
             data = ewaybill.prefill_from_invoice(invoice)
+        elif p.get("purchase_return"):
+            from apps.purchase.models import PurchaseReturn
+
+            ret = PurchaseReturn.objects.filter(company=company, pk=p["purchase_return"], status="P").first()
+            if ret is None:
+                raise ValidationError({"purchase_return": "Unknown or unposted purchase return."})
+            data = ewaybill.prefill_from_purchase_return(ret)
         else:
             party = Party.objects.filter(company=company, pk=p.get("party")).first() if p.get("party") else None
             data = ewaybill.prefill_from_party(company, party)

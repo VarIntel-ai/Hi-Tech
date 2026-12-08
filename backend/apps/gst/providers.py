@@ -14,6 +14,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
@@ -55,6 +56,11 @@ class Provider:
     def cancel_irn(self, gstin: str, irn: str, reason_code: str, remarks: str) -> dict:
         raise NotImplementedError
 
+    def irn_status(self, gstin: str, irn: str):
+        """The portal's status of an IRN: "ACT" (active), "CNL" (cancelled) or None when it cannot say.
+        Used when a cancel reply was lost."""
+        raise NotImplementedError
+
     def generate_ewb(self, gstin: str, irn: str, details: dict) -> EwbResult:
         """E-way bill for an invoice that already has an IRN. `details` uses the NIC
         field names: Distance, TransMode, TransId, TransName, TransDocNo, TransDocDt, VehNo, VehType."""
@@ -66,6 +72,14 @@ class Provider:
         raise NotImplementedError
 
     def cancel_ewb(self, gstin: str, ewb_no: str, reason_code: int, remarks: str) -> dict:
+        raise NotImplementedError
+
+    def find_bill(self, gstin: str, doc_type: str, doc_no: str):
+        """The active e-way bill already made for this document, or None. Used when a reply was lost."""
+        raise NotImplementedError
+
+    def find_ewb_by_irn(self, gstin: str, irn: str):
+        """The e-way bill already made for this IRN, or None."""
         raise NotImplementedError
 
     def update_vehicle(self, gstin: str, ewb_no: str, details: dict) -> EwbResult:
@@ -115,14 +129,40 @@ class MockProvider(Provider):
         return result
 
     def cancel_irn(self, gstin, irn, reason_code, remarks):
+        key = "mock-irn-cnl:" + irn
+        if cache.get(key):
+            raise ProviderError("9999: Invoice is not active")
+        cache.set(key, True, 7 * 24 * 3600)
         return {"Irn": irn, "CancelDate": timezone.now().strftime("%Y-%m-%d %H:%M:%S"), "mock": True}
+
+    def irn_status(self, gstin, irn):
+        return "CNL" if cache.get("mock-irn-cnl:" + irn) else "ACT"
+
+    # The portal side of the mock: what has been made, so duplicates and lookups behave like NIC.
+    @staticmethod
+    def _key(*parts):
+        return "mock-ewb:" + ":".join(str(p).upper() for p in parts)
+
+    def _remember(self, key, result):
+        cache.set(key, result, 7 * 24 * 3600)
+        cache.set(self._key("no", result.ewb_no), key, 7 * 24 * 3600)
 
     def generate_ewb(self, gstin, irn, details):
         if not details.get("VehNo") and not details.get("TransId"):
             raise ProviderError("4015: Either vehicle number or transporter id is required")
+        if cache.get(self._key(gstin, "irn", irn)):
+            raise ProviderError("4002: EwayBill is already generated for this IRN")
         now = timezone.now()
         ewb_no = str(random.randint(10**11, 10**12 - 1))
-        return EwbResult(ewb_no, now, _ewb_validity(now, details.get("Distance") or 100), {"mock": True, "EwbNo": ewb_no})
+        result = EwbResult(ewb_no, now, _ewb_validity(now, details.get("Distance") or 100), {"mock": True, "EwbNo": ewb_no})
+        self._remember(self._key(gstin, "irn", irn), result)
+        return result
+
+    def find_bill(self, gstin, doc_type, doc_no):
+        return cache.get(self._key(gstin, doc_type, doc_no))
+
+    def find_ewb_by_irn(self, gstin, irn):
+        return cache.get(self._key(gstin, "irn", irn))
 
     def generate_bill(self, gstin, body):
         items = body.get("itemList") or []
@@ -132,12 +172,20 @@ class MockProvider(Provider):
             raise ProviderError("E-way bill error 4008 (at least one item must have the HSN code of goods)")
         if body.get("transMode") == "1" and not body.get("vehicleNo") and not body.get("transporterId"):
             raise ProviderError("4015: Either vehicle number or transporter id is required")
+        key = self._key(gstin, body.get("docType", ""), body.get("docNo", ""))
+        if cache.get(key):
+            raise ProviderError("E-way bill error 604 (e-way bill already generated for this document)")
         now = timezone.now()
         ewb_no = str(random.randint(10**11, 10**12 - 1))
         valid = _ewb_validity(now, body.get("transDistance") or 100) if body.get("vehicleNo") else None
-        return EwbResult(ewb_no, now, valid, {"mock": True, "ewayBillNo": ewb_no})
+        result = EwbResult(ewb_no, now, valid, {"mock": True, "ewayBillNo": ewb_no})
+        self._remember(key, result)
+        return result
 
     def cancel_ewb(self, gstin, ewb_no, reason_code, remarks):
+        key = cache.get(self._key("no", ewb_no))
+        if key:
+            cache.delete(key)  # only active e-way bills are found again
         return {"ewayBillNo": ewb_no, "cancelDate": timezone.now().strftime("%d/%m/%Y %I:%M:%S %p"), "mock": True}
 
     def update_vehicle(self, gstin, ewb_no, details):

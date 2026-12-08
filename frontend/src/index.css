@@ -1,21 +1,62 @@
-@import '@fontsource-variable/inter';
+@import '@fontsource-variable/ibm-plex-sans';
 @import './alignui/theme.css';
 
 @layer base {
   :root {
-    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
     --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color-scheme: light;
   }
   .dark {
     color-scheme: dark;
   }
+  /* Home screen: three surface weights (ink for the one hero tile, tint for the customer parts tile, paper for the
+     rest), one blue for data marks, and amber kept for "late" and "low". Dark mode has its own steps, not a flip. */
+  :root {
+    --dash-ink-a: #0a1238;
+    --dash-ink-b: #2443c9;
+    --dash-ink-glow: rgb(122 152 255 / 0.42);
+    --dash-ink-shadow: rgb(36 67 201 / 0.55);
+    --dash-paper: #ffffff;
+    --dash-tint-a: #edf1ff;
+    --dash-tint-b: #f8f9ff;
+    --dash-line: #e8e8ec;
+    --dash-tint-line: #d9e1ff;
+    --dash-mark: #335cff;
+    --dash-mark-strong: #14237f;
+    --dash-mark-soft: #b9c6fd;
+    --dash-track: #eceef4;
+    --dash-zone: #d3d8e6;
+    --dash-warn: #d9630b;
+    --dash-over: #e5283b;
+    --dash-late: #ffb561;
+    --dash-aura: rgb(51 92 255 / 0.1);
+  }
+  .dark {
+    --dash-ink-a: #0e1640;
+    --dash-ink-b: #2a40ad;
+    --dash-ink-glow: rgb(122 152 255 / 0.3);
+    --dash-ink-shadow: rgb(0 0 0 / 0.6);
+    --dash-paper: #232325;
+    --dash-tint-a: #1d2545;
+    --dash-tint-b: #212227;
+    --dash-line: #38383c;
+    --dash-tint-line: #303c6b;
+    --dash-mark: #7f97ff;
+    --dash-mark-strong: #d3dbff;
+    --dash-mark-soft: #3a4577;
+    --dash-track: #36373d;
+    --dash-zone: #4b4d58;
+    --dash-warn: #ff9a4d;
+    --dash-over: #ff5c6c;
+    --dash-late: #ffb561;
+    --dash-aura: rgb(127 151 255 / 0.1);
+  }
   html {
     @apply antialiased;
   }
   body {
     @apply m-0 bg-bg-weak-50 font-sans text-paragraph-sm text-text-strong-950;
-    font-feature-settings: 'cv11', 'ss01';
   }
   /* Amounts and quantities line up in columns */
   td,
@@ -58,9 +99,370 @@
   }
 }
 
+/* ------------------------------------------------------------------ home screen */
+@layer components {
+  /* The board measures itself, so the layout follows the room it really has (the sidebar takes 272px of the window). */
+  .dash-board {
+    container: board / inline-size;
+    position: relative;
+    isolation: isolate;
+  }
+  .dash-board::before {
+    content: '';
+    position: absolute;
+    /* A soft glow behind the greeting. It fades out before every edge of its box, so no edge ever shows, and it
+       never reaches past the page padding around the board (16px on the smallest screens). */
+    top: -24px;
+    left: -16px;
+    width: min(820px, calc(100% + 32px));
+    height: 300px;
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(ellipse closest-side at 46% 44%, var(--dash-aura), transparent);
+  }
+  .dash-row {
+    display: grid;
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container board (min-width: 900px) {
+    .dash-row-lead {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
+    .dash-row-small {
+      grid-template-columns: repeat(var(--tiles, 4), minmax(0, 1fr));
+    }
+  }
+  @container board (min-width: 560px) and (max-width: 899.98px) {
+    .dash-row-small {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .dash-row-small > :last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  /* --- surfaces */
+  .dash-tile {
+    position: relative;
+    min-width: 0;
+    border-radius: 20px;
+    padding: 24px;
+    background: var(--dash-paper);
+    box-shadow: inset 0 0 0 1px var(--dash-line), 0 1px 2px rgb(10 13 20 / 0.04);
+  }
+  .dark .dash-tile {
+    box-shadow: inset 0 0 0 1px var(--dash-line);
+  }
+  /* The tinted tile has its own track and zone steps, or they would vanish into the tint. */
+  .dash-tint {
+    --dash-track: #d6defa;
+    --dash-zone: #aebbe8;
+    --dash-ring: var(--dash-tint-b);
+    --dash-hover: rgb(51 92 255 / 0.07);
+    background: linear-gradient(180deg, var(--dash-tint-a), var(--dash-tint-b));
+    box-shadow: inset 0 0 0 1px var(--dash-tint-line);
+  }
+  .dark .dash-tint {
+    --dash-track: #2d3860;
+    --dash-zone: #4a598f;
+    --dash-hover: rgb(127 151 255 / 0.09);
+    box-shadow: inset 0 0 0 1px var(--dash-tint-line);
+  }
+  /* Inside the ink tile the usual text and mark variables turn white, so shared pieces work unchanged. */
+  .dash-ink {
+    --text-strong-950: #ffffff;
+    --text-sub-600: rgb(255 255 255 / 0.78);
+    --text-soft-400: rgb(255 255 255 / 0.64);
+    --stroke-soft-200: rgb(255 255 255 / 0.16);
+    --dash-mark: #ffffff;
+    --dash-mark-strong: #ffffff;
+    --dash-mark-soft: rgb(255 255 255 / 0.42);
+    --dash-track: rgb(255 255 255 / 0.18);
+    --dash-focus: #ffffff;
+    --dash-hover: rgb(255 255 255 / 0.08);
+    color: #ffffff;
+    background:
+      radial-gradient(90% 120% at 100% 0%, var(--dash-ink-glow), transparent 60%),
+      linear-gradient(140deg, var(--dash-ink-a) 8%, var(--dash-ink-b) 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 24px 44px -28px var(--dash-ink-shadow);
+  }
+  .dark .dash-ink {
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 44px -28px var(--dash-ink-shadow);
+  }
+  .dash-tile a,
+  .dash-tile a:hover {
+    color: inherit;
+    text-decoration: none;
+  }
+  .dash-focus:focus-visible {
+    outline: 2px solid var(--dash-focus, var(--dash-mark));
+    outline-offset: 2px;
+  }
+
+  /* --- type */
+  .dash-display {
+    font-size: 2rem;
+    font-size: clamp(1.625rem, 3.5cqi, 2.375rem);
+    line-height: 1.18;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .dash-hero-number {
+    font-size: 3.5rem;
+    font-size: clamp(2.75rem, 6.3cqi, 4.25rem);
+    line-height: 1.15;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  .dash-number {
+    font-size: 2rem;
+    line-height: 2.5rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  /* --- the rolling hero number: each digit is a strip of 0-9 that slides to its value */
+  .dash-odo {
+    display: inline-flex;
+    white-space: nowrap;
+  }
+  .dash-odo > span {
+    display: block;
+    height: 1.15em;
+    overflow: hidden;
+  }
+  .dash-odo-col {
+    width: 1ch;
+    text-align: center;
+  }
+  .dash-odo-col > span {
+    display: flex;
+    flex-direction: column;
+    transform: translateY(calc(var(--d) * -10%));
+    transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition-delay: calc(var(--i) * 40ms + 120ms);
+  }
+  .dash-odo-col > span > span {
+    display: block;
+    height: 1.15em;
+  }
+  .dash-odo-sign {
+    font-size: 0.6em;
+    line-height: calc(1.15em / 0.6);
+    height: calc(1.15em / 0.6) !important;
+    font-weight: 500;
+    letter-spacing: 0;
+    margin-right: 0.08em;
+    color: var(--text-sub-600);
+  }
+
+  /* --- entrances: run once, started when the piece first scrolls into view (.is-seen) */
+  .dash-rise {
+    animation: dash-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: var(--delay, 0ms);
+  }
+  .dash-pop {
+    animation: dash-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+  .dash-bar {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: dash-bar-up 700ms cubic-bezier(0.22, 1, 0.36, 1) both paused;
+    animation-delay: calc(var(--i, 0) * 16ms);
+  }
+  .dash-fill {
+    transform-origin: 0 50%;
+    animation: dash-fill-in 900ms cubic-bezier(0.22, 1, 0.36, 1) both paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .dash-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: dash-draw 1100ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .dash-wipe {
+    clip-path: inset(0 100% 0 0);
+    animation: dash-wipe 1100ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .dash-appear {
+    animation: dash-fade 400ms ease both paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .is-seen .dash-bar,
+  .is-seen .dash-fill,
+  .is-seen .dash-draw,
+  .is-seen .dash-wipe,
+  .is-seen .dash-appear {
+    animation-play-state: running;
+  }
+
+  /* --- rows that link somewhere: a quiet tint and the arrow slides */
+  .dash-rowlink {
+    transition: background-color 150ms ease;
+  }
+  .dash-rowlink .dash-chevron {
+    transition: transform 150ms ease, opacity 150ms ease;
+  }
+  @media (hover: hover) {
+    .dash-rowlink:hover {
+      background-color: var(--dash-hover, var(--bg-weak-50));
+    }
+    .dash-rowlink:hover .dash-chevron {
+      transform: translateX(3px);
+      opacity: 1;
+    }
+  }
+  /* A list that scrolls inside its tile: a thin bar, and the last rows fade out so it is plain there is more below. */
+  .dash-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--stroke-sub-300) transparent;
+    overscroll-behavior: contain;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  }
+
+  .dash-more {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .dash-more[data-open='true'] {
+    grid-template-rows: 1fr;
+  }
+  .dash-more > div {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  .dash-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .dash-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, var(--bg-white-0), transparent);
+    opacity: 0.6;
+    animation: dash-shimmer 1.4s ease-in-out infinite;
+  }
+  /* The skeleton only shows when loading takes longer than a blink. */
+  .dash-skeleton {
+    opacity: 0;
+    animation: dash-fade 200ms ease 300ms forwards;
+  }
+}
+
+@keyframes dash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes dash-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes dash-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes dash-bar-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes dash-fill-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes dash-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes dash-wipe {
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes dash-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-rise,
+  .dash-pop,
+  .dash-bar,
+  .dash-fill,
+  .dash-draw,
+  .dash-wipe,
+  .dash-appear,
+  .dash-skeleton {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    clip-path: none !important;
+  }
+  .dash-odo-col > span,
+  .dash-more,
+  .dash-rowlink,
+  .dash-rowlink .dash-chevron {
+    transition: none !important;
+  }
+  .dash-shimmer::after {
+    animation: none !important;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;
+  }
+  /* On paper nothing scrolls into view, so every mark is shown finished. */
+  .dash-rise,
+  .dash-pop,
+  .dash-bar,
+  .dash-fill,
+  .dash-draw,
+  .dash-wipe,
+  .dash-appear {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    clip-path: none !important;
+  }
+  /* On paper a list cannot scroll: it is printed in full. */
+  .dash-scroll {
+    position: static !important;
+    overflow: visible !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
   }
   body {
     background: white;
@@ -69,4 +471,95 @@
     box-shadow: none !important;
     border: none !important;
   }
+}
+
+/* ------------------------------------------------ login: live plant */
+.login-page {
+  background:
+    radial-gradient(55% 60% at 0% 0%, #D3EBE5 0%, transparent 70%),
+    radial-gradient(45% 55% at 100% 100%, #F6E6C4 0%, transparent 70%),
+    radial-gradient(40% 40% at 100% 0%, #DCEEF2 0%, transparent 70%),
+    #E6EFEC;
+}
+@media (min-width: 1024px) { .login-panel { min-height: clamp(660px, calc(100vh - 190px), 800px); } }
+.login-decor { color: rgba(14, 66, 71, 0.2); }
+.dark .login-decor { color: rgba(127, 200, 194, 0.08); }
+.login-decor .bd-accent { color: rgba(222, 140, 20, 0.42); }
+.dark .login-decor .bd-accent { color: rgba(245, 165, 36, 0.14); }
+.login-dots {
+  background-image: radial-gradient(rgba(14, 66, 71, 0.16) 1px, transparent 1.5px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse at center, transparent 45%, #000 80%);
+}
+.dark .login-dots { background-image: radial-gradient(rgba(127, 200, 194, 0.07) 1px, transparent 1.5px); }
+.bd-spin { animation: pl-spin 40s linear infinite; }
+.bd-spin-rev { animation: pl-spin 20s linear infinite reverse; }
+.bd-spin-slow { animation: pl-spin 70s linear infinite reverse; }
+.bd-drift { animation: bd-drift 12s ease-in-out infinite; }
+.bd-bubble { position: absolute; bottom: -30px; border-radius: 9999px; border: 1.5px solid currentColor; opacity: 0; animation: bd-rise linear infinite; }
+@keyframes bd-drift { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-14px) rotate(24deg); } }
+@keyframes bd-rise { 0% { transform: translate(0, 0); opacity: 0; } 8% { opacity: 1; } 50% { transform: translate(8px, -55vh); } 92% { opacity: 1; } 100% { transform: translate(0, -110vh); opacity: 0; } }
+.dark .login-page { background: #061012; }
+.login-frame { --shell: #FFFFFF; background: var(--shell); box-shadow: 0 40px 90px -40px rgba(10, 50, 54, 0.45), 0 0 0 1px rgba(10, 50, 54, 0.05); }
+.dark .login-frame { --shell: #0D1A1C; box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.login-panel { background: radial-gradient(110% 80% at 20% 0%, #15595E 0%, #0F4247 45%, #0B3438 100%); }
+.login-notch path { fill: var(--shell); }
+.login-card { background: var(--bg-white-0); box-shadow: 0 30px 60px -24px rgba(4, 30, 33, 0.55); }
+.dark .login-card { background: #0D1A1C; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.login-submit { background: linear-gradient(180deg, #145A60, #0E4247); box-shadow: 0 10px 24px -10px rgba(14, 66, 71, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.login-submit:enabled:hover { background: linear-gradient(180deg, #186A70, #10494E); }
+.dark .login-submit { background: linear-gradient(180deg, #1F7E84, #15595E); }
+.pl-blob { position: absolute; border-radius: 9999px; filter: blur(48px); opacity: 0.45; animation: pl-float 14s ease-in-out infinite; }
+.dark .pl-blob { opacity: 0.12; }
+.login-rise { animation: pl-rise 600ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: var(--delay, 0ms); }
+
+.pl-sign { fill: #F5C451; font: 700 9px/1 'IBM Plex Sans Variable', system-ui, sans-serif; letter-spacing: 0.14em; }
+.pl-label { fill: #7FC8C2; font: 600 10px/1 'IBM Plex Sans Variable', system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; }
+.pl-window { fill: #0D3E43; animation: pl-window 9s ease-in-out infinite; }
+.pl-cloud { animation: pl-cloud linear infinite; }
+.pl-smoke { fill: #2C7378; transform-box: fill-box; transform-origin: center; animation: pl-smoke 4.6s ease-out infinite; opacity: 0; }
+.pl-gear { animation: pl-spin 9s linear infinite; }
+.pl-hoist-x { animation: pl-hoist-x 16s ease-in-out infinite; }
+.pl-hoist-y { animation: pl-hoist-y 16s ease-in-out infinite; }
+.pl-part { fill: #9AAAB2; animation: pl-part 16s linear infinite; }
+.pl-bubble { fill: #FFFFFF; opacity: 0; transform-box: fill-box; transform-origin: center; animation: pl-bubble 2.1s ease-in infinite; }
+.pl-led { fill: #4ADE80; animation: pl-led 1.4s steps(2, jump-none) infinite; }
+.pl-led-2 { fill: #F5A524; animation-delay: 0.45s; }
+.pl-led-3 { fill: #F87171; animation-delay: 0.9s; }
+.pl-press { transform-box: fill-box; transform-origin: 50% 0%; animation: pl-press 2.4s ease-in-out infinite; }
+.pl-nod { transform-box: fill-box; transform-origin: 50% 100%; animation: pl-nod 3.2s ease-in-out infinite; }
+.pl-walker { animation: pl-walk 26s linear infinite; }
+.pl-leg-a, .pl-leg-b { transform-box: fill-box; transform-origin: 50% 0%; animation: pl-step 0.9s ease-in-out infinite alternate; }
+.pl-leg-b { animation-direction: alternate-reverse; }
+
+@keyframes pl-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes pl-float { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(18px, -22px); } }
+@keyframes pl-window { 0%, 40%, 100% { fill: #0D3E43; } 50%, 85% { fill: #F5C451; } }
+@keyframes pl-cloud { from { transform: translateX(-260px); } to { transform: translateX(1500px); } }
+@keyframes pl-smoke { 0% { opacity: 0.75; transform: translate(0, 0) scale(0.6); } 100% { opacity: 0; transform: translate(18px, -72px) scale(2.3); } }
+@keyframes pl-spin { to { transform: rotate(360deg); } }
+@keyframes pl-hoist-x {
+  0%, 19% { transform: translateX(0); }
+  24%, 39% { transform: translateX(114px); }
+  44%, 61% { transform: translateX(228px); }
+  66%, 86% { transform: translateX(342px); }
+  96%, 100% { transform: translateX(0); }
+}
+@keyframes pl-hoist-y {
+  0%, 19%, 24%, 39%, 44%, 61%, 66%, 82%, 100% { transform: translateY(0); }
+  6%, 14%, 29%, 35%, 49%, 57%, 71%, 78% { transform: translateY(46px); }
+}
+@keyframes pl-part { 0%, 52% { fill: #9AAAB2; } 55%, 74% { fill: #E3EDF0; } 77%, 96% { fill: #F2C14E; } 99%, 100% { fill: #9AAAB2; } }
+@keyframes pl-bubble { 0% { opacity: 0; transform: translateY(0); } 25% { opacity: 0.85; } 100% { opacity: 0; transform: translateY(-40px); } }
+@keyframes pl-led { 0% { opacity: 1; } 100% { opacity: 0.25; } }
+@keyframes pl-press { 0%, 60%, 100% { transform: rotate(0deg); } 70%, 85% { transform: rotate(-10deg); } }
+@keyframes pl-nod { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(7deg); } }
+@keyframes pl-walk { from { transform: translateX(-140px); } to { transform: translateX(860px); } }
+@keyframes pl-step { from { transform: rotate(18deg); } to { transform: rotate(-18deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .bd-spin, .bd-spin-rev, .bd-spin-slow, .bd-drift, .bd-bubble,
+  .login-rise, .pl-blob, .pl-window, .pl-cloud, .pl-smoke, .pl-gear, .pl-hoist-x, .pl-hoist-y, .pl-part, .pl-bubble, .pl-led,
+  .pl-press, .pl-nod, .pl-walker, .pl-leg-a, .pl-leg-b { animation: none !important; }
+  .pl-walker { transform: translateX(420px); }
 }

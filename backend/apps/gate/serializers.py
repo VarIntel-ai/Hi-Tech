@@ -16,8 +16,7 @@ def _allocate(validated, doc_type, when):
         raise serializers.ValidationError({"series": f"Choose a {DocType(doc_type).label.lower()} series."})
     fy = FinancialYear.for_date(validated["company"], when)
     fy.check_date(when)
-    if series.financial_year_id != fy.pk:
-        raise serializers.ValidationError({"series": f"Choose a series for financial year {fy.name}."})
+    series = validated["series"] = NumberSeries.in_year(series, fy)
     validated["financial_year"] = fy
     validated["number"] = NumberSeries.allocate(series.pk)
 

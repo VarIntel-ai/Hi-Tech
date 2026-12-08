@@ -57,6 +57,7 @@ class EwayBillSerializer(CompanyScopedSerializer):
     sub_supply_type_display = serializers.CharField(source="get_sub_supply_type_display", read_only=True)
     doc_type_display = serializers.CharField(source="get_doc_type_display", read_only=True)
     invoice_number = serializers.CharField(source="invoice.number", read_only=True, default="")
+    purchase_return_number = serializers.CharField(source="purchase_return.number", read_only=True, default="")
     party_code = serializers.CharField(source="party.code", read_only=True, default="")
     from_state_code = serializers.CharField(source="from_state.code", read_only=True)
     to_state_code = serializers.CharField(source="to_state.code", read_only=True)
@@ -81,6 +82,11 @@ class EwayBillSerializer(CompanyScopedSerializer):
         invoice = attrs.get("invoice")
         if invoice is not None and company is not None and invoice.company_id != company.pk:
             raise serializers.ValidationError({"invoice": "Unknown invoice."})
+        ret = attrs.get("purchase_return")
+        if ret is not None and company is not None and ret.company_id != company.pk:
+            raise serializers.ValidationError({"purchase_return": "Unknown purchase return."})
+        if ret is not None and ret.status != "P":
+            raise serializers.ValidationError({"purchase_return": "Post the purchase return before making its e-way bill."})
         return attrs
 
     def _save_lines(self, ewb, lines):

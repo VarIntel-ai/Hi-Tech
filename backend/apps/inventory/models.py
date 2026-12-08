@@ -11,7 +11,7 @@ from apps.core.models import Company, FinancialYear, NumberSeries
 
 
 class StockMovement(models.Model):
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="stock_movements")
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="stock_movements")
     date = models.DateField()

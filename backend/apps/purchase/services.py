@@ -155,12 +155,16 @@ def authorise_order(order, *, user=None, request=None):
             raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost).")
     if order.valid_upto and order.valid_upto < order.date:
         raise ValidationError({"valid_upto": "Valid-up-to date is before the order date."})
+    from .buying import check_order_indents, refresh_order_indents
+
+    check_order_indents(order)
     recalculate_order(order)
     order.status = PurchaseOrder.Status.AUTHORISED
     order.authorised_by = user
     order.authorised_at = timezone.now()
     order.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
     _close_or_reopen(order)
+    refresh_order_indents(order)
     audit.record("POST", order, user=user, request=request, changes={"authorised": True, "revision": order.revision_no})
     return order
 
@@ -207,6 +211,9 @@ def cancel_order(order, *, reason, user=None, request=None):
     order.cancel_reason = reason[:200]
     order.save(update_fields=["status", "cancel_reason", "updated_at"])
     audit.record("CANCEL", order, user=user, request=request, changes={"reason": reason})
+    from .buying import refresh_order_indents
+
+    refresh_order_indents(order)
     return order
 
 
@@ -267,13 +274,20 @@ def authorise_receipt(receipt, *, user=None, request=None):
         if line.rejected_qty > line.received_qty:
             raise ValidationError(f"{line.item.code}: rejected quantity is more than received.")
     _receipt_po_check(receipt, lines)
+    from apps.production.services import quality_settings
+
+    qc_store = quality_settings(receipt.company).qc_hold_location
     for line in lines:
         if line.accepted_qty > 0 and line.item.is_stocked:
+            # Material that must be inspected waits in the QC hold store until incoming inspection releases it.
+            held = qc_store is not None and line.item.needs_inspection
             StockMovement.objects.create(
-                company=receipt.company, item=line.item, location=line.location, date=receipt.date,
-                qty_in=line.accepted_qty, rate=line.rate, reference=f"MRN {receipt.number}",
+                company=receipt.company, item=line.item, location=qc_store if held else line.location, date=receipt.date,
+                qty_in=line.accepted_qty, rate=line.rate, reference=f"MRN {receipt.number}" + (" (QC hold)" if held else ""),
                 source_model=receipt._meta.label, source_id=receipt.pk,
             )
+            if held:
+                MaterialReceiptLine.objects.filter(pk=line.pk).update(qc_location=qc_store)
     receipt.status = MaterialReceipt.Status.AUTHORISED
     receipt.authorised_by = user
     receipt.authorised_at = timezone.now()
@@ -299,7 +313,10 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
     lines = list(receipt.lines.select_related("po_line__order"))
     if any(l.billed_qty() for l in lines):
         raise ValidationError("A purchase bill has been entered against this receipt. Cancel the bill first.")
+    if any(l.inspections.exclude(status="X").exists() or l.returned_qty() for l in lines):
+        raise ValidationError("Incoming inspection or a purchase return is entered against this receipt. Cancel it first.")
     if receipt.status == MaterialReceipt.Status.AUTHORISED:
+        MaterialReceiptLine.objects.filter(receipt=receipt).update(qc_location=None)
         for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_in__gt=0):
             if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
                 raise ValidationError(f"{m.item.code} from this receipt has already been issued; it cannot be taken back out of stock.")
@@ -329,7 +346,7 @@ def pending_mrn_lines(company, *, party=None):
         lines = lines.filter(receipt__party_id=party)
     rows = []
     for line in lines:
-        balance = line.accepted_qty - line.billed_qty()
+        balance = line.accepted_qty - line.billed_qty() - line.returned_qty(unbilled_only=True)
         if balance <= 0:
             continue
         pl = line.po_line
@@ -377,6 +394,7 @@ def post_bill(bill, *, user=None, request=None):
     company, party = bill.company, bill.party
     fy = FinancialYear.for_date(company, bill.date)
     fy.check_date(bill.date)
+    bill.series = NumberSeries.in_year(bill.series, fy)
     if bill.series.doc_type != DocType.PURCHASE_BILL or bill.series.financial_year_id != fy.pk:
         raise ValidationError({"series": f"Choose a purchase bill series for {fy.name}."})
     if bill.bill_date > bill.date:
@@ -397,7 +415,7 @@ def post_bill(bill, *, user=None, request=None):
             raise ValidationError(f"Line {line.line_no}: pick an authorised receipt of this supplier.")
         if mrn.item_id != line.item_id:
             raise ValidationError(f"Line {line.line_no}: item differs from the receipt.")
-        balance = mrn.accepted_qty - mrn.billed_qty(exclude_bill=bill)
+        balance = mrn.accepted_qty - mrn.billed_qty(exclude_bill=bill) - mrn.returned_qty(unbilled_only=True)
         if line.qty > balance:
             raise ValidationError(f"Line {line.line_no}: quantity is more than the unbilled balance {balance} on {mrn.receipt}.")
     recalculate_bill(bill)
@@ -457,6 +475,8 @@ def cancel_bill(bill, *, reason, user=None, request=None):
     if not reason:
         raise ValidationError({"reason": "Give a reason for cancelling."})
     bill.financial_year.check_date(bill.date)
+    if bill.returns.filter(status=BillStatus.POSTED).exists():
+        raise ValidationError("Purchase returns (debit notes) are posted against this bill. Cancel them first.")
     cancel_open_items(bill)
     cancel_voucher(bill.voucher)
     bill.status = BillStatus.CANCELLED

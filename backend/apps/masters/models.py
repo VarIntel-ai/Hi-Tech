@@ -20,12 +20,25 @@ GST_RATES = [Decimal(x) for x in ("0", "0.1", "0.25", "1.5", "3", "5", "6", "12"
 
 
 class CompanyModel(models.Model):
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         abstract = True
+
+
+# GST unit quantity codes accepted by the e-invoice, e-way bill and GSTR-1 portals.
+GST_UQC = {
+    "BAG": "Bags", "BAL": "Bale", "BDL": "Bundles", "BKL": "Buckles", "BOU": "Billion of units", "BOX": "Box",
+    "BTL": "Bottles", "BUN": "Bunches", "CAN": "Cans", "CBM": "Cubic meters", "CCM": "Cubic centimeters",
+    "CMS": "Centimeters", "CTN": "Cartons", "DOZ": "Dozens", "DRM": "Drums", "GGK": "Great gross", "GMS": "Grammes",
+    "GRS": "Gross", "GYD": "Gross yards", "KGS": "Kilograms", "KLR": "Kilolitre", "KME": "Kilometre",
+    "LTR": "Litres", "MLT": "Millilitre", "MTR": "Meters", "MTS": "Metric ton", "NOS": "Numbers", "OTH": "Others",
+    "PAC": "Packs", "PCS": "Pieces", "PRS": "Pairs", "QTL": "Quintal", "ROL": "Rolls", "SET": "Sets",
+    "SQF": "Square feet", "SQM": "Square meters", "SQY": "Square yards", "TBS": "Tablets", "TGM": "Ten gross",
+    "THD": "Thousands", "TON": "Tonnes", "TUB": "Tubes", "UGS": "US gallons", "UNT": "Units", "YDS": "Yards",
+}
 
 
 class Uom(CompanyModel):
@@ -41,6 +54,10 @@ class Uom(CompanyModel):
 
     def __str__(self):
         return self.code
+
+    def clean(self):
+        if self.gst_uqc and self.gst_uqc.upper() not in GST_UQC:
+            raise ValidationError({"gst_uqc": "Use a GST unit code such as NOS, PCS, KGS, LTR, MTR, SET or BOX."})
 
 
 class Hsn(CompanyModel):
@@ -123,7 +140,11 @@ class Item(CompanyModel):
     pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)],
                                    help_text="Standard quantity per packet/box (legacy AVG_QTY); 0 = not set")
     is_stocked = models.BooleanField(default=True)
-    needs_inspection = models.BooleanField(default=False, help_text="Production of this item waits for QC before it can be used")
+    reorder_level = models.DecimalField(
+        max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)],
+        help_text="The home screen warns when total stock falls below this quantity; 0 = no warning",
+    )
+    needs_inspection = models.BooleanField(default=False, help_text="Production or purchase receipts of this item wait in the QC store until inspected")
     is_active = models.BooleanField(default=True)
 
     class Meta:

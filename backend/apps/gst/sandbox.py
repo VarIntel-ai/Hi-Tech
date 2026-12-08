@@ -17,6 +17,7 @@ import json
 import logging
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -216,6 +217,16 @@ class SandboxProvider(Provider):
         d, _ = self._einv_data(self._call(gstin, "POST", f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}/cancel", body))
         return d
 
+    def irn_status(self, gstin, irn):
+        """GET e-invoice by IRN: data.Data.Status is ACT or CNL. 2148/2283 mean the portal will not say."""
+        data = (self._call(gstin, "GET", f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}").get("data") or {})
+        d = data.get("Data")
+        if str(data.get("Status")) == "1" and isinstance(d, dict) and d.get("Status"):
+            return str(d["Status"]).upper()
+        if any(str(e.get("ErrorCode")) in ("2148", "2283") for e in data.get("ErrorDetails") or []):
+            return None
+        raise ProviderError(_errors(data))
+
     # ---- e-way bill ---------------------------------------------------
     def generate_ewb(self, gstin, irn, details):
         body = {"Irn": irn, **{k: v for k, v in details.items() if v not in (None, "")}}
@@ -226,6 +237,28 @@ class SandboxProvider(Provider):
     def generate_bill(self, gstin, body):
         d = self._ewb_data(self._call(gstin, "POST", "/gst/compliance/e-way-bill/consignor/bill", body))
         return EwbResult(str(d["ewayBillNo"]), parse_datetime(d.get("ewayBillDate")), parse_datetime(d.get("validUpto")), d)
+
+    def find_bill(self, gstin, doc_type, doc_no):
+        """GET e-way bill by document data; NIC answers 418 when there is none (only active bills count)."""
+        query = urllib.parse.urlencode({"document_type": doc_type, "document_number": doc_no})
+        data = (self._call(gstin, "GET", f"/gst/compliance/e-way-bill/consignor/bill?{query}").get("data") or {})
+        if str(data.get("status")) == "1" and data.get("data"):
+            d = data["data"]
+            return EwbResult(str(d["ewayBillNo"]), parse_datetime(d.get("ewayBillDate")), parse_datetime(d.get("validUpto")),
+                             {**d, "recovered": True})
+        codes = str(((data.get("error") or {}).get("errorCodes")) or "")
+        if "418" in codes.split(","):
+            return None
+        raise ProviderError(_errors(data))
+
+    def find_ewb_by_irn(self, gstin, irn):
+        data = (self._call(gstin, "GET", f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}/e-way-bill").get("data") or {})
+        d = data.get("Data")
+        if str(data.get("Status")) == "1" and d and d.get("EwbNo") and str(d.get("Status") or "ACT").upper() == "ACT":
+            return EwbResult(str(d["EwbNo"]), parse_datetime(d.get("EwbDt")), parse_datetime(d.get("EwbValidTill")), {**d, "recovered": True})
+        if (str(data.get("Status")) == "1" and d) or any(str(e.get("ErrorCode")) == "4005" for e in data.get("ErrorDetails") or []):
+            return None
+        raise ProviderError(_errors(data))
 
     def cancel_ewb(self, gstin, ewb_no, reason_code, remarks):
         body = {"ewbNo": int(ewb_no), "cancelRsnCode": int(reason_code), "cancelRmrk": (remarks or "Cancelled")[:50]}

@@ -119,7 +119,7 @@ def render_order(order) -> bytes:
                  _p(f"<b>{company.legal_name or company.name}</b><br/><br/><br/>Authorised Signature"
                     + (f"<br/><font size=6>Authorised by {order.authorised_by.get_full_name() or order.authorised_by.username}</font>"
                        if order.authorised_by_id else ""), RIGHT)]], colWidths=[WIDTH * 0.6, WIDTH * 0.4])],
-        [_p("Copy : 1.Supplier 2. Purchase 3. Account&nbsp;&nbsp;&nbsp;&nbsp;Prepared By&nbsp;&nbsp;&nbsp;&nbsp;Checked By")],
+        [_p("Copy : 1.Supplier 2. Purchase 3. Account        Prepared By        Checked By")],
     ], colWidths=[WIDTH])
     terms.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.grey), ("LINEBELOW", (0, 0), (-1, -2), 0.4, colors.grey),
                                ("TOPPADDING", (0, 2), (0, 2), 4), ("BOTTOMPADDING", (0, 2), (0, 2), 30)]))
@@ -144,14 +144,14 @@ def render_bill(bill) -> bytes:
         title += " (CANCELLED)"
     elif bill.status == BillStatus.DRAFT:
         title += " (DRAFT)"
-    name = Table([[Paragraph(title, ParagraphStyle("n", parent=HEAD, alignment=1, fontSize=13, leading=16))],
+    name = Table([[Paragraph(safe_markup(title), ParagraphStyle("n", parent=HEAD, alignment=1, fontSize=13, leading=16))],
                   [_p(_company_block(company), ParagraphStyle("c", parent=SMALL, alignment=1))]], colWidths=[WIDTH])
 
     head = Table([
         [_p("<b>Voucher No.</b> " + (bill.number or "(draft)")), _p("<b>Voucher Date</b> " + _d(bill.date))],
         [_p(f"<b>Vendor Code</b> {party.code}<br/>{_party_block(party)}"),
-         _p(f"<b>Bill No.</b> {bill.bill_no} &nbsp; <b>Date</b> {_d(bill.bill_date)}<br/>"
-            f"<b>RRGR No.</b> {bill.rrgr_no} &nbsp; <b>Date</b> {_d(bill.rrgr_date)}<br/>"
+         _p(f"<b>Bill No.</b> {bill.bill_no}    <b>Date</b> {_d(bill.bill_date)}<br/>"
+            f"<b>RRGR No.</b> {bill.rrgr_no}    <b>Date</b> {_d(bill.rrgr_date)}<br/>"
             f"<b>Transporter</b> {bill.transporter}<br/><b>Vehicle No.</b> {bill.vehicle_no}")],
     ], colWidths=[WIDTH * 0.55, WIDTH * 0.45])
     head.setStyle(TableStyle([("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
@@ -210,4 +210,73 @@ def render_bill(bill) -> bytes:
               Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Checked By</b>"), _p("<b>Accounts Manager</b>", RIGHT)]],
                     colWidths=[WIDTH / 3] * 3)]
     _doc(buffer, f"Purchase bill {bill.number} - {company.name}").build(story)
+    return buffer.getvalue()
+
+
+# ---------------------------------------------------------------- purchase return / debit note
+
+
+def render_return(ret) -> bytes:
+    """Goods sent back to a supplier. Against a passed bill it is also our debit note."""
+    buffer = BytesIO()
+    company, party = ret.company, ret.party
+    title = "DEBIT NOTE / PURCHASE RETURN" if ret.bill_id else "PURCHASE RETURN CHALLAN"
+    if ret.status == BillStatus.CANCELLED:
+        title += " (CANCELLED)"
+    elif ret.status == BillStatus.DRAFT:
+        title += " (DRAFT)"
+    name = Table([
+        [Paragraph(safe_markup(company.legal_name or company.name), ParagraphStyle("n", parent=HEAD, alignment=1, fontSize=13, leading=16))],
+        [_p(_company_block(company), ParagraphStyle("c", parent=SMALL, alignment=1))],
+        [_p(f"GSTIN : {company.gstin or '-'}", CENTER_B)],
+        [Paragraph(title, ParagraphStyle("t", parent=TITLE, alignment=1))],
+    ], colWidths=[WIDTH])
+
+    ewb = ret.eway_bills.filter(status="GENERATED").order_by("-ewb_date").first()
+    against = (f"<b>Against Bill</b> {ret.bill.bill_no}    <b>Date</b> {_d(ret.bill.bill_date)}<br/>"
+               f"<b>Our Voucher</b> {ret.bill.number}" if ret.bill_id else "<b>Against Bill</b> -")
+    head = Table([
+        [_p("<b>Return No.</b> " + (ret.number or "(draft)")), _p("<b>Date</b> " + _d(ret.date))],
+        [_p(f"<b>To (Supplier)</b> {party.code}<br/>{_party_block(party)}"),
+         _p(f"{against}<br/><b>Reason</b> {ret.reason}<br/>"
+            f"<b>Transporter</b> {ret.transporter}<br/><b>Vehicle No.</b> {ret.vehicle_no}"
+            + (f"<br/><b>E-way Bill</b> {ewb.ewb_no}    {_d(ewb.ewb_date)}" if ewb else ""))],
+    ], colWidths=[WIDTH * 0.55, WIDTH * 0.45])
+    head.setStyle(TableStyle([("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+
+    cols = ["SL", "Item Code / HSN", "Item Name", "MR No.", "Qty", "Unit", "Rate", "Taxable", "IGST", "CGST", "SGST", "Total"]
+    rows = [[_p(c, SMALL_B) for c in cols]]
+    total_qty = Decimal(0)
+    for line in ret.lines.select_related("item", "mrn_line__receipt"):
+        total_qty += line.qty
+        rows.append([
+            _p(line.line_no), _p(f"{line.item.code}<br/>{line.hsn_code}"), _p(line.description or line.item.name),
+            _p(line.mrn_line.receipt.number if line.mrn_line_id else "-"), _p(_qty(line.qty), RIGHT), _p(line.uqc),
+            _p(f"{line.net_rate:.2f}", RIGHT), _p(f"{line.taxable_value:.2f}", RIGHT), _p(_tax(line.igst_amount, line.gst_rate), RIGHT),
+            _p(_tax(line.cgst_amount, line.gst_rate / 2), RIGHT), _p(_tax(line.sgst_amount, line.gst_rate / 2), RIGHT),
+            _p(f"{line.line_total:.2f}", RIGHT),
+        ])
+    lines_t = Table(rows, colWidths=[w * WIDTH for w in (0.045, 0.1, 0.16, 0.11, 0.07, 0.06, 0.07, 0.085, 0.08, 0.075, 0.075, 0.07)],
+                    repeatRows=1)
+    lines_t.setStyle(TableStyle([*GRID.getCommands(), HEADER_BG]))
+
+    sums = [("Total Qty", _qty(total_qty)), ("Taxable Value", f"{ret.taxable_value:.2f}"), ("IGST", f"{ret.igst_amount:.2f}"),
+            ("CGST", f"{ret.cgst_amount:.2f}"), ("SGST", f"{ret.sgst_amount:.2f}"), ("CESS", f"{ret.cess_amount:.2f}"),
+            ("Total Value", f"{ret.grand_total:.2f}")]
+    st = Table([[_p(a, SMALL_B), _p(b, RIGHT_B if a == "Total Value" else RIGHT)] for a, b in sums],
+               colWidths=[WIDTH * 0.2, WIDTH * 0.15])
+    st.setStyle(TableStyle([("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.black)]))
+    words = _p(f"<b>Amount in words:</b> {rupees_in_words(ret.grand_total)}")
+    totals = Table([[words, st]], colWidths=[WIDTH * 0.65, WIDTH * 0.35])
+    totals.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), 0.6, colors.black)]))
+
+    note = ("We have debited your account with the above amount for the goods returned." if ret.bill_id
+            else "The above goods are returned to you. Please acknowledge receipt.")
+    prepared = (ret.posted_by.get_full_name() or ret.posted_by.username) if ret.posted_by_id else ""
+    story = [name, Spacer(1, 2 * mm), head, Spacer(1, 2 * mm), lines_t, Spacer(1, 2 * mm), totals, Spacer(1, 3 * mm),
+             _p(note), _p(f"Remarks: {ret.remarks}") if ret.remarks else Spacer(1, 0), Spacer(1, 12 * mm),
+             KeepTogether(Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Receiver's Signature</b>", CENTER_B),
+                                  _p(f"<b>For {company.legal_name or company.name}</b><br/><br/><br/>Authorised Signatory", RIGHT)]],
+                                colWidths=[WIDTH / 3] * 3, style=[("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))]
+    _doc(buffer, f"Purchase return {ret.number} - {company.name}").build(story)
     return buffer.getvalue()

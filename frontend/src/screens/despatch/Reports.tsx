@@ -6,7 +6,7 @@ import type { Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 
@@ -31,7 +31,13 @@ interface PlanRow {
 /** Legacy S5032: DI quantity against what is packed and invoiced, with free stock, in despatch order. */
 export function DespatchPlanning() {
   const { can } = useSession()
-  const [from, setFrom] = useState(firstOfMonth())
+  // From two weeks back or the first of the month, whichever is earlier: a delivery that is late from last month still shows.
+  const [from, setFrom] = useState(() => {
+    const d = new Date()
+    d.setDate(d.getDate() - 14)
+    const back = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    return back < firstOfMonth() ? back : firstOfMonth()
+  })
   const [to, setTo] = useState(today())
   const [partyId, setPartyId] = useState<number | null>(null)
   const [pending, setPending] = useState(true)
@@ -111,7 +117,8 @@ export function SchedulePerformance() {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1)
-  const [partyId, setPartyId] = useState<number | null>(null)
+  const [partyParam] = useParamState('party')
+  const [partyId, setPartyId] = useState<number | null>(partyParam ? Number(partyParam) : null)
   const [pendingOnly, setPendingOnly] = useState(false)
   const perf = useQuery({
     queryKey: ['/despatch/schedule-performance', year, month, partyId],

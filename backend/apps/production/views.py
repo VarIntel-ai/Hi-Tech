@@ -383,3 +383,63 @@ def rejection_analysis(request):
     if group not in ("reason", "item", "machine", "operator"):
         raise ValidationError({"group": "Group by reason, item, machine or operator."})
     return Response(services.rejection_analysis(get_company(request), start, end, group=group))
+
+
+# ---------------------------------------------------------------- schedule plan and material shortage (S4009 / S4010)
+
+
+def _int(value, name, low, high):
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError({name: "Required."})
+    if not low <= v <= high:
+        raise ValidationError({name: f"Must be between {low} and {high}."})
+    return v
+
+
+@api_view(["GET"])
+def schedule_plan(request):
+    """What the month's customer schedules still need made, and the material for it."""
+    from . import planning
+
+    require_perm(request, "production.view_workorder")
+    company = get_company(request)
+    p = request.query_params
+    year, month = _int(p.get("year"), "year", 2000, 2100), _int(p.get("month"), "month", 1, 12)
+    upto = _int(p.get("upto"), "upto", 1, 31) if p.get("upto") else None
+    rows = planning.schedule_plan(company, year=year, month=month, party=p.get("party") or None, upto_day=upto)
+    from apps.masters.models import Item
+
+    items = {i.pk: i for i in Item.objects.filter(company=company, pk__in=[r["item"] for r in rows])}
+    material = planning.material_requirement(company, [(items[r["item"]], Decimal(r["to_make"])) for r in rows])
+    return Response({"plan": rows, **material})
+
+
+@api_view(["GET"])
+def material_shortage(request):
+    """Material still needed by open work orders against free stock and open purchase orders (S4010/S4011)."""
+    from . import planning
+
+    require_perm(request, "production.view_workorder")
+    return Response(planning.material_requirement(get_company(request), []))
+
+
+@api_view(["POST"])
+def plan_work_orders(request):
+    """Draft work orders from the schedule plan; they are approved on the work order screen as usual."""
+    from apps.core.models import NumberSeries
+
+    from . import planning
+
+    require_perm(request, "production.add_workorder")
+    company = get_company(request)
+    d = request.data
+    series = NumberSeries.objects.filter(company=company, pk=d.get("series")).first()
+    when = parse_date(str(d.get("date") or ""))
+    if series is None or when is None:
+        raise ValidationError({"series": "Choose a work order series and a date."})
+    made = planning.make_work_orders(company, series=series, when=when, lines=d.get("lines") or [],
+                                     remarks=d.get("remarks", ""), user=request.user, request=request)
+    return Response({"work_orders": [{"id": w.pk, "number": w.number, "location": w.location.code, "lines": w.lines.count()} for w in made]},
+                    status=201)

@@ -147,7 +147,7 @@ function toPayload(form: Form) {
     lines: lines.filter((l) => l.item).map((l) => ({
       id: l.id, item: l.item, description: l.description, line_type: l.line_type, qty: l.qty || '0', conv_qty: l.conv_qty || '0',
       rate: l.line_type === 'F' ? '0' : l.rate || '0', discount_pct: l.discount_pct || '0', delivery_days: Number(l.delivery_days) || 0,
-      eta: l.eta || null, ship_date: l.ship_date || null, remarks: l.remarks,
+      eta: l.eta || null, ship_date: l.ship_date || null, remarks: l.remarks, indent_line: l.indent_line ?? null,
     })),
   }
 }

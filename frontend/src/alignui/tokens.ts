@@ -52,7 +52,7 @@ export const texts = {
     '1.5rem',
     {
       lineHeight: '2rem',
-      letterSpacing: '-0.015em',
+      letterSpacing: '0em',
       fontWeight: '500',
     },
   ],
@@ -60,7 +60,7 @@ export const texts = {
     '1.125rem',
     {
       lineHeight: '1.5rem',
-      letterSpacing: '-0.015em',
+      letterSpacing: '0em',
       fontWeight: '500',
     },
   ],
@@ -68,7 +68,7 @@ export const texts = {
     '1rem',
     {
       lineHeight: '1.5rem',
-      letterSpacing: '-0.011em',
+      letterSpacing: '0em',
       fontWeight: '500',
     },
   ],
@@ -76,7 +76,7 @@ export const texts = {
     '.875rem',
     {
       lineHeight: '1.25rem',
-      letterSpacing: '-0.006em',
+      letterSpacing: '0em',
       fontWeight: '500',
     },
   ],
@@ -92,7 +92,7 @@ export const texts = {
     '1.5rem',
     {
       lineHeight: '2rem',
-      letterSpacing: '-0.015em',
+      letterSpacing: '0em',
       fontWeight: '400',
     },
   ],
@@ -100,7 +100,7 @@ export const texts = {
     '1.125rem',
     {
       lineHeight: '1.5rem',
-      letterSpacing: '-0.015em',
+      letterSpacing: '0em',
       fontWeight: '400',
     },
   ],
@@ -108,7 +108,7 @@ export const texts = {
     '1rem',
     {
       lineHeight: '1.5rem',
-      letterSpacing: '-0.011em',
+      letterSpacing: '0em',
       fontWeight: '400',
     },
   ],
@@ -116,7 +116,7 @@ export const texts = {
     '.875rem',
     {
       lineHeight: '1.25rem',
-      letterSpacing: '-0.006em',
+      letterSpacing: '0em',
       fontWeight: '400',
     },
   ],
@@ -133,7 +133,7 @@ export const texts = {
     {
       lineHeight: '1.5rem',
       letterSpacing: '0.06em',
-      fontWeight: '500',
+      fontWeight: '600',
     },
   ],
   'subheading-sm': [
@@ -141,7 +141,7 @@ export const texts = {
     {
       lineHeight: '1.25rem',
       letterSpacing: '0.06em',
-      fontWeight: '500',
+      fontWeight: '600',
     },
   ],
   'subheading-xs': [
@@ -149,7 +149,7 @@ export const texts = {
     {
       lineHeight: '1rem',
       letterSpacing: '0.04em',
-      fontWeight: '500',
+      fontWeight: '600',
     },
   ],
   'subheading-2xs': [
@@ -157,7 +157,7 @@ export const texts = {
     {
       lineHeight: '.75rem',
       letterSpacing: '0.02em',
-      fontWeight: '500',
+      fontWeight: '600',
     },
   ],
   'doc-label': [

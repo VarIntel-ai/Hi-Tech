@@ -21,7 +21,7 @@ class AccountGroup(models.Model):
         INCOME = "I", "Income"
         EXPENSE = "E", "Expense"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     name = models.CharField(max_length=100)
     nature = models.CharField(max_length=1, choices=Nature.choices)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
@@ -57,7 +57,7 @@ class LedgerAccount(models.Model):
         TDS_PAYABLE = "TDS_PAYABLE", "TDS payable"
         TCS_RECEIVABLE = "TCS_RECEIVABLE", "TCS receivable"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     code = models.CharField(max_length=20)
     name = models.CharField(max_length=200)
     group = models.ForeignKey(AccountGroup, on_delete=models.PROTECT)
@@ -100,7 +100,7 @@ class Voucher(models.Model):
         CONTRA = "CTR", "Contra"
         JOURNAL = "JRN", "Journal"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     voucher_type = models.CharField(max_length=3, choices=VoucherType.choices)
     number = models.CharField(max_length=20)
@@ -141,7 +141,7 @@ class OpenItem(models.Model):
         RECEIVABLE = "R", "Receivable"
         PAYABLE = "P", "Payable"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     side = models.CharField(max_length=1, choices=Side.choices, default=Side.RECEIVABLE, db_index=True)
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="open_items")
     doc_type = models.CharField(max_length=2)
@@ -190,7 +190,7 @@ class AccountVoucher(models.Model):
         CASH = "CASH", "Cash"
         OTHER = "OTH", "Other"
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     kind = models.CharField(max_length=1, choices=Kind.choices)
@@ -206,7 +206,7 @@ class AccountVoucher(models.Model):
     narration = models.CharField(max_length=300, blank=True)
     cleared_on = models.DateField(null=True, blank=True, help_text="Date the bank cleared it (reconciliation)")
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.DRAFT)
-    voucher = models.ForeignKey(Voucher, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    voucher = models.ForeignKey(Voucher, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     posted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -260,7 +260,7 @@ class Allocation(models.Model):
 class Adjustment(models.Model):
     """Payment allocation (legacy S7061): set advances and credit notes against bills, without money moving."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="+")
     side = models.CharField(max_length=1, choices=OpenItem.Side.choices)
     date = models.DateField()

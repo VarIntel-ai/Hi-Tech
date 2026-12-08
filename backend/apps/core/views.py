@@ -1,13 +1,14 @@
 from django.contrib.auth import authenticate
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
 from . import audit
 from .authentication import LoginThrottle, LoginUserThrottle, token_expired
 from .base import CompanyScopedViewSet
 from .context import get_company, user_companies
+from .permissions import require_perm
 from .models import AuditLog, Company, FinancialYear, NumberSeries, State
 from .serializers import (
     AuditLogSerializer,
@@ -98,9 +99,27 @@ class FinancialYearViewSet(CompanyScopedViewSet):
     serializer_class = FinancialYearSerializer
     pagination_class = None
 
+    @action(detail=False, url_path="next-year")
+    def next_year(self, request):
+        """Preview of starting the next year: its dates and the number series it will get."""
+        from . import years
+
+        return Response(years.plan(self.get_company()))
+
+    @action(detail=False, methods=["post"], url_path="start-next-year")
+    def start_next_year(self, request):
+        from . import years
+
+        require_perm(request, "core.add_financialyear")
+        require_perm(request, "core.add_numberseries")
+        fy, created, added = years.start_next_year(self.get_company(), user=request.user, request=request)
+        return Response({"year": FinancialYearSerializer(fy, context=self.get_serializer_context()).data, "created": created, "series_added": added},
+                        status=201 if created or added else 200)
+
 
 class NumberSeriesViewSet(CompanyScopedViewSet):
-    queryset = NumberSeries.objects.select_related("financial_year")
+    # Newest year first, so screens that pick the first default series offer this year's one
+    queryset = NumberSeries.objects.select_related("financial_year").order_by("doc_type", "code", "-financial_year__start_date")
     serializer_class = NumberSeriesSerializer
     pagination_class = None
     filterset_fields = ["doc_type", "financial_year", "is_active"]

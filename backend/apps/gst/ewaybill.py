@@ -125,6 +125,32 @@ def prefill_from_invoice(invoice):
     return data
 
 
+def prefill_from_purchase_return(ret):
+    """Part A and B for goods going back to a supplier: outward, sub type Others ("Purchase return")."""
+    data = prefill_from_party(ret.company, ret.party)
+    data.update({
+        "purchase_return": ret.pk, "sub_supply_type": 8, "sub_supply_desc": "Purchase return", "doc_type": "CHL",
+        "doc_no": ret.number, "doc_date": ret.date, "vehicle_no": ret.vehicle_no, "transporter_name": ret.transporter[:100],
+        "remarks": (f"Return against bill {ret.bill.bill_no}" if ret.bill_id else "Goods returned to supplier")[:200],
+    })
+    lines = []
+    for line in ret.lines.select_related("item__hsn", "item__uom"):
+        if line.item.hsn_id and line.item.hsn.is_service:
+            continue
+        lines.append({
+            "item": line.item_id, "product_name": (line.description or line.item.name)[:100], "product_desc": line.item.code[:100],
+            "hsn_code": line.hsn_code or _goods_hsn(line.item), "qty": line.qty,
+            "unit": line.uqc or (line.item.uom.gst_uqc if line.item.uom_id else "NOS"), "taxable_value": line.taxable_value,
+            **_rates(ret, line.gst_rate), "cess_rate": line.cess_rate,
+        })
+    goods = sum((l["taxable_value"] for l in lines), ZERO)
+    taxes = {"cgst_value": ret.cgst_amount, "sgst_value": ret.sgst_amount, "igst_value": ret.igst_amount, "cess_value": ret.cess_amount}
+    data.update(taxes)
+    data.update({"total_value": goods, "other_value": ret.grand_total - goods - sum(taxes.values(), ZERO),
+                 "total_inv_value": ret.grand_total, "lines": lines})
+    return data
+
+
 def check(ewb):
     """Rules the e-way bill system applies, checked here so the clerk gets a clear message."""
     errors = {}
@@ -217,10 +243,16 @@ def generate(ewb, *, user=None):
     check(ewb)
     body = build(ewb)
     ewb.request_payload = body
+    provider = get_provider()
     try:
-        result = get_provider().generate_bill(ewb.company.gstin, body)
+        result = provider.generate_bill(ewb.company.gstin, body)
     except ProviderError as exc:
-        raise ValidationError(f"E-way bill not generated: {exc}")
+        # The portal may have made it and the reply got lost (timeout), or this is a retry of such a case:
+        # ask the portal before giving up, so a second e-way bill is never made for the same document.
+        result = _recover(provider.find_bill, ewb.company.gstin, body.get("docType", ""), body.get("docNo", ""))
+        if result is None:
+            raise ValidationError(f"E-way bill not generated: {exc}")
+        audit.record("EWAYBILL", ewb, user=user, changes={"result": "recovered", "ewb_no": result.ewb_no, "error": str(exc)})
     ewb.status = EwayBill.Status.GENERATED
     ewb.ewb_no, ewb.ewb_date, ewb.valid_until = result.ewb_no, result.ewb_date, result.valid_until
     ewb.vehicle_no = _clean_vehicle(ewb.vehicle_no)
@@ -228,6 +260,14 @@ def generate(ewb, *, user=None):
     ewb.save()
     audit.record("EWAYBILL", ewb, user=user, changes={"result": "generated", "ewb_no": ewb.ewb_no})
     return ewb
+
+
+def _recover(lookup, *args):
+    """Ask the portal for an e-way bill it already made; None when there is none or the portal can't be asked."""
+    try:
+        return lookup(*args)
+    except (ProviderError, NotImplementedError):
+        return None
 
 
 def check_cancellable(ewb):

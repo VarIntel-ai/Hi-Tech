@@ -1,5 +1,6 @@
 import {
-  RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiExternalLinkLine, RiHome5Line, RiLogoutBoxRLine,
+  RiLockPasswordLine, RiUserSettingsLine,
+  RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
   RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
@@ -11,7 +12,8 @@ import * as Segmented from '../alignui/segmented-control'
 import { useSession } from '../auth/session'
 import { MENU, type MenuItem } from '../menu'
 import { useTheme, type ThemeMode } from '../theme'
-import { Card, cn } from './ui'
+import { ChangePasswordForm } from '../screens/auth/Login'
+import { Card, cn, Modal, Notice } from './ui'
 
 function initials(text: string) {
   return text
@@ -145,7 +147,7 @@ function Navigation() {
       </div>
       {groups.map((g) => (
         <div key={g.label}>
-          <div className="px-3 pb-2 text-subheading-xs uppercase text-text-soft-400">{g.label}</div>
+          <div className="px-3 pb-2 text-subheading-xs uppercase text-text-sub-600">{g.label}</div>
           <div className="space-y-1">
             {g.items.map((i) => (
               <NavItem key={i.code} to={i.path} icon={i.icon} label={i.label} title={`${i.label} (${i.code})`} />
@@ -219,9 +221,19 @@ function ThemeToggle() {
 }
 
 function UserMenu() {
-  const { user, logout } = useSession()
+  const { user, logout, can } = useSession()
+  const navigate = useNavigate()
+  const [changing, setChanging] = useState(false)
+  const [changed, setChanged] = useState(false)
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || ''
   return (
+    <>
+    {changing && (
+      <Modal title="Change my password" icon={RiLockPasswordLine} onClose={() => setChanging(false)}
+        description="You stay signed in here; other places where you are signed in are signed out.">
+        {changed ? <Notice tone="success">Password changed.</Notice> : <ChangePasswordForm onDone={() => setChanged(true)} />}
+      </Modal>
+    )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
         <button type="button" className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-bg-weak-50">
@@ -236,12 +248,16 @@ function UserMenu() {
         </button>
       </Dropdown.Trigger>
       <Dropdown.Content align="start" side="top" className="w-[248px]">
-        <Dropdown.Item asChild>
-          <a href="/admin/" target="_blank" rel="noreferrer" className="text-text-strong-950 no-underline hover:no-underline">
-            <Dropdown.ItemIcon as={RiExternalLinkLine} />
-            Django admin (users, roles)
-          </a>
+        <Dropdown.Item onSelect={() => { setChanged(false); setChanging(true) }}>
+          <Dropdown.ItemIcon as={RiLockPasswordLine} />
+          Change my password
         </Dropdown.Item>
+        {can('auth.view_user') && (
+          <Dropdown.Item onSelect={() => navigate('/admin/users')}>
+            <Dropdown.ItemIcon as={RiUserSettingsLine} />
+            Users & roles
+          </Dropdown.Item>
+        )}
         <Dropdown.Separator />
         <Dropdown.Item onSelect={() => void logout()}>
           <Dropdown.ItemIcon as={RiLogoutBoxRLine} />
@@ -249,6 +265,7 @@ function UserMenu() {
         </Dropdown.Item>
       </Dropdown.Content>
     </Dropdown.Root>
+    </>
   )
 }
 

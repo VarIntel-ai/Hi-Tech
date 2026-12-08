@@ -8,7 +8,7 @@ import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBi
 import { MENU } from '../menu'
 import {
   Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
-  TextInput, Th, Tr, useDebounced,
+  TextInput, Th, Tr, useDebounced, useParamState,
 } from './ui'
 
 export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date'
@@ -60,7 +60,7 @@ function permName(perm: string, action: string) {
 export function MasterScreen<T extends { id: number }>({ config }: { config: MasterConfig<T> }) {
   const { can } = useSession()
   const queryClient = useQueryClient()
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useParamState('q')
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<Record<string, any> | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)

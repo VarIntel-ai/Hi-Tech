@@ -3,7 +3,7 @@ import {
   RiSunLine, RiUser3Line,
 } from '@remixicon/react'
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
 import { ErrorBanner, Field, fieldError, HintText, TextInput } from '../../components/ui'
 import { useTheme } from '../../theme'
@@ -76,7 +76,7 @@ export function LoginShell({ children, note }: { children: ReactNode; note?: Rea
                 <svg viewBox="0 0 24 24" className="size-6" aria-hidden><path d="M5 19V5m0 7h7m0-7v14m4-14h4m-2 0v14" stroke="currentColor" strokeWidth="2.6" fill="none" strokeLinecap="round" /></svg>
               </div>
               <div className="leading-tight">
-                <div className="text-label-md">Hi-Tech ERP</div>
+                <div className="text-label-md">Hi-Tech</div>
                 <div className="whitespace-nowrap text-paragraph-xs text-white/60">Job work · Plating · Billing</div>
               </div>
             </div>
@@ -113,7 +113,7 @@ export function LoginShell({ children, note }: { children: ReactNode; note?: Rea
           <footer className="relative z-10 flex flex-wrap justify-center gap-x-5 gap-y-1 px-6 pb-5 text-paragraph-xs text-white/55 lg:absolute lg:bottom-6 lg:right-10 lg:p-0 xl:right-14">
             <span className="flex items-center gap-1.5"><RiShieldCheckLine className="size-3.5" />Secure sign-in</span>
             <span>Sessions end after 12 hours</span>
-            <span>© {new Date().getFullYear()} Hi-Tech ERP</span>
+            <span>© {new Date().getFullYear()} Hi-Tech</span>
           </footer>
         </div>
       </div>
@@ -141,6 +141,7 @@ export function Login() {
   const [busy, setBusy] = useState(false)
   const [forgot, setForgot] = useState(false)
   const [caps, onKey] = useCapsLock()
+  const navigate = useNavigate()
   if (user) return <Navigate to="/" replace />
 
   async function submit(e: FormEvent) {
@@ -148,6 +149,8 @@ export function Login() {
     setBusy(true)
     setError(null)
     try {
+      // Land on the app launcher once signed in (set first so the ERP screens never flash).
+      navigate('/apps', { replace: true })
       await login(username.trim(), password)
     } catch (err) {
       setError(err)

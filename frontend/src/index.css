@@ -10,18 +10,13 @@
   .dark {
     color-scheme: dark;
   }
-  /* Home screen: three surface weights (ink for the one hero tile, tint for the customer parts tile, paper for the
-     rest), one blue for data marks, and amber kept for "late" and "low". Dark mode has its own steps, not a flip. */
+  /* Home screen: flat white cards, one colour per card for its marks, and amber and red kept for "low", "late" and
+     "over". Dark mode has its own steps, not a flip. */
   :root {
-    --dash-ink-a: #0a1238;
-    --dash-ink-b: #2443c9;
-    --dash-ink-glow: rgb(122 152 255 / 0.42);
-    --dash-ink-shadow: rgb(36 67 201 / 0.55);
     --dash-paper: #ffffff;
-    --dash-tint-a: #edf1ff;
-    --dash-tint-b: #f8f9ff;
     --dash-line: #e8e8ec;
-    --dash-tint-line: #d9e1ff;
+    /* A card floats on a soft, wide shadow rather than sitting in a drawn box. */
+    --dash-lift: 0 0 0 1px rgb(16 24 40 / 0.04), 0 1px 2px rgb(16 24 40 / 0.04), 0 12px 32px -16px rgb(16 24 40 / 0.12);
     --dash-mark: #335cff;
     --dash-mark-strong: #14237f;
     --dash-mark-soft: #b9c6fd;
@@ -30,27 +25,19 @@
     --dash-warn: #d9630b;
     --dash-over: #e5283b;
     --dash-late: #ffb561;
-    --dash-aura: rgb(51 92 255 / 0.1);
   }
   .dark {
-    --dash-ink-a: #0e1640;
-    --dash-ink-b: #2a40ad;
-    --dash-ink-glow: rgb(122 152 255 / 0.3);
-    --dash-ink-shadow: rgb(0 0 0 / 0.6);
     --dash-paper: #232325;
-    --dash-tint-a: #1d2545;
-    --dash-tint-b: #212227;
     --dash-line: #38383c;
-    --dash-tint-line: #303c6b;
+    --dash-lift: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 36px -18px rgb(0 0 0 / 0.6);
     --dash-mark: #7f97ff;
     --dash-mark-strong: #d3dbff;
-    --dash-mark-soft: #3a4577;
+    --dash-mark-soft: #5a6aa8;
     --dash-track: #36373d;
     --dash-zone: #4b4d58;
     --dash-warn: #ff9a4d;
     --dash-over: #ff5c6c;
     --dash-late: #ffb561;
-    --dash-aura: rgb(127 151 255 / 0.1);
   }
   html {
     @apply antialiased;
@@ -106,157 +93,161 @@
     container: board / inline-size;
     position: relative;
     isolation: isolate;
+    /* The colour clouds behind the board reach past its sides; they must not make the page scroll sideways. */
+    overflow-x: clip;
+    overflow-clip-margin: 0;
+    /* Each card's own colour for its marks. Red and amber stay for trouble (--dash-over, --dash-warn). */
+    --dash-c-sales: var(--primary-base);
+    --dash-c-target: var(--feature-base);
+    --dash-c-stock: var(--stable-base);
+    --dash-c-made: var(--verified-base);
+    --dash-c-rej: var(--highlighted-base);
+    --dash-c-quiet: var(--away-base);
   }
-  .dash-board::before {
-    content: '';
-    position: absolute;
-    /* A soft glow behind the greeting. It fades out before every edge of its box, so no edge ever shows, and it
-       never reaches past the page padding around the board (16px on the smallest screens). */
-    top: -24px;
-    left: -16px;
-    width: min(820px, calc(100% + 32px));
-    height: 300px;
-    z-index: -1;
-    pointer-events: none;
-    background: radial-gradient(ellipse closest-side at 46% 44%, var(--dash-aura), transparent);
-  }
-  .dash-row {
+
+  /* --- the board: 12 columns where there is room, two on a tablet, one on a phone */
+  .dash-grid {
     display: grid;
     gap: 16px;
     grid-template-columns: minmax(0, 1fr);
   }
   @container board (min-width: 900px) {
-    .dash-row-lead {
-      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    .dash-grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
     }
-    .dash-row-small {
-      grid-template-columns: repeat(var(--tiles, 4), minmax(0, 1fr));
+    .dash-span-3 { grid-column: span 3; }
+    .dash-span-4 { grid-column: span 4; }
+    .dash-span-6 { grid-column: span 6; }
+    .dash-span-8 { grid-column: span 8; }
+    .dash-span-12 { grid-column: span 12; }
+  }
+  /* Attention sits beside the chart on a wide board and right under the key figures on a narrow one. */
+  .dash-wide-only { display: none !important; }
+  @container board (min-width: 900px) {
+    .dash-narrow-only { display: none !important; }
+    .dash-wide-only { display: grid !important; }
+  }
+  /* On a phone the key figures still sit two to a row; an odd one out takes the whole row. */
+  /* A laptop with the menu open has less width: the same look, a little less air. */
+  @container board (min-width: 900px) and (max-width: 1099.98px) {
+    .dash-grid { gap: 14px; }
+    .dash-card { padding: 16px; }
+  }
+  /* A phone keeps the same look with a little less air, so the content has room. */
+  @container board (max-width: 559.98px) {
+    .dash-grid { gap: 12px; }
+    .dash-card { padding: 16px; border-radius: 14px; }
+  }
+  @container board (max-width: 559.98px) {
+    .dash-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .dash-kpis > .dash-kpi:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+    .dash-kpis .dash-card {
+      padding: 16px;
     }
   }
   @container board (min-width: 560px) and (max-width: 899.98px) {
-    .dash-row-small {
+    .dash-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .dash-row-small > :last-child:nth-child(odd) {
+    .dash-grid > * {
+      grid-column: 1 / -1;
+    }
+    /* Key figures sit two to a row; an odd one out takes the whole row. */
+    .dash-grid > .dash-kpi {
+      grid-column: span 1;
+    }
+    .dash-grid > .dash-kpi:last-child:nth-child(odd) {
       grid-column: 1 / -1;
     }
   }
 
-  /* --- surfaces */
-  .dash-tile {
+  /* --- a card: white, floating on a soft shadow, with plenty of room inside */
+  .dash-card {
     position: relative;
     min-width: 0;
-    border-radius: 20px;
-    padding: 24px;
+    border-radius: 16px;
+    padding: 18px 20px;
     background: var(--dash-paper);
-    box-shadow: inset 0 0 0 1px var(--dash-line), 0 1px 2px rgb(10 13 20 / 0.04);
+    box-shadow: var(--dash-lift);
   }
-  .dark .dash-tile {
-    box-shadow: inset 0 0 0 1px var(--dash-line);
+  .dash-card-head {
+    min-height: 28px;
   }
-  /* The tinted tile has its own track and zone steps, or they would vanish into the tint. */
-  .dash-tint {
-    --dash-track: #d6defa;
-    --dash-zone: #aebbe8;
-    --dash-ring: var(--dash-tint-b);
-    --dash-hover: rgb(51 92 255 / 0.07);
-    background: linear-gradient(180deg, var(--dash-tint-a), var(--dash-tint-b));
-    box-shadow: inset 0 0 0 1px var(--dash-tint-line);
+  .dash-card-head h2 {
+    font-size: 1rem;
+    letter-spacing: -0.01em;
   }
-  .dark .dash-tint {
-    --dash-track: #2d3860;
-    --dash-zone: #4a598f;
-    --dash-hover: rgb(127 151 255 / 0.09);
-    box-shadow: inset 0 0 0 1px var(--dash-tint-line);
-  }
-  /* Inside the ink tile the usual text and mark variables turn white, so shared pieces work unchanged. */
-  .dash-ink {
-    --text-strong-950: #ffffff;
-    --text-sub-600: rgb(255 255 255 / 0.78);
-    --text-soft-400: rgb(255 255 255 / 0.64);
-    --stroke-soft-200: rgb(255 255 255 / 0.16);
-    --dash-mark: #ffffff;
-    --dash-mark-strong: #ffffff;
-    --dash-mark-soft: rgb(255 255 255 / 0.42);
-    --dash-track: rgb(255 255 255 / 0.18);
-    --dash-focus: #ffffff;
-    --dash-hover: rgb(255 255 255 / 0.08);
-    color: #ffffff;
-    background:
-      radial-gradient(90% 120% at 100% 0%, var(--dash-ink-glow), transparent 60%),
-      linear-gradient(140deg, var(--dash-ink-a) 8%, var(--dash-ink-b) 100%);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 24px 44px -28px var(--dash-ink-shadow);
-  }
-  .dark .dash-ink {
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 44px -28px var(--dash-ink-shadow);
-  }
-  .dash-tile a,
-  .dash-tile a:hover {
-    color: inherit;
+  .dash-card a,
+  .dash-card a:hover {
     text-decoration: none;
+  }
+  .dash-card a:not(.text-primary-base) {
+    color: inherit;
   }
   .dash-focus:focus-visible {
     outline: 2px solid var(--dash-focus, var(--dash-mark));
     outline-offset: 2px;
   }
-
-  /* --- type */
-  .dash-display {
-    font-size: 2rem;
-    font-size: clamp(1.625rem, 3.5cqi, 2.375rem);
-    line-height: 1.18;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .dash-hero-number {
-    font-size: 3.5rem;
-    font-size: clamp(2.75rem, 6.3cqi, 4.25rem);
-    line-height: 1.15;
-    font-weight: 600;
-    letter-spacing: -0.03em;
-    font-variant-numeric: tabular-nums lining-nums;
-  }
-  .dash-number {
-    font-size: 2rem;
-    line-height: 2.5rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums lining-nums;
-  }
-
-  /* --- the rolling hero number: each digit is a strip of 0-9 that slides to its value */
-  .dash-odo {
+  .dash-chip {
     display: inline-flex;
-    white-space: nowrap;
-  }
-  .dash-odo > span {
-    display: block;
-    height: 1.15em;
-    overflow: hidden;
-  }
-  .dash-odo-col {
-    width: 1ch;
-    text-align: center;
-  }
-  .dash-odo-col > span {
-    display: flex;
-    flex-direction: column;
-    transform: translateY(calc(var(--d) * -10%));
-    transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1);
-    transition-delay: calc(var(--i) * 40ms + 120ms);
-  }
-  .dash-odo-col > span > span {
-    display: block;
-    height: 1.15em;
-  }
-  .dash-odo-sign {
-    font-size: 0.6em;
-    line-height: calc(1.15em / 0.6);
-    height: calc(1.15em / 0.6) !important;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--dash-paper);
+    box-shadow: inset 0 0 0 1px var(--dash-line);
+    font-size: 0.875rem;
+    line-height: 1.25rem;
     font-weight: 500;
-    letter-spacing: 0;
-    margin-right: 0.08em;
-    color: var(--text-sub-600);
+    color: var(--text-strong-950);
+  }
+  /* A key figure shrinks a little on a narrow card rather than being cut off beside its ring. */
+  .dash-kpi {
+    container-type: inline-size;
+  }
+  /* A key figure's ring steps aside when its card is too narrow for both. */
+  @container (max-width: 200px) {
+    .dash-kpi-picture { display: none; }
+  }
+  .dash-kpi-value {
+    font-size: 1.5rem;
+    font-size: clamp(1.125rem, 8.6cqi, 1.5rem);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+  /* The Finance card: its three parts side by side on a wide board, one under another on a narrow one. */
+  .dash-fin {
+    display: grid;
+    gap: 20px;
+  }
+  @container board (min-width: 900px) {
+    .dash-fin {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0;
+    }
+    .dash-fin > * + * {
+      padding-left: 20px;
+      margin-left: 20px;
+      border-left: 1px solid var(--dash-line);
+    }
+  }
+  .dash-age {
+    min-width: 92px;
+    height: 26px;
+  }
+
+  /* --- rings draw themselves round once seen */
+  .dash-arc {
+    transition: stroke-dasharray 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* --- a stock level about to run out glows red, slowly, so it is seen from across the room */
+  .dash-glow {
+    animation: dash-glow 1.6s ease-in-out infinite alternate;
   }
 
   /* --- entrances: run once, started when the piece first scrolls into view (.is-seen) */
@@ -317,26 +308,13 @@
       opacity: 1;
     }
   }
-  /* A list that scrolls inside its tile: a thin bar, and the last rows fade out so it is plain there is more below. */
+  /* A list that scrolls inside its card: a thin bar, and the last rows fade out so it is plain there is more below. */
   .dash-scroll {
     scrollbar-width: thin;
     scrollbar-color: var(--stroke-sub-300) transparent;
     overscroll-behavior: contain;
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
-  }
-
-  .dash-more {
-    display: grid;
-    grid-template-rows: 0fr;
-    transition: grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .dash-more[data-open='true'] {
-    grid-template-rows: 1fr;
-  }
-  .dash-more > div {
-    overflow: hidden;
-    min-height: 0;
   }
 
   .dash-shimmer {
@@ -404,6 +382,14 @@
     clip-path: inset(0);
   }
 }
+@keyframes dash-glow {
+  from {
+    box-shadow: 0 0 0 0 rgb(229 40 59 / 0.15);
+  }
+  to {
+    box-shadow: 0 0 12px 3px rgb(229 40 59 / 0.55);
+  }
+}
 @keyframes dash-fade {
   from {
     opacity: 0;
@@ -428,8 +414,11 @@
     stroke-dashoffset: 0 !important;
     clip-path: none !important;
   }
-  .dash-odo-col > span,
-  .dash-more,
+  .dash-glow {
+    animation: none !important;
+    box-shadow: 0 0 10px 2px rgb(229 40 59 / 0.45);
+  }
+  .dash-arc,
   .dash-rowlink,
   .dash-rowlink .dash-chevron {
     transition: none !important;
@@ -562,4 +551,177 @@
   .login-rise, .pl-blob, .pl-window, .pl-cloud, .pl-smoke, .pl-gear, .pl-hoist-x, .pl-hoist-y, .pl-part, .pl-bubble, .pl-led,
   .pl-press, .pl-nod, .pl-walker, .pl-leg-a, .pl-leg-b { animation: none !important; }
   .pl-walker { transform: translateX(420px); }
+}
+
+/* ------------------------------------------------ app launcher (after sign-in) */
+@property --lx-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.lx-bar {
+  background: rgba(255, 255, 255, 0.66); backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 0 0 1px rgba(14, 66, 71, 0.08), 0 12px 30px -24px rgba(10, 50, 54, 0.4);
+}
+.dark .lx-bar { background: rgba(13, 26, 28, 0.7); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.lx-step {
+  display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 9999px;
+  background: #2547D0; color: #fff; font-size: 11px; font-weight: 600;
+}
+.lx-kbd {
+  display: inline-flex; min-width: 22px; height: 20px; align-items: center; justify-content: center; padding: 0 5px; border-radius: 6px;
+  font: 500 11px/1 inherit; color: var(--text-sub-600); box-shadow: inset 0 0 0 1px var(--stroke-soft-200), 0 1px 0 var(--stroke-soft-200);
+}
+.lx-tile {
+  --tint: 37 71 208; position: relative; isolation: isolate; border-radius: 24px;
+  background: rgba(255, 255, 255, 0.74); backdrop-filter: blur(16px) saturate(1.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 0 0 1px rgba(14, 66, 71, 0.08), 0 18px 40px -30px rgba(10, 50, 54, 0.5);
+  transition: transform 350ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 350ms, opacity 300ms;
+}
+.dark .lx-tile { background: rgba(13, 26, 28, 0.74); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(255, 255, 255, 0.06), 0 18px 40px -24px rgba(0, 0, 0, 0.8); }
+/* soft light that follows the pointer */
+.lx-tile::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 300ms;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 35%), rgb(var(--tint) / 0.16), transparent 65%);
+}
+.lx-tile:hover::before { opacity: 1; }
+.lx-strip { background: rgba(255, 255, 255, 0.6); box-shadow: inset 0 0 0 1px rgba(14, 66, 71, 0.06); }
+.dark .lx-strip { background: rgba(255, 255, 255, 0.03); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.lx-hit:focus-visible, .lx-strip:focus-visible { box-shadow: 0 0 0 2px rgb(var(--tint)); }
+.lx-hit:focus-visible { border-radius: 24px 24px 18px 18px; }
+
+.lx-icon {
+  position: relative; display: grid; width: 84px; height: 84px; place-items: center; border-radius: 26px;
+  transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), color 300ms, box-shadow 300ms;
+}
+.lx-live .lx-icon, .lx-icon-live {
+  color: #fff; background: linear-gradient(155deg, #4A72FF 0%, #2547D0 70%);
+  box-shadow: 0 16px 32px -14px rgba(37, 71, 208, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 -2px 0 rgba(0, 0, 0, 0.12);
+}
+.lx-live .lx-icon { animation: lx-float 5s ease-in-out infinite; }
+.lx-soon .lx-icon, .lx-icon-tint {
+  color: var(--text-soft-400); background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(240, 244, 243, 0.9));
+  box-shadow: inset 0 0 0 1px var(--stroke-soft-200), 0 10px 24px -18px rgba(10, 50, 54, 0.5);
+}
+.dark .lx-soon .lx-icon, .dark .lx-icon-tint { background: rgba(255, 255, 255, 0.03); }
+.lx-icon-tint { color: rgb(var(--tint)); }
+.lx-soon:hover .lx-icon { color: rgb(var(--tint)); transform: translateY(-3px); }
+.lx-soon { opacity: 0.92; }
+.lx-soon:hover { opacity: 1; }
+.lx-gear { transform-origin: 12px 12px; transition: transform 1.4s cubic-bezier(0.22, 1, 0.36, 1); }
+.lx-live:hover .lx-gear { transform: rotate(144deg); }
+.lx-live:hover { transform: translateY(-5px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 0 0 1px rgb(var(--tint) / 0.2), 0 34px 60px -30px rgb(var(--tint) / 0.6); }
+.lx-live:hover .lx-icon { transform: scale(1.07); }
+/* moving light around the edge of the live tile */
+.lx-live::after {
+  content: ''; position: absolute; inset: 0; padding: 1.5px; border-radius: inherit; pointer-events: none;
+  background: conic-gradient(from var(--lx-angle), transparent 0 55%, rgb(var(--tint) / 0.9) 72%, #7FD1C7 82%, transparent 94%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: lx-ring 6s linear infinite;
+}
+/* rings spreading out behind the live icon */
+.lx-halo {
+  position: absolute; left: 50%; top: 50%; width: 84px; height: 84px; margin: -42px 0 0 -42px; border-radius: 30px;
+  border: 1.5px solid rgb(var(--tint) / 0.35); animation: lx-halo 3.2s ease-out infinite; pointer-events: none;
+}
+.lx-go { opacity: 0; transform: translate(-4px, 4px) scale(0.85); transition: all 300ms cubic-bezier(0.22, 1, 0.36, 1); }
+.lx-live:hover .lx-go, .lx-strip:focus-visible .lx-go { opacity: 1; transform: none; }
+.lx-opening .lx-icon { animation: lx-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.lx-leaving > div:not(.login-decor) { transition: opacity 360ms ease, transform 360ms ease, filter 360ms ease; opacity: 0; transform: scale(0.985); filter: blur(2px); }
+
+.lx-sheet {
+  background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(20px) saturate(1.3);
+  box-shadow: 0 0 0 1px rgba(14, 66, 71, 0.08), 0 40px 80px -30px rgba(10, 50, 54, 0.55);
+  animation: lx-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.dark .lx-sheet { background: rgba(13, 26, 28, 0.94); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 40px 80px -30px rgba(0, 0, 0, 0.9); }
+.lx-sheet-head { background: radial-gradient(120% 90% at 0% 0%, rgb(var(--tint) / 0.14), transparent 60%); }
+.lx-fade { animation: pl-rise 300ms ease both; }
+
+@keyframes lx-ring { to { --lx-angle: 360deg; } }
+@keyframes lx-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -5px; } }
+@keyframes lx-halo { 0% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(1.9); opacity: 0; } }
+@keyframes lx-pop { 40% { transform: scale(0.92); } 100% { transform: scale(1.35); opacity: 0; } }
+@keyframes lx-in { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .lx-live::after, .lx-live .lx-icon, .lx-halo, .lx-sheet, .lx-fade, .lx-opening .lx-icon { animation: none !important; }
+  .lx-halo { display: none; }
+}
+
+/* ------------------------------------------------ home screen: glow and motion */
+@property --dash-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+/* soft colour clouds drifting behind the board */
+.dash-aurora {
+  position: absolute; inset: -60px -80px auto; height: 620px; z-index: -1; pointer-events: none;
+  filter: blur(70px); opacity: 0.75;
+  /* fades out before the board's sides, where it is clipped, so no hard edge shows */
+  -webkit-mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
+  mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
+  background:
+    radial-gradient(38% 46% at 12% 30%, color-mix(in srgb, var(--primary-base) 26%, transparent), transparent 70%),
+    radial-gradient(34% 42% at 88% 18%, color-mix(in srgb, var(--feature-base) 20%, transparent), transparent 70%),
+    radial-gradient(30% 40% at 55% 85%, color-mix(in srgb, var(--stable-base) 18%, transparent), transparent 70%);
+  animation: dash-aurora 22s ease-in-out infinite alternate;
+}
+.dark .dash-aurora { opacity: 0.32; }
+/* cards: lift, glow in their own colour, a light that follows the mouse and a moving lit edge */
+.dash-card {
+  --glow: var(--dash-mark); isolation: isolate;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms ease;
+}
+.dash-card::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: 0;
+  background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--glow) 10%, transparent), transparent 70%);
+  transition: opacity 320ms ease;
+}
+.dash-card::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0;
+  background: conic-gradient(from var(--dash-angle), transparent 0 60%, color-mix(in srgb, var(--glow) 85%, transparent) 78%, transparent 92%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  transition: opacity 320ms ease; animation: dash-orbit 4s linear infinite;
+}
+@media (hover: hover) {
+  .dash-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--dash-lift), 0 0 0 1px color-mix(in srgb, var(--glow) 18%, transparent), 0 24px 48px -24px color-mix(in srgb, var(--glow) 45%, transparent);
+  }
+  .dash-card:hover::before, .dash-card:hover::after { opacity: 1; }
+  .dash-card:hover .dash-icon { transform: scale(1.08) rotate(-4deg); }
+}
+/* key-figure icons breathe a soft halo */
+.dash-icon { position: relative; transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.dash-icon::after { content: ''; position: absolute; inset: 0; border-radius: inherit; animation: dash-breathe 3.2s ease-in-out infinite; }
+/* today's bar glows */
+.dash-today { animation: dash-today 2.2s ease-in-out infinite alternate; }
+/* live dot beside "Updated" */
+.dash-live { position: relative; width: 7px; height: 7px; border-radius: 9999px; background: var(--success-base); }
+.dash-live::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--success-base); animation: dash-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
+
+@keyframes dash-aurora { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(40px, 20px) scale(1.06); } 100% { transform: translate(-30px, 10px) scale(0.97); } }
+@keyframes dash-orbit { to { --dash-angle: 360deg; } }
+@keyframes dash-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--glow) 0%, transparent); }
+  50% { box-shadow: 0 0 16px 2px color-mix(in srgb, var(--glow) 38%, transparent); }
+}
+@keyframes dash-today {
+  from { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--dash-mark) 40%, transparent)); }
+  to { filter: drop-shadow(0 0 9px color-mix(in srgb, var(--dash-mark) 85%, transparent)); }
+}
+@keyframes dash-ping { 0% { transform: scale(1); opacity: 0.7; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .dash-aurora, .dash-card::after, .dash-icon::after, .dash-today, .dash-live::after { animation: none !important; }
+  .dash-card, .dash-card:hover { transform: none !important; }
+}
+
+/* ------------------------------------------------ app background (light mode)
+   A solid, very pale version of the login page's teal, so moving from sign-in to the launcher to the ERP feels like
+   one place. Cards stay white so figures and tables read cleanly. Dark mode keeps its
+   own look; print stays plain white. */
+@media screen {
+  /* one solid, very light teal-grey: the login page's colour, much paler */
+  html:not(.dark) body {
+    background: #F3F7F6;
+  }
+  /* the sidebar lets the tint through a little */
+  html:not(.dark) .app-sidebar {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(18px) saturate(1.2);
+    border-color: rgba(14, 66, 71, 0.09);
+  }
 }

@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from django.core.cache import cache
 from django.db.models import Count, DecimalField, F, Max, OuterRef, Q, Subquery, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -26,8 +26,13 @@ from .models import FinancialYear
 
 ZERO = Decimal(0)
 QTY = DecimalField(max_digits=18, decimal_places=3)
-EWB_LOOKBACK_DAYS = 7
 PDC_LOOKAHEAD_DAYS = 7
+FINANCE_CUSTOMERS = 4  # customers listed under "Paid by customers"
+FINANCE_ROWS = 3  # cheques, and bills falling due, listed on the Finance card
+CHEQUE_LOOKAHEAD_DAYS = 30  # cheques dated within this many days are listed
+EINVOICE_LATE = timedelta(hours=1)  # a bill still without its e-invoice after this long means the automatic sending is stuck
+QUIET_DAYS = 90  # a customer who has sent nothing for this long has stopped ordering
+TARGET_WEIGHTS = (3, 2, 1)  # last month, the month before, the one before that: the month's sales target is their weighted average
 # Customer parts received for job work must go back within one year (the GST rule for inputs). The Pending challan
 # report states the same limit and highlights from the same warning day; keep the two screens on these numbers.
 CHALLAN_LIMIT_DAYS = 365
@@ -38,8 +43,15 @@ DELIVERY_LOOKBACK_DAYS = 14  # a delivery asked for longer ago than this has bee
 DAILY_POINTS = 30  # days in the sales and bank balance series
 RECENT_DAYS = 14  # how far back "the last working day" is looked for
 FLAGGED_CUSTOMERS = 4  # customers named on the day line
+STOCK_CUSTOMERS = 5  # customers listed under "Customer stock with us"
+QUIET_CUSTOMERS = 3  # customers named under "Customers not ordering"
 LOW_STOCK_ROWS = 3
-SCHEDULE_MIN_DAYS = 4  # a month's schedule entered on fewer days than this cannot say what was due by today
+STOCK_CRITICAL_PCT = 40  # an item below this share of its minimum is very low: its bar glows red and its row turns red
+# Stock movements that are a real delivery of stock. Moves between stores, reversals of cancelled documents and returns
+# also bring stock in, but nothing new arrived with them.
+DELIVERY_SOURCES = ("purchase.MaterialReceipt", "opening")
+ORDER_SHOWN_DAYS = 30  # "Ordered on ..." stays beside a low item this long, unless the stock arrives first
+ORDER_REPEAT = timedelta(minutes=10)  # the same order to the same supplier again within this is taken as a double click
 
 
 def _s(value):
@@ -98,11 +110,44 @@ def _sales(company, today):
         daily.append({"date": d.isoformat(), "value": _s(v), "count": n})
     last = _last_day(by_day, today)
     return {
+        "target": _sales_target(company, today),
         "today": {"value": _s(today_v), "count": today_n},
         "last_day": {"date": last.isoformat(), "value": _s(by_day[last][0]), "count": by_day[last][1]} if last else None,
         "month": {"value": _s(month_v), "count": month_n},
         "prev_month_to_date": {"value": _s(prev_v)},
         "daily": daily,
+    }
+
+
+def _sales_target(company, today):
+    """This month's sales target, worked out so nobody has to type one in: the weighted average of the last three
+    full months, the latest counting most (TARGET_WEIGHTS). Months before the company's first bill are left out, so a
+    company that started recently is not given a target dragged down by empty months. None without any history."""
+    from apps.sales.models import DocStatus, SalesInvoice
+
+    posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
+    first_bill = posted.order_by("date").values_list("date", flat=True).first()
+    month_start, month_end = _month_bounds(today)
+    months = []
+    end = month_start
+    for weight in TARGET_WEIGHTS:
+        first = (end - timedelta(days=1)).replace(day=1)
+        end = first
+        # a month the company only started late in (first bill after its first week) would understate a normal month
+        if first_bill is not None and first_bill <= first + timedelta(days=7):
+            months.append((first, weight))
+    if not months:
+        return None
+    totals = {r["m"]: r["v"] or ZERO for r in posted.filter(date__gte=months[-1][0], date__lt=month_start)
+              .annotate(m=TruncMonth("date")).order_by().values("m").annotate(v=Sum("grand_total"))}
+    weights = sum(w for _, w in months)
+    target = sum((totals.get(m, ZERO) * w for m, w in months), ZERO) / weights
+    if target <= 0:
+        return None
+    return {
+        "value": _s(target.quantize(Decimal("1"))),
+        "months": [{"month": m.isoformat(), "value": _s(totals.get(m, ZERO)), "weight": w} for m, w in months],
+        "day": today.day, "days_in_month": month_end.day,
     }
 
 
@@ -147,17 +192,23 @@ def _open_items(company, today):
                  .select_related("party"))
         total = due_week = ZERO
         late = defaultdict(lambda: ZERO)
+        credits = defaultdict(lambda: ZERO)
         names = {}
         for it in items:
             o = it.outstanding
             if o == 0:
                 continue
             total += o
-            if it.due_date < today:
+            if o < 0:
+                # A payment on account or a credit note is dated the day it is made, so it is "due" today. It still
+                # pays the same party's late bills at once: "Overdue from X" must not stay up all day after X paid.
+                credits[it.party_id] += o
+            elif it.due_date < today:
                 late[it.party_id] += o
                 names[it.party_id] = it.party.name
-            elif it.due_date <= week_end:
+            if today <= it.due_date <= week_end:
                 due_week += o
+        late = {p: v + credits[p] for p, v in late.items()}
         late = {p: v for p, v in late.items() if v > 0}
         # The late amount is what the late parties themselves owe late. Another party's advance or credit note
         # (a negative open item) must not shrink it, or the tile could say "nothing is late" beside a late payer.
@@ -167,6 +218,87 @@ def _open_items(company, today):
             "total": _s(total), "overdue": _s(overdue), "due_this_week": _s(due_week),
             "late": {"parties": len(late), "worst": {"party": worst, "name": names[worst], "amount": _s(late[worst])} if worst else None},
         }
+    return out
+
+
+def _finance(company, today, has):
+    """The month in money for the Finance card: what customers paid (and for which bills), what was paid to suppliers,
+    the cheques coming up, and the customer bills still to be paid this month."""
+    from apps.accounts.models import AccountVoucher, AccountVoucherLine, Allocation, OpenItem
+    from apps.accounts.vouchers import default_side
+
+    start = today.replace(day=1)
+    end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    out = {"month_start": start.isoformat(), "month_end": end.isoformat()}
+
+    if has("accounts.view_accountvoucher"):
+        lines = (AccountVoucherLine.objects.filter(
+            voucher__company=company, voucher__status=AccountVoucher.Status.POSTED,
+            voucher__kind__in=[AccountVoucher.Kind.CASH, AccountVoucher.Kind.BANK],
+            voucher__date__gte=start, voucher__date__lte=today, account__party__isnull=False)
+            .select_related("account__party", "voucher").order_by())
+        received = paid = ZERO
+        by_party, line_party = {}, {}
+        for l in lines:
+            party = l.account.party
+            if default_side(party, l) == OpenItem.Side.RECEIVABLE:
+                amount = l.credit - l.debit  # money in from the customer (a refund counts against it)
+                received += amount
+                p = by_party.setdefault(party.pk, {"party": party.pk, "name": party.name, "amount": ZERO, "last": None, "bills": []})
+                p["amount"] += amount
+                if amount > 0:
+                    p["last"] = max(p["last"] or l.voucher.date, l.voucher.date)
+                line_party[l.pk] = party.pk
+            else:
+                paid += l.debit - l.credit  # money out to the supplier
+        # The bills each customer's payments settled, as the payment was set against them.
+        settled = (Allocation.objects.filter(line_id__in=list(line_party), amount__gt=0, open_item__amount__gt=0)
+                   .values_list("line_id", "open_item__doc_number").order_by("open_item__doc_date", "open_item_id").distinct())
+        for line_id, number in settled:
+            bills = by_party[line_party[line_id]]["bills"]
+            if number not in bills:
+                bills.append(number)
+        rows = sorted((p for p in by_party.values() if p["amount"] > 0), key=lambda p: (-p["amount"], p["name"]))
+        out["received"] = {
+            "total": _s(received),
+            "customers": [{**p, "amount": _s(p["amount"]), "last": p["last"].isoformat() if p["last"] else None,
+                           "bills": p["bills"][:3], "bills_more": max(len(p["bills"]) - 3, 0)} for p in rows[:FINANCE_CUSTOMERS]],
+            "more": max(len(rows) - FINANCE_CUSTOMERS, 0),
+        }
+        out["paid_out"] = _s(paid)
+
+        # Cheques dated from today on that the bank has not cleared yet: money to come in, or to go out.
+        cheques = list(AccountVoucher.objects.filter(
+            company=company, mode=AccountVoucher.Mode.CHEQUE, cleared_on__isnull=True,
+            cheque_date__gte=today, cheque_date__lte=today + timedelta(days=CHEQUE_LOOKAHEAD_DAYS))
+            .exclude(status=AccountVoucher.Status.CANCELLED).order_by("cheque_date", "id")
+            .prefetch_related("lines__account__party"))
+        rows = []
+        for v in cheques:
+            parties = [l for l in v.lines.all() if getattr(l.account, "party", None) is not None]
+            if not parties:
+                continue
+            net = sum((l.credit - l.debit for l in parties), ZERO)  # + money in, - money out
+            rows.append({"id": v.pk, "kind": v.kind, "date": v.cheque_date.isoformat(), "name": parties[0].account.party.name,
+                         "amount": _s(abs(net)), "incoming": net >= 0, "cheque_no": v.cheque_no})
+        out["cheques"] = {"rows": rows[:FINANCE_ROWS], "count": len(rows),
+                          "in": _s(sum((Decimal(r["amount"]) for r in rows if r["incoming"]), ZERO)),
+                          "out": _s(sum((Decimal(r["amount"]) for r in rows if not r["incoming"]), ZERO))}
+
+    if has("accounts.view_openitem"):
+        due = {}
+        for side, key in ((OpenItem.Side.RECEIVABLE, "from_customers"), (OpenItem.Side.PAYABLE, "to_suppliers")):
+            items = [it for it in OpenItem.objects.filter(company=company, side=side, is_cancelled=False, amount__gt=0,
+                                                          due_date__gte=today, due_date__lte=end)
+                     .exclude(amount=F("settled")).select_related("party").order_by("due_date", "id") if it.outstanding > 0]
+            due[key] = {"total": _s(sum((it.outstanding for it in items), ZERO)), "bills": len(items)}
+            if side == OpenItem.Side.RECEIVABLE:
+                due["next"] = [{"party": it.party_id, "name": it.party.name, "number": it.doc_number, "date": it.due_date.isoformat(),
+                                "amount": _s(it.outstanding)} for it in items[:FINANCE_ROWS]]
+        # What is already late, netted the same way as the attention row, so the two always agree.
+        late = _open_items(company, today)["receivable"]
+        due["late"] = {"total": late["overdue"], "parties": late["late"]["parties"]}
+        out["due"] = due
     return out
 
 
@@ -207,6 +339,34 @@ def _challan_picture(challans, limit=CHALLAN_LIMIT_DAYS, warn=CHALLAN_WARN_DAYS)
     }
 
 
+def _customer_stock(challans, limit=CHALLAN_LIMIT_DAYS, warn=CHALLAN_WARN_DAYS):
+    """What the open challans add up to (parts, kinds of part, value) and the same per customer, biggest value first.
+
+    `challans` is one dict per open challan: party, name, age in days, qty and value still here, item ids, units."""
+    units = set().union(*(r["units"] for r in challans)) if challans else set()
+    by_party = {}
+    for r in challans:
+        p = by_party.setdefault(r["party"], {"party": r["party"], "name": r["name"], "challans": 0, "qty": ZERO, "value": ZERO, "days": 0, "over": 0, "near": 0})
+        p["challans"] += 1
+        p["qty"] += r["qty"]
+        p["value"] += r["value"]
+        p["days"] = max(p["days"], r["age"])
+        p["over"] += r["age"] > limit
+        p["near"] += warn <= r["age"] <= limit
+    rows = sorted(by_party.values(), key=lambda p: (-p["value"], -p["qty"], p["name"]))
+    return {
+        "stock": {
+            "qty": _s(sum((r["qty"] for r in challans), ZERO)),
+            "value": _s(sum((r["value"] for r in challans), ZERO).quantize(Decimal("0.01"))),
+            "items": len(set().union(*(r["items"] for r in challans))) if challans else 0,
+            "unit": next(iter(units)) if len(units) == 1 else None,
+        },
+        "by_customer": [{**p, "qty": _s(p["qty"]), "value": _s(p["value"].quantize(Decimal("0.01"))), "days_left": limit - p["days"]}
+                        for p in rows[:STOCK_CUSTOMERS]],
+        "by_customer_more": max(len(rows) - STOCK_CUSTOMERS, 0),
+    }
+
+
 def _unit(*sources):
     """The one unit every quantity in `sources` is counted in (its GST unit code, "NOS" or "KGS"), or None when they
     mix units or there is nothing. `sources` are (queryset, path to the item) pairs. The screen says "pieces" or "kg"
@@ -232,21 +392,27 @@ def _jobwork(company, today):
     # away at once when a receipt or a return was added or cancelled (the stamp), or the day changed.
     stamp = (today.isoformat(), *authorised.aggregate(n=Count("id"), last=Max("id")).values(),
              *sent_back.aggregate(n=Count("id"), last=Max("id"), q=Sum("qty")).values())
-    key = f"home:open-challans:{company.pk}"
+    key = f"home:open-challans:v2:{company.pk}"
     kept = cache.get(key)
     if kept and kept[0] == stamp:
         open_challans = kept[1]
     else:
-        lines = list(authorised.select_related("receipt__party"))
+        lines = list(authorised.select_related("receipt__party", "item__uom"))
         keys = {(l.receipt.party_id, l.item_id) for l in lines}
         returned = returned_by_receipt_line(company, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}) if keys else defaultdict(lambda: ZERO)
         by_receipt = {}  # a challan (receipt) is open while any of its lines still has parts here
         for l in lines:
             accepted = max(l.received_qty - l.rejected_qty, ZERO)
-            if accepted - min(returned[l.pk], accepted) <= 0:
+            left = accepted - min(returned[l.pk], accepted)
+            if left <= 0:
                 continue
             r = l.receipt
-            by_receipt[r.pk] = (r.party_id, r.party.name, (today - (r.f57_date or r.challan_date or r.date)).days)
+            row = by_receipt.setdefault(r.pk, {"party": r.party_id, "name": r.party.name, "age": (today - (r.f57_date or r.challan_date or r.date)).days,
+                                               "qty": ZERO, "value": ZERO, "items": set(), "units": set()})
+            row["qty"] += left
+            row["value"] += left * l.rate  # the value per piece written on the customer's challan
+            row["items"].add(l.item_id)
+            row["units"].add(l.item.uom.gst_uqc)
         open_challans = list(by_receipt.values())
         cache.set(key, (stamp, open_challans), CHALLAN_CACHE_SECONDS)
 
@@ -261,71 +427,13 @@ def _jobwork(company, today):
 
     last = _last_day(set(came) | set(went), today)
     return {
-        **_challan_picture(open_challans),
+        **_challan_picture((r["party"], r["name"], r["age"]) for r in open_challans),
+        **_customer_stock(open_challans),
         "limit_days": CHALLAN_LIMIT_DAYS, "warn_days": CHALLAN_WARN_DAYS,
         "unit": _unit((recent_in, "item"), (recent_out, "receipt_line__item")),
         "today": movement(today),
         "last_day": {"date": last.isoformat(), **movement(last)} if last else None,
     }
-
-
-# ---------------------------------------------------------------- month's target (despatch schedule)
-
-
-def _schedule_position(lines, sold, day, days_in_month):
-    """Where the month's schedule stands on `day`.
-
-    `lines` is (party id, party name, item id, {day of month: quantity}) per schedule line and `sold` the quantity
-    billed this month per (party id, item id). What was due by today comes from the day-wise quantities; when the
-    month was entered on only a few days (one lump on the 1st, say) the days of the month gone by are used instead."""
-    by_party = {}
-    schedule_days = set()
-    for party, name, item, days in lines:
-        p = by_party.setdefault(party, {"party": party, "name": name, "scheduled": ZERO, "due": ZERO, "despatched": ZERO})
-        line_total = ZERO
-        for key, value in (days or {}).items():
-            try:
-                n, q = int(key), Decimal(str(value or 0))
-            except (ValueError, ArithmeticError):
-                continue
-            if q <= 0:
-                continue
-            p["scheduled"] += q
-            line_total += q
-            schedule_days.add(n)
-            if n <= day:
-                p["due"] += q
-        # Counted up to what was scheduled for this part: sending one customer extra does not make up for another
-        # customer who got nothing.
-        p["despatched"] += min(sold.get((party, item), ZERO), line_total)
-    daywise = len(schedule_days) >= SCHEDULE_MIN_DAYS
-    if not daywise:
-        for p in by_party.values():
-            p["due"] = p["scheduled"] * day / days_in_month
-    scheduled = sum((p["scheduled"] for p in by_party.values()), ZERO)
-    despatched = sum((p["despatched"] for p in by_party.values()), ZERO)
-    due = sum((p["due"] for p in by_party.values()), ZERO)
-    behind = max((p for p in by_party.values() if p["due"] - p["despatched"] > 0), key=lambda p: p["due"] - p["despatched"], default=None)
-    return {
-        "scheduled": _s(scheduled), "despatched": _s(despatched),
-        "achieved_pct": _pct(despatched, scheduled), "due_pct": _pct(due, scheduled), "daywise": daywise,
-        "customers": len(by_party),
-        "behind": {"party": behind["party"], "name": behind["name"]} if behind else None,
-    }
-
-
-def _despatch(company, today):
-    from apps.despatch.models import MonthlyScheduleLine
-    from apps.sales.models import DocStatus, SalesInvoiceLine
-
-    first, last = _month_bounds(today)
-    scheduled = MonthlyScheduleLine.objects.filter(schedule__company=company, schedule__year=today.year, schedule__month=today.month)
-    lines = scheduled.order_by().values_list("schedule__party_id", "schedule__party__name", "item_id", "days")
-    sold = {(r["invoice__party_id"], r["item_id"]): r["q"] or ZERO for r in
-            SalesInvoiceLine.objects.filter(invoice__company=company, invoice__status=DocStatus.POSTED, invoice__date__gte=first, invoice__date__lte=last)
-            .order_by().values("invoice__party_id", "item_id").annotate(q=Sum("qty"))}
-    return {"month": today.month, "day": today.day, "days_in_month": last.day, "unit": _unit((scheduled, "item")),
-            **_schedule_position(lines, sold, today.day, last.day)}
 
 
 # ---------------------------------------------------------------- production & quality
@@ -363,32 +471,163 @@ def _production(company, today):
         reasons[r["reject_reason__name"]] += r["q"] or ZERO
     top_reason = max((name for name, q in reasons.items() if q > 0), key=lambda name: reasons[name], default=None)
     last = _last_day((d for d, (p, _) in by_day.items() if p > 0), today)
+
+    # The same month in rupees: each customer's part at the rate it is billed at, so a rejected costly part weighs more
+    # than a cheap one ("1 crore billed, 500 rupees rejected").
+    pairs = defaultdict(lambda: [ZERO, ZERO])
+    for r in (window.filter(entry__date__gte=month_start).order_by().values("wo_line__work_order__party_id", "item_id")
+              .annotate(p=Sum("prod_qty"), r=Sum("rej_qty"))):
+        pair = pairs[(r["wo_line__work_order__party_id"], r["item_id"])]
+        pair[0] += r["p"] or ZERO
+        pair[1] += r["r"] or ZERO
+    for r in (checked.filter(production_line__entry__date__gte=month_start).order_by()
+              .values("production_line__wo_line__work_order__party_id", "production_line__item_id")
+              .annotate(q=Sum(F("rejected_qty") + F("dev_reject_qty")))):
+        pairs[(r["production_line__wo_line__work_order__party_id"], r["production_line__item_id"])][1] += r["q"] or ZERO
+    rates = _billing_rates(company, pairs, today)
+    made_value = sum((p * rates[k] for k, (p, _) in pairs.items()), ZERO).quantize(Decimal("0.01"))
+    rejected_value = sum((r * rates[k] for k, (_, r) in pairs.items()), ZERO).quantize(Decimal("0.01"))
+    # A part with no price anywhere would count as 0 rupees and make "by value" look better than it is (a costly
+    # rejection left out entirely), so then the value figures are not sent and the tile shows quantity only.
+    priced = all(rates[k] > 0 for k, (p, r) in pairs.items() if p > 0 or r > 0)
     return {
         "unit": _unit((window, "item")),
         "today": day(today),
         "last_day": {"date": last.isoformat(), **day(last)} if last else None,
-        "month": {"made": _s(made), "rejected": _s(rejected), "rej_pct": _pct(rejected, made)},
+        "month": {"made": _s(made), "rejected": _s(rejected), "rej_pct": _pct(rejected, made),
+                  "made_value": _s(made_value) if priced else None, "rejected_value": _s(rejected_value) if priced else None,
+                  "rej_value_pct": _pct(rejected_value, made_value) if priced else None},
         "top_reason": top_reason,
         "series": [{"date": (start + timedelta(days=i)).isoformat(), **day(start + timedelta(days=i))} for i in range(RECENT_DAYS)],
+    }
+
+
+def _billing_rates(company, pairs, today):
+    """Rate per piece each (customer, part) is billed at: the customer's rate list on `today` (less its discount), else
+    the rate on the customer's latest order for the part (bills take their rate from the order), else the part's own
+    sale rate. A part made for no customer in particular uses its sale rate. 0 when the part has no price anywhere."""
+    from apps.masters.models import Item, PartyItem
+    from apps.sales.models import CustomerOrder, CustomerOrderLine
+
+    items = {i for _, i in pairs}
+    parties = {p for p, _ in pairs if p}
+    listed, ordered = {}, {}
+    for r in (PartyItem.objects.filter(company=company, party_id__in=parties, item_id__in=items, valid_from__lte=today)
+              .order_by("party_id", "item_id", "-valid_from").values("party_id", "item_id", "rate", "discount_pct")):
+        listed.setdefault((r["party_id"], r["item_id"]), r["rate"] * (100 - r["discount_pct"]) / 100)
+    for r in (CustomerOrderLine.objects.filter(order__company=company, order__party_id__in=parties, item_id__in=items, order__date__lte=today, rate__gt=0)
+              .exclude(order__status=CustomerOrder.Status.CANCELLED)
+              .order_by("order__party_id", "item_id", "-order__date", "-id").values("order__party_id", "item_id", "rate", "discount_pct")):
+        ordered.setdefault((r["order__party_id"], r["item_id"]), r["rate"] * (100 - r["discount_pct"]) / 100)
+    sale = dict(Item.objects.filter(pk__in=items).values_list("id", "sale_rate"))
+    return {k: listed.get(k) or ordered.get(k) or sale.get(k[1]) or ZERO for k in pairs}
+
+
+# ---------------------------------------------------------------- customers who stopped ordering
+
+
+def _customers(company, today):
+    """Customers who sent work or orders in the last year but nothing in the last QUIET_DAYS, the biggest first.
+
+    An order is what a customer starts: parts sent to us on a challan, a customer order, or a bill for goods sold to
+    them. A job work bill is not counted: it only follows parts the customer sent earlier, so a customer who stopped
+    sending parts would otherwise look active for as long as their last parts were being billed."""
+    from apps.gate.models import JobWorkReceipt
+    from apps.masters.models import Party
+    from apps.sales.models import CustomerOrder, DocStatus, SalesInvoice
+
+    year_ago = today - timedelta(days=365)
+    last = {}
+    sources = (
+        JobWorkReceipt.objects.filter(company=company, status=JobWorkReceipt.Status.AUTHORISED, date__gte=year_ago, date__lte=today),
+        CustomerOrder.objects.filter(company=company, date__gte=year_ago, date__lte=today).exclude(status=CustomerOrder.Status.CANCELLED),
+        SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, job_work=False, date__gte=year_ago, date__lte=today),
+    )
+    for queryset in sources:
+        for party, day in queryset.order_by().values("party_id").annotate(d=Max("date")).values_list("party_id", "d"):
+            last[party] = max(last.get(party, day), day)
+    quiet_since = today - timedelta(days=QUIET_DAYS)
+    quiet = [p for p, d in last.items() if d < quiet_since]
+    billed = {r["party_id"]: r["v"] or ZERO for r in SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, party_id__in=quiet, date__gte=year_ago)
+              .order_by().values("party_id").annotate(v=Sum("grand_total"))} if quiet else {}
+    names = dict(Party.objects.filter(pk__in=quiet).values_list("id", "name")) if quiet else {}
+    rows = sorted(quiet, key=lambda p: (-billed.get(p, ZERO), last[p]))
+    return {
+        "active": len(last), "quiet": len(quiet), "quiet_pct": _pct(Decimal(len(quiet)), Decimal(len(last))), "quiet_days": QUIET_DAYS,
+        "rows": [{"party": p, "name": names.get(p, ""), "last": last[p].isoformat(), "days": (today - last[p]).days, "billed": _s(billed.get(p, ZERO))}
+                 for p in rows[:QUIET_CUSTOMERS]],
+        "more": max(len(quiet) - QUIET_CUSTOMERS, 0),
     }
 
 
 # ---------------------------------------------------------------- stock
 
 
-def _stock(company):
+def usable_movements(company):
+    """Stock movements of usable stock: material rejected at the incoming check waits in the rejection store until it
+    goes back, so it is left out."""
     from apps.inventory.models import StockMovement
+    from apps.production.models import QualitySettings
+
+    movements = StockMovement.objects.filter(company=company)
+    rejected_store = QualitySettings.objects.filter(company=company).values_list("rejection_location_id", flat=True).first()
+    return movements.exclude(location_id=rejected_store) if rejected_store else movements
+
+
+def watched_items(company):
+    """Items with a minimum stock set, and the usable balance of each."""
     from apps.masters.models import Item
 
     items = list(Item.objects.filter(company=company, is_active=True, is_stocked=True, reorder_level__gt=0).select_related("uom"))
-    from apps.production.models import QualitySettings
+    balances = {r["item_id"]: r["b"] or ZERO for r in usable_movements(company).filter(item__in=items)
+                .order_by().values("item_id").annotate(b=Sum(F("qty_in") - F("qty_out")))}
+    return items, balances
 
-    movements = StockMovement.objects.filter(company=company, item__in=items)
-    # Material rejected at the incoming check waits in the rejection store until it goes back: it cannot be used.
-    rejected_store = QualitySettings.objects.filter(company=company).values_list("rejection_location_id", flat=True).first()
-    if rejected_store:
-        movements = movements.exclude(location_id=rejected_store)
-    balances = {r["item_id"]: r["b"] or ZERO for r in movements.order_by().values("item_id").annotate(b=Sum(F("qty_in") - F("qty_out")))}
+
+def last_deliveries(company, item_ids):
+    """When stock of each item last really arrived (a purchase receipt or an opening stock entry). The time it was
+    entered, not the document date: a receipt dated yesterday but approved today arrived, as far as anyone here
+    knows, today, and a mistyped future date must not look like a delivery still to come. {item id: datetime}"""
+    return dict(usable_movements(company).filter(item_id__in=item_ids, qty_in__gt=0, source_model__in=DELIVERY_SOURCES)
+                .order_by().values("item_id").annotate(at=Max("created_at")).values_list("item_id", "at"))
+
+
+def can_order_from(parties):
+    """Suppliers an order may go to: in use, and not rejected or blocked by purchase (the purchase order approval
+    refuses the same ones)."""
+    from apps.masters.models import Party
+
+    return parties.filter(is_active=True, party_type__in=[Party.PartyType.SUPPLIER, Party.PartyType.BOTH]).exclude(
+        approval_status__in=[Party.Approval.REJECTED, Party.Approval.BLOCKED])
+
+
+def last_suppliers(company, item_ids):
+    """For each item, who it was last bought from and how much was ordered then: the latest approved purchase order,
+    or else the latest purchase receipt. Suppliers that may no longer be ordered from are skipped.
+    {item id: {"id", "name", "email", "qty"}}"""
+    from apps.masters.models import Party
+    from apps.purchase.models import MaterialReceipt, MaterialReceiptLine, PurchaseOrder, PurchaseOrderLine
+
+    usable = can_order_from(Party.objects.filter(company=company)).values("pk")
+    found = {}
+    sources = (
+        (PurchaseOrderLine.objects.filter(order__company=company, item_id__in=item_ids, order__party__in=usable,
+                                          order__status__in=[PurchaseOrder.Status.AUTHORISED, PurchaseOrder.Status.CLOSED])
+         .order_by("item_id", "-order__date", "-id"), "order", "qty"),
+        (MaterialReceiptLine.objects.filter(receipt__company=company, item_id__in=item_ids, receipt__party__in=usable,
+                                            receipt__status=MaterialReceipt.Status.AUTHORISED)
+         .order_by("item_id", "-receipt__date", "-id"), "receipt", "received_qty"),
+    )
+    for lines, doc, qty in sources:
+        for r in lines.values("item_id", f"{doc}__party_id", f"{doc}__party__name", f"{doc}__party__email", qty):
+            found.setdefault(r["item_id"], {"id": r[f"{doc}__party_id"], "name": r[f"{doc}__party__name"], "email": r[f"{doc}__party__email"], "qty": _s(r[qty])})
+    return found
+
+
+def _stock(company):
+    from .models import AuditLog
+
+    items, balances = watched_items(company)
     low = []
     for it in items:
         bal = balances.get(it.pk, ZERO)
@@ -397,7 +636,27 @@ def _stock(company):
                         "balance": _s(bal), "reorder_level": _s(it.reorder_level), "pct": _pct(max(bal, ZERO), it.reorder_level) or "0"})
     low.sort(key=lambda r: Decimal(r["pct"]))
     out = sum(1 for r in low if Decimal(r["balance"]) <= 0)
-    return {"configured": len(items), "low": low[:LOW_STOCK_ROWS], "low_count": len(low), "out_count": out}
+    critical = sum(1 for r in low if Decimal(r["pct"]) < STOCK_CRITICAL_PCT)
+    shown = low[:LOW_STOCK_ROWS]
+    suppliers = last_suppliers(company, [r["item"] for r in shown]) if shown else {}
+    ordered = {}
+    if shown:
+        # Only an order still on its way: sent in the last ORDER_SHOWN_DAYS and with no delivery of the item since.
+        # An older one, or one that has arrived, would tell people the item is on order when it is not.
+        arrived = last_deliveries(company, [r["item"] for r in shown])
+        for a in (AuditLog.objects.filter(company=company, action=AuditLog.Action.EMAIL, model="masters.Item", changes__kind="stock_order",
+                                          object_id__in=[str(r["item"]) for r in shown],
+                                          created_at__gte=timezone.now() - timedelta(days=ORDER_SHOWN_DAYS)).order_by("-created_at")
+                  .values("object_id", "created_at", "changes")):
+            item_id = int(a["object_id"])
+            if item_id in ordered or (arrived.get(item_id) and arrived[item_id] >= a["created_at"]):
+                ordered.setdefault(item_id, None)
+                continue
+            ordered[item_id] = {"at": a["created_at"].isoformat(), "qty": a["changes"].get("qty"), "to": a["changes"].get("supplier_name", "")}
+    for r in shown:
+        r["supplier"] = suppliers.get(r["item"])
+        r["ordered"] = ordered.get(r["item"])
+    return {"configured": len(items), "low": shown, "low_count": len(low), "out_count": out, "critical_count": critical, "critical_pct": STOCK_CRITICAL_PCT}
 
 
 # ---------------------------------------------------------------- needs attention
@@ -408,9 +667,9 @@ TONE_RANK = {"error": 0, "warning": 1, "information": 2}
 # Late payments and low chemicals are rows as well as tiles: the headline counts rows, and it must never say
 # "nothing needs you" beside a late payment.
 PRIORITY = [
-    "jw_over_limit", "einvoice_failed", "despatch_due", "ewb_missing", "ewb_expiring", "stock_low", "qc_hold", "jw_near_limit", "payments_late",
+    "jw_over_limit", "einvoice_failed", "einvoice_late", "despatch_due", "ewb_expiring", "stock_low", "qc_hold", "jw_near_limit", "payments_late",
     "packed_unbilled", "qc_pending", "gate_open", "jw_receipt_auth", "mrn_auth", "incoming_qc",
-    "draft_invoices", "einvoice_pending", "wo_approval", "po_approval", "mrn_unbilled", "pdc_due",
+    "draft_invoices", "wo_approval", "po_approval", "mrn_unbilled", "pdc_due",
 ]
 
 
@@ -422,12 +681,13 @@ def _attention(company, has, today, sections):
     from apps.despatch.models import DeliveryInstructionLine, PackingList
     from apps.despatch.services import billable_packing_lines
     from apps.gate.models import GateEntry, JobWorkReceipt
-    from apps.gst.models import EInvoice, EwayBill
+    from apps.gate.services import waiting_at_gate
+    from apps.gst.models import EInvoice
+    from apps.gst.services import ewb_ending_today
     from apps.production.models import Inspection, ProductionEntry, ProductionLine, WorkOrder
     from apps.purchase.models import (BillStatus, IncomingInspection, MaterialReceipt, MaterialReceiptLine, PurchaseBillLine,
                                       PurchaseOrder, PurchaseReturnLine)
     from apps.sales.models import DocStatus, SalesInvoice
-    from apps.sales.services import without_eway_bill
 
     rows = []
 
@@ -473,25 +733,22 @@ def _attention(company, has, today, sections):
             tone="information", to="/sales/invoices?status=D")
 
     if has("gst.view_ewaybill") and has("sales.view_salesinvoice"):
-        recent = SalesInvoice.objects.filter(company=company, date__gte=today - timedelta(days=EWB_LOOKBACK_DAYS))
-        missing = without_eway_bill(recent).aggregate(n=Count("id"), old=Count("id", filter=Q(date__lt=today)))
-        # A bill made today may simply not have left yet; one from an earlier day has gone out without its e-way bill.
-        add("ewb_missing", "Bills without an e-way bill", missing["n"], tone="error" if missing["old"] else "warning",
-            to="/sales/invoices?ewb=missing", old=missing["old"])
-        # Only e-way bills made before yesterday: a one-day local e-way bill made yesterday always ends today, and
-        # the load has normally been delivered, so raising it every day would be noise nobody can act on.
-        made_before = today - timedelta(days=1)
-        expiring = (EInvoice.objects.filter(company=company, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
-                                            ewb_cancelled_at__isnull=True).exclude(ewb_no="").count()
-                    + EwayBill.objects.filter(company=company, status=EwayBill.Status.GENERATED, valid_until__date=today,
-                                              ewb_date__date__lt=made_before, cancelled_at__isnull=True).count())
-        add("ewb_expiring", "E-way bills that end today", expiring, tone="warning", to="/gst/eway-bills?status=GENERATED")
+        # The e-way bill comes with the e-invoice, so a bill missing one is caught by "einvoice_late" below.
+        # They are listed on two screens: with the e-invoice (the e-invoice queue) and on their own (E-way bills).
+        # The row opens the screen that has them; when both do, the e-way bill screen, which links to the other.
+        with_einvoice, own = ewb_ending_today(company, today)
+        with_einvoice, own = with_einvoice.count(), own.count()
+        add("ewb_expiring", "E-way bills that end today", with_einvoice + own, tone="warning",
+            to="/gst/eway-bills?ends_today=1" if own or not with_einvoice else "/gst/einvoices?ends_today=1")
 
     if has("gst.view_einvoice"):
         add("einvoice_failed", "E-invoices that failed", EInvoice.objects.filter(company=company, status=EInvoice.Status.FAILED).count(),
             tone="error", to="/gst/einvoices?status=FAILED")
-        add("einvoice_pending", "E-invoices being sent", EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING).count(),
-            tone="information", to="/gst/einvoices?status=PENDING")
+        # E-invoices are made automatically within minutes. One still waiting after an hour means the sending is stuck
+        # (the portal, the network or our side), and everyone should know at once.
+        add("einvoice_late", "Bills without an e-invoice after 1 hour",
+            EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING, created_at__lt=timezone.now() - EINVOICE_LATE).count(),
+            tone="error", to="/gst/einvoices?status=PENDING")
 
     if has("production.view_inspection"):
         held = (Inspection.objects.filter(company=company, is_cancelled=False, hold_qty__gt=0, decision_at__isnull=True)
@@ -506,9 +763,8 @@ def _attention(company, has, today, sections):
             tone="information", to="/production/work-orders?status=D")
 
     if has("gate.view_gateentry"):
-        add("gate_open", "Loads waiting at the gate", GateEntry.objects.filter(company=company, status=GateEntry.Status.OPEN,
-                                                                     entry_type__in=[GateEntry.EntryType.JOB_WORK, GateEntry.EntryType.PURCHASE]).count(),
-            tone="information", to="/gate/entries?status=O")
+        add("gate_open", "Loads waiting at the gate", waiting_at_gate(GateEntry.objects.filter(company=company)).count(),
+            tone="information", to="/gate/entries?waiting=true")
     if has("gate.view_jobworkreceipt"):
         add("jw_receipt_auth", "Receipts to approve", JobWorkReceipt.objects.filter(company=company, status=JobWorkReceipt.Status.DRAFT).count(),
             tone="information", to="/gate/receipts?status=D")
@@ -545,9 +801,9 @@ def _attention(company, has, today, sections):
     stock = sections.get("stock")
     if stock:
         first = stock["low"][0] if stock["low"] else None
-        # A chemical that has run out stops a line: that is red. Running low is amber.
-        add("stock_low", "Chemicals running low", stock["low_count"], tone="error" if stock["out_count"] else "warning", to="/reports/stock",
-            name=first["name"] if first else "", out=stock["out_count"])
+        # An item that has run out, or is down to its last tenth, stops a line: that is red. Running low is amber.
+        add("stock_low", "Items low in stock", stock["low_count"], tone="error" if stock["critical_count"] else "warning", to="/reports/stock",
+            name=first["name"] if first else "", out=stock["out_count"], critical=stock["critical_count"])
 
     rows.sort(key=lambda r: (TONE_RANK[r["tone"]], PRIORITY.index(r["key"])))
     return rows
@@ -577,16 +833,98 @@ def home(request):
         money.update(_open_items(company, today))
     if money:
         payload["money"] = money
+    if has("accounts.view_accountvoucher") or has("accounts.view_openitem"):
+        payload["finance"] = _finance(company, today, has)
     if has("gate.view_jobworkreceipt"):
         payload["jobwork"] = _jobwork(company, today)
-    if has("despatch.view_monthlyschedule"):
-        payload["despatch"] = _despatch(company, today)
     if has("production.view_productionentry"):
         payload["production"] = _production(company, today)
     if has("inventory.view_stockmovement"):
         payload["stock"] = _stock(company)
+    if has("sales.view_salesinvoice"):
+        payload["customers"] = _customers(company, today)
     payload["attention"] = _attention(company, has, today, payload)
     return Response(payload)
+
+
+@api_view(["POST"])
+def order_stock(request):
+    """Order an item from a supplier by email, from the "Low stock items" tile. The email is the order; it is kept in
+    the audit log so the tile can say when the item was last ordered."""
+    from django.core.mail import EmailMessage
+
+    from apps.masters.models import Item, Party
+
+    from . import audit
+
+    from .models import AuditLog
+
+    company = get_company(request)
+    # The email is a firm order, so it needs the right to approve purchase orders, not only to draft them.
+    if not request.user.has_perm("purchase.authorise_purchaseorder"):
+        return Response({"detail": "You may not order stock."}, status=403)
+
+    def pk(key):
+        try:
+            return int(request.data.get(key))
+        except (TypeError, ValueError):
+            return None
+
+    item = Item.objects.filter(company=company, pk=pk("item"), is_stocked=True).select_related("uom").first() if pk("item") else None
+    supplier = Party.objects.filter(company=company, pk=pk("supplier"), party_type__in=[Party.PartyType.SUPPLIER, Party.PartyType.BOTH]).first() if pk("supplier") else None
+    errors = {}
+    if item is None:
+        errors["item"] = "Choose an item."
+    if supplier is None:
+        errors["supplier"] = "Choose a supplier."
+    elif not can_order_from(Party.objects.filter(pk=supplier.pk)).exists():
+        errors["supplier"] = "This supplier is not in use or is blocked. Choose another supplier."
+    elif not supplier.email:
+        errors["supplier"] = "This supplier has no email address. Add it in the supplier's details first."
+    try:
+        qty = Decimal(str(request.data.get("qty"))).quantize(Decimal("0.001"))
+        if qty <= 0:
+            raise ArithmeticError
+    except (ArithmeticError, ValueError, TypeError):
+        errors["qty"] = "Enter the quantity to order."
+    if errors:
+        return Response(errors, status=400)
+    # The same order sent again within a few minutes is a second click (or a retry after closing the window),
+    # not a second order: the supplier must not get it twice.
+    recent = (AuditLog.objects.filter(company=company, action=AuditLog.Action.EMAIL, model="masters.Item", object_id=str(item.pk),
+                                      changes__kind="stock_order", changes__supplier=supplier.pk, created_at__gte=timezone.now() - ORDER_REPEAT)
+              .order_by("-created_at").first())
+    if recent:
+        at = timezone.localtime(recent.created_at).strftime("%I:%M %p").lstrip("0").lower()
+        return Response({"detail": f"This order was already sent to {supplier.name} at {at}."}, status=409)
+    note = str(request.data.get("note") or "").strip()[:500]
+    sender = request.user.get_full_name() or request.user.username
+    address = ", ".join(x for x in (company.address1, company.address2, company.city) if x)
+    body = "\n".join([
+        f"Dear {supplier.name},",
+        "",
+        f"Please supply the following to {company.name}:",
+        "",
+        f"    {item.name} ({item.code}): {qty.normalize():f} {item.uom.name.lower() or item.uom.code}",
+        *([f"", f"Note: {note}"] if note else []),
+        "",
+        "Please reply to this email with the delivery date.",
+        "",
+        "Regards,",
+        sender,
+        company.name,
+        *([address] if address else []),
+        *([f"Phone: {company.phone}"] if company.phone else []),
+        *([f"GSTIN: {company.gstin}"] if company.gstin else []),
+    ])
+    own = [company.email] if company.email else []
+    try:
+        EmailMessage(f"Order from {company.name}: {item.name}", body, to=[supplier.email], cc=own, reply_to=own).send()
+    except Exception as exc:  # the mail server refused or could not be reached: nothing was ordered
+        return Response({"detail": f"The email could not be sent: {exc}"}, status=502)
+    audit.record("EMAIL", item, request=request, company=company, changes={
+        "kind": "stock_order", "supplier": supplier.pk, "supplier_name": supplier.name, "to": supplier.email, "qty": f"{qty.normalize():f}", "note": note})
+    return Response({"sent_to": supplier.email, "supplier_name": supplier.name, "qty": f"{qty.normalize():f}", "at": timezone.now().isoformat()})
 
 
 @api_view(["GET"])

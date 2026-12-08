@@ -77,6 +77,8 @@ PARTS = [
     ("PTP-HUB-090", "Wheel hub 90 - zinc plating", "C106", "ZNP", "8708", "14.00", "650", 6000, 20, 6, False,
      {"CH-ZNCL": "0.012", "CH-BRZN": "0.002"}),
 ]
+# A customer who stopped sending parts this many days ago, so "Customers not ordering" on the home screen has one.
+QUIET_CUSTOMER = ("C105", 104)
 # A part the customer sent but asked us to hold (drawing change): never processed, so its challans age.
 HELD_PART = ("PTP-HUB-075", "Wheel hub 75 - zinc plating (on customer hold)", "C106", "8708", "14.00", "560", 20)
 
@@ -378,7 +380,9 @@ class Loader:
         for code, name, st, city, pin, ppan, credit in SUPPLIERS:
             self.parties[code] = Party.objects.create(
                 company=c, code=code, name=name, party_type=Party.PartyType.SUPPLIER, registration="REG", gstin=gstin(st, ppan),
-                pan=ppan, address1="(demo address)", city=city, state=states[st], pincode=pin, credit_days=credit)
+                pan=ppan, address1="(demo address)", city=city, state=states[st], pincode=pin, credit_days=credit,
+                # example.com addresses can never be delivered, so the dashboard's "Order" button can be tried safely
+                email=f"orders@{code.lower()}.example.com")
 
         self.items = {}
         for code, name, uom, hsn, rate, supplier in CHEMICALS:
@@ -565,6 +569,8 @@ class Loader:
         n = (day - self.start).days
         factor = self.month_factor(day)
         for cust, *_ in CUSTOMERS:
+            if cust == QUIET_CUSTOMER[0] and day > self.today - timedelta(days=QUIET_CUSTOMER[1]):
+                continue
             lines = []
             for p in PARTS:
                 code, _, owner, _, _, _, value, monthly, pack, every, *_ = p

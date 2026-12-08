@@ -6,7 +6,7 @@
 export type Tone = 'error' | 'warning' | 'information'
 
 export type AttentionKey =
-  | 'jw_over_limit' | 'jw_near_limit' | 'einvoice_failed' | 'einvoice_pending' | 'despatch_due' | 'ewb_missing' | 'ewb_expiring'
+  | 'jw_over_limit' | 'jw_near_limit' | 'einvoice_failed' | 'einvoice_late' | 'despatch_due' | 'ewb_expiring'
   | 'qc_hold' | 'qc_pending' | 'payments_late' | 'stock_low' | 'packed_unbilled' | 'gate_open' | 'jw_receipt_auth' | 'mrn_auth'
   | 'incoming_qc' | 'draft_invoices' | 'wo_approval' | 'po_approval' | 'mrn_unbilled' | 'pdc_due'
 
@@ -26,8 +26,10 @@ export interface AttentionItem {
     customers?: number
     late?: number
     old?: number
-    /** Chemicals that have run out (stock_low). */
+    /** Items that have run out (stock_low). */
     out?: number
+    /** Items below 40% of their minimum, or out (stock_low). */
+    critical?: number
     /** The same customer already has the red row above (jw_near_limit). */
     again?: boolean
   }
@@ -39,7 +41,18 @@ export interface SalesDay {
   count: number
 }
 
+/** This month's sales target, worked out from the last three months so nobody has to enter one. */
+export interface SalesTarget {
+  value: string
+  /** The months it was worked out from, latest first, with the weight each counted with (3, 2, 1). */
+  months: { month: string; value: string; weight: number }[]
+  day: number
+  days_in_month: number
+}
+
 export interface SalesSection {
+  /** Null when there is no earlier month of sales to work a target out from. */
+  target: SalesTarget | null
   today: { value: string; count: number }
   /** The last day before today with a bill, for the morning before today's first bill. */
   last_day: SalesDay | null
@@ -88,6 +101,22 @@ export interface FlaggedCustomer {
   over: number
 }
 
+/** One customer's parts still in the plant. */
+export interface CustomerStock {
+  party: number
+  name: string
+  challans: number
+  qty: string
+  /** Value of the parts as written on the customer's challans. */
+  value: string
+  /** Age of the oldest open challan. */
+  days: number
+  days_left: number
+  /** Challans past the limit, and between the warning day and the limit. */
+  over: number
+  near: number
+}
+
 export interface PartsMovement {
   received_qty: string
   returned_qty: string
@@ -107,30 +136,17 @@ export interface JobWorkSection {
   /** Customers with a challan at or past the warning age, oldest first (a few at most). */
   flagged: FlaggedCustomer[]
   flagged_more: number
+  /** What all open challans add up to. `unit` is set only when every part is counted in the same unit. */
+  stock: { qty: string; value: string; items: number; unit: string | null }
+  /** Customers with parts here, biggest value first (a few at most). */
+  by_customer: CustomerStock[]
+  by_customer_more: number
   limit_days: number
   warn_days: number
   /** GST unit code ("NOS", "KGS") when every recent quantity shares it; null when units are mixed. */
   unit: string | null
   today: PartsMovement
   last_day: (PartsMovement & { date: string }) | null
-}
-
-export interface DespatchSection {
-  /** As in JobWorkSection: the one unit of the month's schedule, or null. */
-  unit: string | null
-  month: number
-  day: number
-  days_in_month: number
-  scheduled: string
-  despatched: string
-  achieved_pct: string | null
-  /** Share of the month's quantity that was due by today. */
-  due_pct: string | null
-  /** True when `due_pct` comes from day-wise quantities, false when it is only the days of the month gone by. */
-  daywise: boolean
-  customers: number
-  /** The customer with the biggest gap between what was due by today and what has been sent. */
-  behind: { party: number; name: string } | null
 }
 
 export interface MadeDay {
@@ -143,7 +159,9 @@ export interface ProductionSection {
   unit: string | null
   today: MadeDay
   last_day: (MadeDay & { date: string }) | null
-  month: MadeDay & { rej_pct: string | null }
+  /** The month so far, in pieces and in rupees (each part at the rate it is billed at). */
+  /** The rupee figures are null when some part made has no price anywhere (it would count as 0 and hide its rejection). */
+  month: MadeDay & { rej_pct: string | null; made_value: string | null; rejected_value: string | null; rej_value_pct: string | null }
   top_reason: string | null
   /** The last 14 days, oldest first, ending today. */
   series: (MadeDay & { date: string })[]
@@ -158,6 +176,10 @@ export interface LowStockRow {
   balance: string
   reorder_level: string
   pct: string
+  /** Who it was last bought from (with their email) and how much was ordered then. */
+  supplier: { id: number; name: string; email: string; qty: string } | null
+  /** The last order sent from the dashboard. */
+  ordered: { at: string; qty: string; to: string } | null
 }
 
 export interface StockSection {
@@ -167,6 +189,19 @@ export interface StockSection {
   low_count: number
   /** How many of the low ones have nothing left. */
   out_count: number
+  /** How many are below `critical_pct` % of their minimum (out included): their bars glow red. */
+  critical_count: number
+  critical_pct: number
+}
+
+/** Customers who ordered in the last year but not in the last `quiet_days`. */
+export interface CustomersSection {
+  active: number
+  quiet: number
+  quiet_pct: string | null
+  quiet_days: number
+  rows: { party: number; name: string; last: string; days: number; billed: string }[]
+  more: number
 }
 
 export interface HomeData {
@@ -177,9 +212,29 @@ export interface HomeData {
   sales?: SalesSection
   money?: MoneySection
   jobwork?: JobWorkSection
-  despatch?: DespatchSection
   production?: ProductionSection
   stock?: StockSection
+  customers?: CustomersSection
+  finance?: FinanceSection
+}
+
+/** The month in money: who paid (and for which bills), what was paid out, cheques coming up, bills falling due. */
+export interface FinanceSection {
+  month_start: string
+  month_end: string
+  received?: {
+    total: string
+    customers: { party: number; name: string; amount: string; last: string | null; bills: string[]; bills_more: number }[]
+    more: number
+  }
+  paid_out?: string
+  cheques?: { rows: { id: number; kind: string; date: string; name: string; amount: string; incoming: boolean; cheque_no: string }[]; count: number; in: string; out: string }
+  due?: {
+    from_customers: { total: string; bills: number }
+    to_suppliers: { total: string; bills: number }
+    next: { party: number; name: string; number: string; date: string; amount: string }[]
+    late: { total: string; parties: number }
+  }
 }
 
 export interface SearchHit {

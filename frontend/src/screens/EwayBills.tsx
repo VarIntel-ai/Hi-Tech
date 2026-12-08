@@ -35,12 +35,21 @@ export function EwayBillList() {
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useParamState('status')
+  // From the dashboard's "e-way bills end today" row.
+  const [endsToday, setEndsToday] = useParamState('ends_today')
   const debounced = useDebounced(search, 300)
   const list = useQuery({
-    queryKey: ['/gst/eway-bills', debounced, status],
-    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status })}`),
+    queryKey: ['/gst/eway-bills', debounced, status, endsToday],
+    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`),
     placeholderData: keepPreviousData,
   })
+  // E-way bills made with the e-invoice are listed in the e-invoice queue; say so when some of those end today too.
+  const withEinvoice = useQuery({
+    queryKey: ['/gst/einvoices', 'ends_today'],
+    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1'),
+    enabled: Boolean(endsToday) && can('gst.view_einvoice'),
+  })
+  const alsoThere = withEinvoice.data?.count ?? 0
   return (
     <div>
       <PageHeader title="E-way bills (without IRN)" code="EWB" icon={RiTruckLine}
@@ -52,6 +61,13 @@ export function EwayBillList() {
         invoice: open the posted invoice and press <i>Make e-way bill</i>, and the customer's parts and values are filled in.
       </HintText>
       <ErrorBanner error={list.error} />
+      {endsToday && (
+        <Notice tone="warning">
+          E-way bills that end today. Deliver the goods or extend them before midnight.{' '}
+          {alsoThere > 0 && <>{alsoThere} more, made with the e-invoice, are in the <Link className="font-medium text-primary-base underline" to="/gst/einvoices?ends_today=1">e-invoice queue</Link>.{' '}</>}
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
+        </Notice>
+      )}
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="E-way bill, document, party, vehicle" aria-label="Search" value={search} onChange={setSearch} />

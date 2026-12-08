@@ -55,7 +55,10 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     search_fields = ["irn", "ewb_no", "invoice__number", "note__number", "invoice__bill_name"]
 
     def get_queryset(self):
-        return super().get_queryset().filter(company=get_company(self.request))
+        company = get_company(self.request)
+        if self.request.query_params.get("ends_today") and self.action == "list":
+            return services.ewb_ending_today(company)[0].select_related("invoice", "note")
+        return super().get_queryset().filter(company=company)
 
     @action(detail=True, methods=["post"])
     def retry(self, request, pk=None):
@@ -98,6 +101,12 @@ class EwayBillViewSet(CompanyScopedViewSet):
     serializer_class = EwayBillSerializer
     filterset_fields = ["status", "invoice", "party", "doc_type"]
     search_fields = ["ewb_no", "doc_no", "to_name", "to_gstin", "vehicle_no"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.query_params.get("ends_today") and self.action == "list":
+            return queryset.filter(pk__in=services.ewb_ending_today(self.get_company())[1].values("pk"))
+        return queryset
 
     def perform_create(self, serializer):
         require_perm(self.request, "gst.manage_ewaybill")

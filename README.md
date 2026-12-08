@@ -402,6 +402,11 @@ Posting needs the `post_…` permission and cancelling the `cancel_…` permissi
   light/dark switch in the header. No company data is shown before sign-in; motion stops for reduced-motion
   users; on phones the scene sits above the card. The forced "choose your own password" screen uses the same
   frame. Caps Lock warning, show/hide password.
+- After sign-in the user lands on the **app launcher** (`/apps`, `screens/launcher/Launcher.tsx`): one tile per
+  app on the same backdrop as the login page. Only **ERP** is live; HR, Email, Office, D-Meet and Computer Vision
+  are listed greyed as "Coming soon" (to switch one on later, set `live: true` and give it a route in `APPS`).
+  The ⓘ button / name / `I` key opens a side panel with what the app does and first tasks. Inside the ERP, the
+  grid button next to the company name (top of the sidebar) goes back to the launcher. Styles: `lx-*` in `index.css`.
 - `/admin/users` is an app screen: it is listed in `frontend/nginx.conf` and `vite.config.ts` next to the other
   app screens under `/admin/`, so it is not sent to Django admin.
 

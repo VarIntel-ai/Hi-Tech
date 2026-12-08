@@ -24,6 +24,13 @@ MAX_UPLOAD = 10 * 1024 * 1024
 class GateEntryFilter(django_filters.FilterSet):
     date_from = django_filters.DateFilter(field_name="entry_at", lookup_expr="date__gte")
     date_to = django_filters.DateFilter(field_name="entry_at", lookup_expr="date__lte")
+    # ?waiting=true: the loads the home screen counts as "waiting at the gate".
+    waiting = django_filters.BooleanFilter(method="filter_waiting")
+
+    def filter_waiting(self, queryset, name, value):
+        from .services import waiting_at_gate
+
+        return waiting_at_gate(queryset) if value else queryset
 
     class Meta:
         model = GateEntry

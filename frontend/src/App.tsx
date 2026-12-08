@@ -11,6 +11,7 @@ import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/S
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
 import { ForcedPasswordChange } from './screens/auth/Login'
+import { Launcher } from './screens/launcher/Launcher'
 import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
@@ -54,7 +55,8 @@ export default function App() {
   if (user.must_change_password) return <ForcedPasswordChange />
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/login" element={<Navigate to="/apps" replace />} />
+      <Route path="/apps" element={<Launcher />} />
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
         <Route path="masters/parties" element={<PartiesScreen />} />

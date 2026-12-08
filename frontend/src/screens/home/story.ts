@@ -6,7 +6,7 @@
  * ("Overdue: ₹3,16,259.", "Stock: 77 kg. Minimum: 108 kg.") or one short sentence in ordinary business words
  * (overdue, pending, received, despatched, returned, stock). Full Indian rupee figures, units spelt out, no codes.
  */
-import type { AttentionItem, DespatchSection, JobWorkSection, LowStockRow, MoneySection, OpenSide, ProductionSection, SalesSection } from './types'
+import type { AttentionItem, CustomersSection, CustomerStock, JobWorkSection, LowStockRow, MoneySection, OpenSide, ProductionSection, SalesSection } from './types'
 
 /* ------------------------------------------------------------------ numbers */
 
@@ -28,6 +28,15 @@ export function roundRupees(n: number) {
   if (abs >= 1e5) return `₹${trim(abs / 1e5, abs >= 1e6 ? 0 : 1)} lakh`
   if (abs >= 1e3) return `₹${(Math.round(abs / 1000) * 1000).toLocaleString('en-IN')}`
   return `₹${Math.round(abs)}`
+}
+
+/** ₹2.82 lakh, ₹46.1 lakh, ₹1.25 crore, ₹68,707: an amount short enough to take in at a glance (the full one is in its tooltip). */
+export function shortRupees(n: number) {
+  const abs = Math.abs(n)
+  const sign = n < 0 ? '-' : ''
+  if (abs >= 1e7) return `${sign}₹${trim(abs / 1e7, 2)} crore`
+  if (abs >= 1e5) return `${sign}₹${trim(abs / 1e5, abs >= 1e6 ? 1 : 2)} lakh`
+  return `${sign}₹${Math.round(abs).toLocaleString('en-IN')}`
 }
 
 const WORDS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
@@ -136,19 +145,21 @@ const SENTENCES: Record<string, Writer> = {
       : `${whole(n)} challans are near the ${i.limit ?? 365}-day limit. The first must be returned ${when}.`
   },
   einvoice_failed: (n) => one(n, '1 e-invoice failed. Correct it and send again.', '{n} e-invoices failed. Correct them and send again.'),
+  einvoice_late: (n) => one(n, '1 bill has no e-invoice after 1 hour. Check now.', '{n} bills have no e-invoice after 1 hour. Check now.'),
   despatch_due: (n, i) => {
     const late = i.late ?? 0
     if (late <= 0) return one(n, '1 delivery is due today.', '{n} deliveries are due today.')
     if (n === 1) return '1 delivery is late.'
     return late >= n ? `${whole(n)} deliveries are late.` : `${whole(n)} deliveries are pending. ${whole(late)} ${late === 1 ? 'is' : 'are'} late.`
   },
-  ewb_missing: (n) => one(n, '1 bill has no e-way bill.', '{n} bills have no e-way bill.'),
   ewb_expiring: (n) => one(n, '1 e-way bill expires today. Deliver or extend it before midnight.', '{n} e-way bills expire today. Deliver or extend them before midnight.'),
   qc_hold: (n) => one(n, '1 lot is on hold in quality check. Decision pending.', '{n} lots are on hold in quality check. Decision pending.'),
   payments_late: (n, i) => (n === 1 && i.name ? `Payment overdue from ${stop(shortName(i.name))}` : one(n, 'Payment overdue from 1 customer.', 'Payment overdue from {n} customers.')),
   stock_low: (n, i) => {
     const out = i.out ?? 0
+    const critical = i.critical ?? 0
     if (out > 0) return out === 1 && i.name ? `Out of stock: ${stop(shortName(i.name))}` : one(out, '1 item is out of stock.', '{n} items are out of stock.')
+    if (critical > 0) return critical === 1 && i.name ? `Very low stock: ${stop(shortName(i.name))}` : one(critical, '1 item is very low on stock.', '{n} items are very low on stock.')
     return n === 1 && i.name ? `Low stock: ${stop(shortName(i.name))}` : one(n, '1 item is low in stock.', '{n} items are low in stock.')
   },
   packed_unbilled: (n) => one(n, 'Bill pending for 1 packing list.', 'Bill pending for {n} packing lists.'),
@@ -158,7 +169,6 @@ const SENTENCES: Record<string, Writer> = {
   mrn_auth: (n) => one(n, 'Approval pending for 1 purchase receipt.', 'Approval pending for {n} purchase receipts.'),
   incoming_qc: (n) => one(n, 'Quality check pending for 1 purchase.', 'Quality check pending for {n} purchases.'),
   draft_invoices: (n) => one(n, '1 bill is saved as draft.', '{n} bills are saved as draft.'),
-  einvoice_pending: (n) => one(n, '1 e-invoice is being sent.', '{n} e-invoices are being sent.'),
   wo_approval: (n) => one(n, 'Approval pending for 1 work order.', 'Approval pending for {n} work orders.'),
   po_approval: (n) => one(n, 'Approval pending for 1 purchase order.', 'Approval pending for {n} purchase orders.'),
   mrn_unbilled: (n) => one(n, "Supplier's bill pending for 1 purchase.", "Supplier's bill pending for {n} purchases."),
@@ -202,16 +212,30 @@ export function lateLine(side: OpenSide, who: 'customers' | 'suppliers') {
 
 /* -------------------------------------------------------------------- sales */
 
-/** "3% higher than the same days last month." */
+/** "₹10,746 more than the same days last month (3% higher)." */
 export function salesCompare(sales: SalesSection) {
   const now = num(sales.month.value)
   const before = num(sales.prev_month_to_date.value)
   if (now <= 0) return 'No sales yet this month.'
   if (before <= 0) return null
+  const diff = now - before
+  const pct = Math.round((diff / before) * 100)
+  if (Math.abs(diff) < 1000) return 'Same as the same days last month.'
+  const amount = `${roundRupees(diff)} ${diff > 0 ? 'more' : 'less'} than the same days last month`
+  if (pct === 0) return `${amount}.`
+  if (pct > 300) return `${amount} (much higher).`
+  return `${amount} (${Math.abs(pct)}% ${pct > 0 ? 'higher' : 'lower'}).`
+}
+
+/** "3% above last month" (against the same days of last month), for the small chip under the month's sales. */
+export function salesChange(sales: SalesSection): { text: string; up: boolean | null } | null {
+  const now = num(sales.month.value)
+  const before = num(sales.prev_month_to_date.value)
+  if (now <= 0 || before <= 0) return null
   const pct = Math.round(((now - before) / before) * 100)
-  if (pct === 0) return 'No change from the same days last month.'
-  if (pct > 300) return 'Much higher than the same days last month.'
-  return `${Math.abs(pct)}% ${pct > 0 ? 'higher' : 'lower'} than the same days last month.`
+  if (pct === 0) return { text: 'Same as last month', up: null }
+  if (pct > 300) return { text: 'Much above last month', up: true }
+  return { text: `${Math.abs(pct)}% ${pct > 0 ? 'above' : 'below'} last month`, up: pct > 0 }
 }
 
 /** Today's billing, or the last working day's before today's first bill. */
@@ -261,14 +285,6 @@ export function flaggedLine(days: number, daysLeft: number) {
   return `${old}, return within ${plural(daysLeft, 'day', 'days')}`
 }
 
-/** What is added when the customer has more challans than the oldest one: "1 more challan is near the limit." */
-export function flaggedMore(challans: number, over: number) {
-  if (challans <= 1) return ''
-  if (over >= challans) return `All ${whole(challans)} challans are over the limit.`
-  if (over >= 1) return `${plural(challans - over, 'more challan is', 'more challans are')} near the limit.`
-  return `${whole(challans)} challans are near the limit.`
-}
-
 /** "Today: 52,220 pieces received, 38,904 processed, 7,754 returned." with a last-working-day form for the morning. */
 export function movement(jw: JobWorkSection, production: ProductionSection | undefined, todayIso: string) {
   // Only what really moved is said: "0 received" is noise. The unit is named once, and again only if it changes.
@@ -299,28 +315,67 @@ export function movement(jw: JobWorkSection, production: ProductionSection | und
 
 /* ------------------------------------------------------------------- target */
 
-export type TargetState = 'none' | 'met' | 'behind' | 'on_track'
+export type TargetState = 'met' | 'behind' | 'on_track'
 
-/** Behind only when clearly short of what was due by today (three points of grace for a late truck). */
-export function targetState(d: DespatchSection): TargetState {
-  if (num(d.scheduled) <= 0) return 'none'
-  const done = num(d.achieved_pct)
-  if (done >= 100) return 'met'
-  return done < num(d.due_pct) - 3 ? 'behind' : 'on_track'
+export interface TargetView {
+  target: number
+  done: number
+  /** Share of the target billed so far, and the share that was due by now (the days of the month gone by). */
+  donePct: number
+  duePct: number
+  /** What the month comes to if billing goes on at the pace so far; null before the month has a day behind it. */
+  pace: number | null
+  state: TargetState
 }
 
-export const TARGET_WORDS: Record<TargetState, string> = { none: '', met: 'Target achieved', behind: 'Behind schedule', on_track: 'On schedule' }
-
-/** "Despatched 1,50,162 out of 7,22,250 pieces." */
-export function targetLine(d: DespatchSection) {
-  const word = unitWord(d.unit, num(d.scheduled))
-  return `Despatched ${whole(num(d.despatched))} out of ${whole(num(d.scheduled))}${word ? ` ${word}` : ''}.`
+/**
+ * Where this month's sales stand against the target. Behind only when clearly short (three points of grace).
+ * Today counts as a day gone by only once it has a bill: first thing in the morning the month so far is the days
+ * before today, or a plant billing exactly at the target's pace would read "Behind target" every morning.
+ */
+export function salesTarget(sales: SalesSection): TargetView | null {
+  const t = sales.target
+  if (!t || num(t.value) <= 0) return null
+  const target = num(t.value)
+  const done = num(sales.month.value)
+  const gone = num(sales.today.value) > 0 ? t.day : t.day - 1
+  const donePct = (done * 100) / target
+  const duePct = (gone * 100) / t.days_in_month
+  const pace = gone > 0 ? (done / gone) * t.days_in_month : null
+  const state: TargetState = donePct >= 100 ? 'met' : donePct < duePct - 3 ? 'behind' : 'on_track'
+  return { target, done, donePct, duePct, pace, state }
 }
 
-/** "Most pending: Bluestone Fasteners Ltd." */
-export const targetBehind = (name: string) => `Most pending: ${stop(shortName(name, 40))}`
+/** "28%", never rounded up to a target not yet met ("100%" at 99.6%), and "Under 1%" rather than "0%" once there are sales. */
+export function targetPct(v: TargetView) {
+  if (v.donePct > 0 && v.donePct < 1) return 'Under 1%'
+  return `${Math.floor(v.donePct)}%`
+}
+
+export const TARGET_WORDS: Record<TargetState, string> = { met: 'Target achieved', behind: 'Behind target', on_track: 'On track' }
+
+/** "Target: ₹8,40,000 (based on last 3 months' sales)." The latest month counts most, so it is not called an average. */
+export function targetBasis(sales: SalesSection) {
+  const t = sales.target
+  if (!t) return ''
+  const months = t.months.length
+  return `Target: ${rupees(num(t.value))} (based on ${months === 1 ? "last month's" : `last ${months} months'`} sales).`
+}
+
+/** "At this pace: ₹7.9 lakh by 31 Dec." or, once the target is reached, what came on top of it. Empty on the 1st before any bill. */
+export function targetPace(v: TargetView, monthEndIso: string) {
+  if (v.state === 'met') return v.done > v.target ? `${roundRupees(v.done - v.target)} above target so far.` : 'Target reached.'
+  return v.pace === null ? '' : `At this pace: ${roundRupees(v.pace)} by ${shortDate(monthEndIso)}.`
+}
 
 /* ----------------------------------------------------------------- rejected */
+
+/** "3,440 pieces rejected, worth ₹12,450." */
+export function rejectedWorth(qty: number, value: number, unit?: string | null) {
+  const word = unitWord(unit, qty)
+  const amount = `${whole(qty)}${word ? ` ${word}` : ''} rejected`
+  return value > 0 ? `${amount}, worth ${rupees(value)}.` : `${amount}.`
+}
 
 /** "About 2 out of every 100 pieces." (or "kg"; no unit word when the plant mixes units) */
 export function rejectedLine(pct: number, unit?: string | null) {
@@ -330,6 +385,44 @@ export function rejectedLine(pct: number, unit?: string | null) {
   const n = Math.round(pct)
   return n < 1 ? `Less than 1 ${of(100)}` : `About ${n} ${of(100)}`
 }
+
+/* ---------------------------------------------------------- customer stock */
+
+/** "Value ₹12,34,567", "18 items", "52,220 pieces": what all open challans add up to. */
+export function stockQty(jw: JobWorkSection) {
+  const n = num(jw.stock.qty)
+  const word = unitWord(jw.stock.unit, n)
+  return `${whole(n)}${word ? ` ${word}` : ''}`
+}
+
+/** One customer's row: "2 challans", "660 pieces" (unit only when the plant's parts share one), "381 days". */
+export function customerStockQty(c: CustomerStock, unit: string | null) {
+  const n = num(c.qty)
+  const word = unitWord(unit, n)
+  return `${whole(n)}${word ? ` ${word}` : ''}`
+}
+
+/** What is said about the oldest challan of a customer: "381 days (over limit)", "349 days (return in 16 days)". */
+export function customerStockAge(c: CustomerStock, warn: number) {
+  const days = plural(c.days, 'day', 'days')
+  if (c.days_left < 0) return `${days} (over limit)`
+  if (c.days >= warn) return c.days_left === 0 ? `${days} (return today)` : `${days} (return in ${plural(c.days_left, 'day', 'days')})`
+  return days
+}
+
+/* -------------------------------------------------------------- customers */
+
+/** "No order in the last 3 months." (under the "3 of 20 customers" figure), or the all-clear sentence. */
+export function quietLine(c: CustomersSection) {
+  const months = Math.round(c.quiet_days / 30)
+  if (c.active === 0) return 'No customer has ordered in the last year.'
+  if (c.quiet === 0) return c.active === 1 ? `The 1 customer ordered in the last ${months} months.` : `All ${whole(c.active)} customers ordered in the last ${months} months.`
+  // Shown under the big "1 of 6 customers" figure, so it does not repeat the count.
+  return `No order in the last ${months} months.`
+}
+
+/** "Last order: 12 Aug (118 days ago)" */
+export const lastOrder = (iso: string, days: number) => `Last order: ${shortDate(iso)} (${plural(days, 'day', 'days')} ago)`
 
 /* -------------------------------------------------------------------- stock */
 
@@ -341,4 +434,17 @@ export function stockLine(row: LowStockRow) {
   const fine = left > 0 && (Math.round(left) === 0 || Math.round(left) >= Math.round(min))
   const minimum = `Minimum: ${amountOf(min, row.uom, row.uom_name)}.`
   return left > 0 ? `Stock: ${amountOf(left, row.uom, row.uom_name, fine)}. ${minimum}` : `Out of stock. ${minimum}`
+}
+
+/* -------------------------------------------------------------- summary */
+
+/** The chips under the greeting: how many rows of "Needs attention" are urgent, due soon, or routine. */
+export function attentionTally(items: AttentionItem[]) {
+  const live = items.filter((i) => i.count > 0)
+  const n = (tone: AttentionItem['tone']) => live.filter((i) => i.tone === tone).length
+  return [
+    { tone: 'error' as const, count: n('error'), text: `${n('error')} urgent` },
+    { tone: 'warning' as const, count: n('warning'), text: `${n('warning')} due soon` },
+    { tone: 'information' as const, count: n('information'), text: `${n('information')} to do` },
+  ].filter((c) => c.count > 0)
 }

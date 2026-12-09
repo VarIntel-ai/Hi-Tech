@@ -556,8 +556,11 @@
 /* ------------------------------------------------ app launcher (after sign-in)
    Flat and quiet: a plain page, a slim header, small group headings and equal square tiles. The only colour is the
    icon of an app that is switched on. */
-.lx-page { background: #F3F7F6; }
-.dark .lx-page { background: var(--bg-white-0); }
+/* background comes from .login-page (the Hi-Tech theme); content sits above the backdrop */
+.lx-page > :not(.login-decor):not(.pl-blob):not([role='dialog']) { position: relative; z-index: 1; }
+.lx-head { background: rgba(255, 255, 255, 0.55); backdrop-filter: blur(12px); }
+.dark .lx-head { background: rgba(6, 16, 18, 0.6); }
+.dark .lx-page .lx-tile { background: #0D1A1C; }
 .lx-head { border-bottom: 1px solid var(--stroke-soft-200); }
 .lx-group { animation: pl-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: var(--delay, 0ms); }
 

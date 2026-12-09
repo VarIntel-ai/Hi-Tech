@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ComponentType, type CSSProperties, ty
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
 import { useTheme } from '../../theme'
+import { FactoryBackdrop } from '../auth/Backdrop'
 
 /** The first page after sign-in: one square tile per app, in small groups. Only the ERP is switched on today; the
  *  others are listed, greyed, so people can see what is coming. Clicking a greyed tile, the (i) button, or pressing I
@@ -215,7 +216,12 @@ export function Launcher() {
   }
 
   return (
-    <div className={`lx-page flex min-h-screen flex-col ${opening ? 'lx-leaving' : ''}`}>
+    <div className={`lx-page login-page relative flex min-h-screen flex-col overflow-clip ${opening ? 'lx-leaving' : ''}`}>
+      {/* the same Hi-Tech backdrop as the sign-in page: soft colour clouds and faint plant drawings */}
+      <span aria-hidden className="pl-blob left-[6%] top-[10%] size-40 bg-[#7FD1C7]" />
+      <span aria-hidden className="pl-blob bottom-[8%] right-[8%] size-52 bg-[#F8C96B]" style={{ animationDelay: '-4s' }} />
+      <span aria-hidden className="pl-blob right-[30%] top-[4%] size-24 bg-[#9ED8E6]" style={{ animationDelay: '-8s' }} />
+      <FactoryBackdrop />
       <div className="lx-head">
         <header className="mx-auto flex h-14 w-full max-w-[1236px] items-center justify-between gap-3 px-4 sm:px-8">
           <div className="flex min-w-0 items-center gap-2.5">

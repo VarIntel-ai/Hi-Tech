@@ -1,15 +1,16 @@
 import {
-  RiArrowRightLine, RiArrowRightUpLine, RiBriefcase4Line, RiCameraLensLine, RiCloseLine, RiInformationLine, RiLogoutBoxRLine,
+  RiArrowRightLine, RiBriefcase4Line, RiCameraLensLine, RiCloseLine, RiInformationLine, RiLogoutBoxRLine,
   RiMailLine, RiMoonLine, RiShieldCheckLine, RiSunLine, RiTeamLine, RiTimeLine, RiVideoChatLine,
 } from '@remixicon/react'
-import { useEffect, useRef, useState, type ComponentType, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type ComponentType, type CSSProperties, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from '../auth/Backdrop'
 
-/** The first page after sign-in: one tile per app. Only the ERP is switched on today; the others are listed,
- *  greyed, so people can see what is coming. */
+/** The first page after sign-in: one square tile per app, in small groups. Only the ERP is switched on today; the
+ *  others are listed, greyed, so people can see what is coming. Clicking a greyed tile, the (i) button, or pressing I
+ *  on a tile opens its details sheet. */
 
 type IconType = ComponentType<{ className?: string }>
 
@@ -35,9 +36,8 @@ function ErpIcon({ className }: { className?: string }) {
 interface App {
   key: string
   name: string
-  tagline: string
   icon: IconType
-  tint: string // r g b, used for the glow and the hover colour
+  tint: string // r g b, used for the hover colour and the details sheet
   live?: boolean
   about: string
   tasks: { label: string; to?: string }[]
@@ -45,7 +45,7 @@ interface App {
 
 const APPS: Record<string, App> = {
   erp: {
-    key: 'erp', name: 'ERP', tagline: 'Plant, billing & accounts', icon: ErpIcon, tint: '37 71 208', live: true,
+    key: 'erp', name: 'ERP', icon: ErpIcon, tint: '37 71 208', live: true,
     about: 'Everything that runs the plant: job-work challans at the gate, work orders, production and quality, despatch, '
       + 'invoices with e-invoice and e-way bill, buying and the books.',
     tasks: [
@@ -55,44 +55,37 @@ const APPS: Record<string, App> = {
     ],
   },
   hr: {
-    key: 'hr', name: 'HR', tagline: 'People, attendance & salary', icon: RiTeamLine, tint: '16 150 120',
+    key: 'hr', name: 'HR', icon: RiTeamLine, tint: '16 150 120',
     about: 'Staff records, daily attendance from the punch machine, leave, and the monthly salary sheet with PF and ESI.',
     tasks: [{ label: 'Add staff and their shifts' }, { label: 'Bring in attendance' }, { label: 'Run the salary sheet' }],
   },
   email: {
-    key: 'email', name: 'Email', tagline: 'Company mail', icon: RiMailLine, tint: '220 110 30',
+    key: 'email', name: 'Email', icon: RiMailLine, tint: '220 110 30',
     about: 'Company mail on your own domain, with invoices, orders and statements sent straight from the ERP.',
     tasks: [{ label: 'Open your mailbox' }, { label: 'Send an invoice by mail' }, { label: 'Share a team inbox' }],
   },
   office: {
-    key: 'office', name: 'Office', tagline: 'Documents & sheets', icon: RiBriefcase4Line, tint: '124 82 220',
+    key: 'office', name: 'Office', icon: RiBriefcase4Line, tint: '124 82 220',
     about: 'Letters, spreadsheets and shared files in one place: check sheets, SOPs and customer drawings the whole team can open.',
     tasks: [{ label: 'Start a document' }, { label: 'Upload customer drawings' }, { label: 'Share a folder with a team' }],
   },
   dmeet: {
-    key: 'dmeet', name: 'D-Meet', tagline: 'Video meetings', icon: RiVideoChatLine, tint: '14 140 170',
+    key: 'dmeet', name: 'D-Meet', icon: RiVideoChatLine, tint: '14 140 170',
     about: 'Video calls with customers and suppliers from the browser: no app to install, with screen sharing for drawings.',
     tasks: [{ label: 'Start a meeting' }, { label: 'Schedule a customer review' }, { label: 'Share your screen' }],
   },
   vision: {
-    key: 'vision', name: 'Computer Vision', tagline: 'Cameras on the line', icon: RiCameraLensLine, tint: '205 60 110',
+    key: 'vision', name: 'Computer Vision', icon: RiCameraLensLine, tint: '205 60 110',
     about: 'Cameras on the plating line that count parts, spot plating defects before packing, and read part labels at despatch.',
     tasks: [{ label: 'Connect a camera' }, { label: 'Count parts on a rack' }, { label: 'Flag plating defects' }],
   },
 }
 
-// Wide screens: one row of six tiles; medium screens: 3 columns. Each group spans as many columns as it has tiles,
-// so tiles line up across groups.
-const GROUPS: { title: string; apps: string[]; span: string; cols: string }[] = [
-  { title: 'Operations', apps: ['erp', 'hr'], span: 'lg:col-span-2 xl:col-span-2', cols: 'lg:grid-cols-2' },
-  { title: 'Work together', apps: ['email', 'office', 'dmeet'], span: 'lg:col-span-3 xl:col-span-3', cols: 'lg:grid-cols-3' },
-  { title: 'Data & AI', apps: ['vision'], span: 'lg:col-span-1 xl:col-span-1', cols: 'lg:grid-cols-1' },
+const GROUPS: { title: string; apps: string[] }[] = [
+  { title: 'Operations', apps: ['erp', 'hr'] },
+  { title: 'Work together', apps: ['email', 'office', 'dmeet'] },
+  { title: 'Data & AI', apps: ['vision'] },
 ]
-
-function greeting() {
-  const h = new Date().getHours()
-  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
-}
 
 function Clock() {
   const [now, setNow] = useState(() => new Date())
@@ -108,18 +101,8 @@ function Clock() {
   )
 }
 
-function Tile({ app, index, onOpen, onAbout, opening }: {
-  app: App; index: number; onOpen: () => void; onAbout: () => void; opening: boolean
-}) {
-  const ref = useRef<HTMLDivElement>(null)
+function Tile({ app, onOpen, onAbout, opening }: { app: App; onOpen: () => void; onAbout: () => void; opening: boolean }) {
   const Icon = app.icon
-  const move = (e: PointerEvent) => {
-    const el = ref.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
-    el.style.setProperty('--mx', `${e.clientX - r.left}px`)
-    el.style.setProperty('--my', `${e.clientY - r.top}px`)
-  }
   const key = (e: KeyboardEvent) => {
     if (e.key === 'i' || e.key === 'I') {
       e.preventDefault()
@@ -127,42 +110,20 @@ function Tile({ app, index, onOpen, onAbout, opening }: {
     }
   }
   return (
-    <div ref={ref} onPointerMove={move} style={{ '--tint': app.tint, '--delay': `${120 + index * 70}ms` } as CSSProperties}
-      className={`lx-tile login-rise flex flex-col ${app.live ? 'lx-live' : 'lx-soon'} ${opening ? 'lx-opening' : ''}`}>
-      <button type="button" onClick={app.live ? onOpen : onAbout} onKeyDown={key}
-        aria-label={app.live ? `Open ${app.name}` : `${app.name}: coming soon. Show details`}
-        className="lx-hit relative flex h-[150px] items-center justify-center rounded-t-[24px] outline-none sm:h-[176px]">
-        <span className="absolute left-4 top-4">
-          {app.live ? (
-            <span className="flex items-center gap-1.5 rounded-full bg-success-lighter px-2 py-0.5 text-label-xs text-success-base">
-              <span className="relative flex size-1.5">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-success-base opacity-70" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-success-base" />
-              </span>
-              Live
-            </span>
-          ) : (
-            <span className="rounded-full bg-bg-weak-50 px-2 py-0.5 text-label-xs text-text-soft-400 ring-1 ring-inset ring-stroke-soft-200">Coming soon</span>
-          )}
+    <div style={{ '--tint': app.tint } as CSSProperties}
+      className={`lx-tile sm:w-[176px] ${app.live ? 'lx-live' : 'lx-soon'} ${opening ? 'lx-opening' : ''}`}>
+      <button type="button" onClick={app.live ? onOpen : onAbout} onKeyDown={key} className="lx-hit"
+        aria-label={app.live ? `Open ${app.name}` : `${app.name}: not switched on yet. Show details`}>
+        <span className="flex flex-1 items-center justify-center">
+          <span className="lx-icon"><Icon className={app.live ? 'size-9' : 'size-7'} /></span>
         </span>
-        {app.live && <><span aria-hidden className="lx-halo" /><span aria-hidden className="lx-halo" style={{ animationDelay: '-1.6s' }} /></>}
-        <span className="lx-icon"><Icon className={app.live ? 'size-11' : 'size-9'} /></span>
+        <span className="lx-strip flex h-11 w-full items-center pl-3.5 pr-11">
+          <span className="lx-name truncate text-label-sm">{app.name}</span>
+        </span>
       </button>
-      <button type="button" onClick={onAbout} aria-label={`About ${app.name}`} title="What it is (I)"
-        className="absolute right-3 top-3 flex size-8 items-center justify-center rounded-full text-text-soft-400 ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 hover:text-text-strong-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-base">
+      <button type="button" onClick={onAbout} aria-label={`About ${app.name}`} title={`About ${app.name} (I)`}
+        className="lx-info absolute bottom-2 right-2 flex size-7 items-center justify-center rounded-full">
         <RiInformationLine className="size-[18px]" />
-      </button>
-      <button type="button" onClick={app.live ? onOpen : onAbout}
-        onKeyDown={key} className="lx-strip relative mx-2 mb-2 flex items-center gap-2 rounded-[18px] px-3.5 py-3 text-left outline-none">
-        <span className="min-w-0 flex-1">
-          <span className={`block truncate text-label-md ${app.live ? 'text-text-strong-950' : 'text-text-sub-600'}`}>{app.name}</span>
-          <span className="block truncate text-paragraph-xs text-text-soft-400">{app.tagline}</span>
-        </span>
-        {app.live && (
-          <span className="lx-go absolute right-2.5 top-1/2 -mt-3.5 flex size-7 items-center justify-center rounded-full bg-primary-base text-static-white">
-            <RiArrowRightUpLine className="size-4" />
-          </span>
-        )}
       </button>
     </div>
   )
@@ -192,7 +153,7 @@ function Details({ app, onClose, onOpen }: { app: App; onClose: () => void; onOp
               <RiCloseLine className="size-5" />
             </button>
           </div>
-          <div className={`lx-icon mt-5 ${app.live ? 'lx-icon-live' : 'lx-icon-tint'}`}><Icon className="size-10" /></div>
+          <div className={`lx-icon lx-icon-lg mt-5 ${app.live ? 'lx-icon-live' : 'lx-icon-tint'}`}><Icon className="size-9" /></div>
           <h2 className="mt-4 text-title-h5 text-text-strong-950">{app.name}</h2>
           <p className="mt-1.5 text-paragraph-sm text-text-sub-600">{app.about}</p>
         </div>
@@ -244,7 +205,6 @@ export function Launcher() {
   const [about, setAbout] = useState<App | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
   const dark = resolved === 'dark'
-  const name = user?.first_name || user?.username || ''
   const full = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || ''
   const initials = full.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
 
@@ -255,87 +215,59 @@ export function Launcher() {
     window.setTimeout(() => navigate(to), reduce ? 0 : 380)
   }
 
-  let n = 0
   return (
-    <div className={`login-page relative min-h-screen overflow-hidden ${opening ? 'lx-leaving' : ''}`}>
+    <div className={`lx-page login-page relative flex min-h-screen flex-col overflow-clip ${opening ? 'lx-leaving' : ''}`}>
+      {/* the same Hi-Tech backdrop as the sign-in page: soft colour clouds and faint plant drawings */}
       <span aria-hidden className="pl-blob left-[6%] top-[10%] size-40 bg-[#7FD1C7]" />
       <span aria-hidden className="pl-blob bottom-[8%] right-[8%] size-52 bg-[#F8C96B]" style={{ animationDelay: '-4s' }} />
       <span aria-hidden className="pl-blob right-[30%] top-[4%] size-24 bg-[#9ED8E6]" style={{ animationDelay: '-8s' }} />
-      <span aria-hidden className="pl-blob bottom-[4%] left-[22%] size-28 bg-[#A7E3C8]" style={{ animationDelay: '-2s' }} />
       <FactoryBackdrop />
-
-      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[1340px] flex-col px-4 py-5 sm:px-8 sm:py-7">
-        {/* top bar */}
-        <header className="lx-bar login-rise flex items-center justify-between gap-3 rounded-2xl px-3 py-2.5 sm:px-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <img src="/favicon.svg" alt="" className="size-9 shrink-0" />
+      <div className="lx-head">
+        <header className="mx-auto flex h-14 w-full max-w-[1236px] items-center justify-between gap-3 px-4 sm:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <img src="/favicon.svg" alt="" className="size-8 shrink-0" />
             <div className="min-w-0 leading-tight">
-              <div className="text-label-md text-text-strong-950">Hi-Tech</div>
+              <div className="text-label-sm text-text-strong-950">Hi-Tech</div>
               <div className="truncate text-paragraph-xs text-text-sub-600">{company?.name ?? 'Workspace'}</div>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-paragraph-xs text-text-sub-600 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1 text-paragraph-xs text-text-sub-600 sm:gap-2">
             <Clock />
             <button type="button" onClick={() => setMode(dark ? 'light' : 'dark')} aria-label={dark ? 'Light mode' : 'Dark mode'} title={dark ? 'Light mode' : 'Dark mode'}
-              className="flex size-9 items-center justify-center rounded-full ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
+              className="lx-info flex size-8 items-center justify-center rounded-full">
               {dark ? <RiSunLine className="size-[18px]" /> : <RiMoonLine className="size-[18px]" />}
             </button>
-            <div className="flex items-center gap-2 rounded-full py-1 pl-1 pr-1 ring-1 ring-inset ring-stroke-soft-200 sm:pr-1">
-              <span className="flex size-7 items-center justify-center rounded-full bg-primary-base text-label-xs text-static-white">{initials || '?'}</span>
-              <span className="hidden max-w-[140px] truncate text-label-sm text-text-strong-950 sm:inline">{full}</span>
-              <button type="button" onClick={() => void logout()} aria-label="Sign out" title="Sign out"
-                className="flex size-7 items-center justify-center rounded-full transition hover:bg-bg-weak-50 hover:text-error-base">
-                <RiLogoutBoxRLine className="size-4" />
-              </button>
-            </div>
+            <span className="mx-1 hidden h-5 w-px bg-stroke-soft-200 sm:block" />
+            <span className="flex size-7 items-center justify-center rounded-full bg-primary-base text-label-xs text-static-white" title={full}>{initials || '?'}</span>
+            <span className="hidden max-w-[160px] truncate text-label-sm text-text-strong-950 sm:inline">{full}</span>
+            <button type="button" onClick={() => void logout()} aria-label="Sign out" title="Sign out"
+              className="lx-info flex size-8 items-center justify-center rounded-full hover:!text-error-base">
+              <RiLogoutBoxRLine className="size-[18px]" />
+            </button>
           </div>
         </header>
+      </div>
 
-        <div className="flex flex-1 flex-col justify-center py-8 sm:py-10">
-        {/* heading */}
-        <section>
-          <div className="login-rise text-label-xs uppercase tracking-[0.18em] text-[#1F7E84] dark:text-[#7FC8C2]" style={{ '--delay': '40ms' } as CSSProperties}>
-            {greeting()}{name ? `, ${name}` : ''}
-          </div>
-          <h1 className="login-rise mt-2 text-title-h3 text-text-strong-950 sm:text-title-h2" style={{ '--delay': '80ms' } as CSSProperties}>
-            What would you like to work on?
-          </h1>
-          <p className="login-rise mt-2 text-paragraph-md text-text-sub-600" style={{ '--delay': '120ms' } as CSSProperties}>
-            One place for each kind of work, all on the same sign-in.
-          </p>
-        </section>
-
-        {/* how to */}
-        <div className="lx-bar login-rise mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-4 py-3 text-paragraph-sm text-text-sub-600" style={{ '--delay': '160ms' } as CSSProperties}>
-          <span className="flex items-center gap-2"><span className="lx-step">1</span>Click an app's picture to open it</span>
-          <span className="flex items-center gap-2"><span className="lx-step">2</span>Click its name or <RiInformationLine className="size-4" /> to see what it does</span>
-          <span className="ml-auto hidden items-center gap-1.5 text-paragraph-xs lg:flex">
-            Keyboard: <kbd className="lx-kbd">Tab</kbd> moves · <kbd className="lx-kbd">↵</kbd> opens · <kbd className="lx-kbd">I</kbd> details
-          </span>
-        </div>
-
-        {/* apps */}
-        <div className="mt-9 grid gap-x-4 gap-y-9 lg:grid-flow-row-dense lg:grid-cols-3 xl:grid-cols-6">
-          {GROUPS.map((g) => (
-            <section key={g.title} className={g.span}>
-              <h2 className="flex items-baseline gap-2 border-b border-[rgba(14,66,71,0.14)] pb-3 dark:border-white/10 text-label-lg text-text-strong-950">
-                {g.title} <span className="text-paragraph-sm text-text-soft-400">{g.apps.length}</span>
+      <div className="mx-auto flex w-full max-w-[1236px] flex-1 flex-col px-4 sm:px-8">
+        <main className="flex flex-1 flex-wrap content-start items-start gap-x-10 gap-y-9 py-8 sm:py-12 lg:content-center">
+          {GROUPS.map((g, i) => (
+            <section key={g.title} className="lx-group w-full sm:w-auto" style={{ '--delay': `${i * 60}ms` } as CSSProperties}>
+              <h2 className="flex items-baseline gap-2 border-b border-stroke-soft-200 pb-2.5 text-label-sm text-text-strong-950">
+                {g.title} <span className="text-paragraph-xs tabular-nums text-text-soft-400">{g.apps.length}</span>
               </h2>
-              <div className={`mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 ${g.cols}`}>
+              <div className="mt-3 grid grid-cols-2 gap-3 min-[420px]:grid-cols-3 sm:flex sm:flex-wrap">
                 {g.apps.map((k) => {
                   const app = APPS[k]
-                  return <Tile key={k} app={app} index={n++} opening={opening === k}
-                    onOpen={() => open(app)} onAbout={() => setAbout(app)} />
+                  return <Tile key={k} app={app} opening={opening === k} onOpen={() => open(app)} onAbout={() => setAbout(app)} />
                 })}
               </div>
             </section>
           ))}
-        </div>
-        </div>
+        </main>
 
-        <footer className="login-rise flex items-center gap-2 text-paragraph-xs text-text-sub-600" style={{ '--delay': '600ms' } as CSSProperties}>
+        <footer className="flex items-center gap-2 pb-5 text-paragraph-xs text-text-soft-400">
           <RiShieldCheckLine className="size-4 shrink-0" />
-          Every app uses your Hi-Tech sign-in. Apps not switched on yet stay listed, greyed.
+          One Hi-Tech sign-in for every app. Greyed apps are not switched on yet.
         </footer>
       </div>
 

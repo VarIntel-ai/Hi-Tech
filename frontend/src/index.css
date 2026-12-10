@@ -701,3 +701,40 @@
     border-color: rgba(14, 66, 71, 0.09);
   }
 }
+
+/* ------------------------------------------------ screen tabs (components/Tabs.tsx)
+   A see-through strip above every screen; the open screen's tab is a white pill. */
+.app-tabs {
+  background: color-mix(in srgb, var(--bg-white-0) 78%, transparent);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+@media screen {
+  html:not(.dark) .app-tabs { background: rgba(243, 247, 246, 0.82); border-color: rgba(14, 66, 71, 0.09); }
+}
+.app-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-sub-600);
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+  user-select: none;
+}
+.app-tab:hover { background: color-mix(in srgb, var(--bg-white-0) 70%, transparent); color: var(--text-strong-950); }
+.app-tab.is-active {
+  background: var(--bg-white-0);
+  color: var(--text-strong-950);
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.05), inset 0 0 0 1px var(--stroke-soft-200);
+}
+.app-tab.is-active::before {
+  content: '';
+  width: 6px; height: 6px; border-radius: 9999px; flex: none;
+  background: var(--primary-base);
+}
+.app-tab:focus-visible { outline: 2px solid var(--primary-base); outline-offset: 1px; }
+.nav-tree { animation: nav-tree-in 0.2s ease-out; }
+@keyframes nav-tree-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .nav-tree { animation: none; } }

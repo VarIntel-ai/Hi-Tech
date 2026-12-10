@@ -77,6 +77,11 @@ class CompanyMembership(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships")
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="memberships")
     is_default = models.BooleanField(default=False)
+    # What this user may pick in this company (legacy PANS_ACGROUP / PANS_NIGROUP / PANS_SERIES). Empty means everything.
+    account_groups = models.ManyToManyField("accounts.AccountGroup", blank=True, related_name="+",
+                                            help_text="Customers and suppliers of these account groups only")
+    item_types = models.JSONField(default=list, blank=True, help_text="Items of these types only, e.g. FG, RM")
+    series_codes = models.JSONField(default=list, blank=True, help_text="Number series with these codes only")
 
     class Meta:
         unique_together = [("user", "company")]
@@ -93,6 +98,20 @@ class UserSecurity(models.Model):
     password_changed_at = models.DateTimeField(null=True, blank=True)
     phone = models.CharField(max_length=15, blank=True)
     designation = models.CharField(max_length=60, blank=True)
+
+    class RoleTag(models.TextChoices):
+        """The old program's Role list. Only a label: rights come from roles (groups)."""
+
+        GENERAL = "General"
+        ADMINISTRATOR = "Administrator"
+        MANAGER = "Manager"
+        SUPERVISOR = "Supervisor"
+        SALES_EXECUTIVE = "Sales-Executive"
+
+    role_tag = models.CharField(max_length=20, choices=RoleTag.choices, blank=True)
+    manager_right = models.BooleanField(default=False, help_text="May approve and authorise documents (legacy MANAGER_RIGHT)")
+    order_value_limit = models.DecimalField(max_digits=16, decimal_places=2, default=0,
+                                            help_text="Highest purchase order value this user may authorise; 0 means no limit (legacy ORD_VALUE_N)")
 
     class Meta:
         verbose_name_plural = "user security"

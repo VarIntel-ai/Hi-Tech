@@ -2,16 +2,16 @@ import {
   RiApps2Line,
   RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine,
+  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiAddLine, RiSubtractLine, RiArrowLeftDoubleLine,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import * as Command from '../alignui/command-menu'
 import * as Dropdown from '../alignui/dropdown'
 import * as Kbd from '../alignui/kbd'
-import * as Segmented from '../alignui/segmented-control'
 import { useSession } from '../auth/session'
-import { MENU, type MenuItem } from '../menu'
+import { findMenuItem, MODULES, type MenuItem } from '../menu'
+import { KeepAliveOutlet, TabBar, TabsProvider } from './Tabs'
 import { useTheme, type ThemeMode } from '../theme'
 import { ChangePasswordForm } from '../screens/auth/Login'
 import { Card, cn, Modal, Notice } from './ui'
@@ -31,9 +31,12 @@ export function Shell() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  // ◀ hides the sidebar for more room (like the old program); remembered on this computer.
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('erp.sidebar.hidden') === '1')
+  useEffect(() => { localStorage.setItem('erp.sidebar.hidden', collapsed ? '1' : '0') }, [collapsed])
 
   // Close the mobile menu after navigating.
-  useEffect(() => setMenuOpen(false), [location.pathname])
+  useEffect(() => { setMenuOpen(false) }, [location.pathname])
 
   // Ctrl/⌘+K opens the menu search, like the old "type a menu code" box.
   useEffect(() => {
@@ -48,7 +51,8 @@ export function Shell() {
   }, [])
 
   return (
-    <div className="min-h-screen lg:pl-[272px]">
+    <TabsProvider>
+    <div className={cn('min-h-screen transition-[padding] duration-200', !collapsed && 'lg:pl-[272px]')}>
       {/* Mobile top bar */}
       <header className="app-sidebar no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
         <button
@@ -66,7 +70,8 @@ export function Shell() {
 
       <aside
         className={cn(
-          'app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200 lg:translate-x-0',
+          'app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200',
+          collapsed ? 'lg:-translate-x-full' : 'lg:translate-x-0',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
         )}
         aria-label="Main menu"
@@ -76,6 +81,10 @@ export function Shell() {
           <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps"
             className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
             <RiApps2Line className="size-5" />
+          </button>
+          <button type="button" onClick={() => setCollapsed(true)} title="Hide menu" aria-label="Hide menu"
+            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
+            <RiArrowLeftDoubleLine className="size-5" />
           </button>
           <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600 lg:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <RiCloseLine className="size-5" />
@@ -96,27 +105,47 @@ export function Shell() {
           </button>
         </div>
         <Navigation />
-        <div className="space-y-3 border-t border-stroke-soft-200 p-3">
-          <ThemeToggle />
+        <div className="border-t border-stroke-soft-200 p-3">
           <UserMenu />
         </div>
       </aside>
 
+      <TabBar onShowMenu={collapsed ? () => setCollapsed(false) : undefined} />
       <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-        {company ? <Outlet key={company.id} /> : <NoCompany />}
+        {company ? <KeepAliveOutlet key={company.id} /> : <NoCompany />}
       </main>
 
       <MenuSearch open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
+    </TabsProvider>
   )
 }
 
-function useMenu() {
+/** The old program's modules, keeping only the screens this user may open; empty modules are hidden. */
+function useModules() {
   const { can } = useSession()
   return useMemo(
-    () => MENU.map((g) => ({ ...g, items: g.items.filter((i) => !i.perm || can(i.perm)) })).filter((g) => g.items.length),
+    () =>
+      MODULES.map((m) => ({
+        ...m,
+        sections: m.sections.map((s) => ({ ...s, items: s.items.filter((i) => !i.perm || can(i.perm)) })).filter((s) => s.items.length),
+      })).filter((m) => m.sections.length),
     [can],
   )
+}
+
+/** Flat list per module, for the menu search. */
+function useMenu() {
+  const modules = useModules()
+  return useMemo(() => modules.map((m) => ({ label: m.label, items: m.sections.flatMap((s) => s.items) })), [modules])
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? 'null') as T) ?? fallback
+  } catch {
+    return fallback
+  }
 }
 
 function NavItem({ to, icon: Icon, label, end, title }: { to: string; icon: MenuItem['icon']; label: string; end?: boolean; title?: string }) {
@@ -144,24 +173,121 @@ function NavItem({ to, icon: Icon, label, end, title }: { to: string; icon: Menu
   )
 }
 
-function Navigation() {
-  const groups = useMenu()
+/** One screen in the module tree. */
+function TreeItem({ item }: { item: MenuItem }) {
   return (
-    <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 pb-4 pt-5">
-      <div className="space-y-1">
+    <NavLink
+      to={item.path}
+      title={`${item.label} (${item.code})`}
+      className={({ isActive }) =>
+        cn(
+          'relative flex h-8 items-center rounded-md pl-3 pr-2 text-paragraph-sm no-underline transition duration-200 hover:no-underline',
+          isActive ? 'bg-primary-alpha-10 font-medium text-primary-base' : 'text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950',
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && <span className="absolute -left-[9px] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary-base" />}
+          <span className="truncate">{item.label}</span>
+        </>
+      )}
+    </NavLink>
+  )
+}
+
+/**
+ * Sidebar laid out like the old CMC ERP V5: the module buttons sit at the bottom;
+ * the module you pick shows its screens above them as a tree with sections that open
+ * and close (+ / –). Opening a screen from search or a tab switches to its module.
+ */
+function Navigation() {
+  const modules = useModules()
+  const location = useLocation()
+  const [picked, setPicked] = useState(() => localStorage.getItem('erp.module') ?? '')
+  // Sections start closed (+), like the old program; the one holding the open screen unfolds by itself.
+  const [opened, setOpened] = useState<string[]>(() => readJson<string[]>('erp.openSections', []))
+
+  useEffect(() => {
+    const hit = findMenuItem(location.pathname)
+    if (!hit) return
+    setPicked(hit.module.label)
+    const sec = hit.module.sections.find((x) => x.items.includes(hit.item))
+    const id = sec && `${hit.module.label}/${sec.label}`
+    if (id) setOpened((o) => (o.includes(id) ? o : [...o, id]))
+  }, [location.pathname])
+  useEffect(() => { localStorage.setItem('erp.module', picked) }, [picked])
+  useEffect(() => { localStorage.setItem('erp.openSections', JSON.stringify(opened)) }, [opened])
+
+  const current = modules.find((m) => m.label === picked) ?? modules[0]
+  const activeModule = findMenuItem(location.pathname)?.module.label
+  const toggle = (id: string) => setOpened((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]))
+
+  return (
+    <>
+      <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-4" aria-label={current ? `${current.label} screens` : 'Screens'}>
         <NavItem to="/" end icon={RiHome5Line} label="Dashboard" />
-      </div>
-      {groups.map((g) => (
-        <div key={g.label}>
-          <div className="px-3 pb-2 text-subheading-xs uppercase text-text-sub-600">{g.label}</div>
-          <div className="space-y-1">
-            {g.items.map((i) => (
-              <NavItem key={i.code} to={i.path} icon={i.icon} label={i.label} title={`${i.label} (${i.code})`} />
-            ))}
+        {current && (
+          <div key={current.label} className="nav-tree mt-4">
+            <div className="flex items-center gap-2 px-3 pb-2 text-subheading-xs uppercase text-text-sub-600">
+              <current.icon className="size-4 text-text-soft-400" />
+              <span className="truncate">{current.label}</span>
+            </div>
+            <div className="space-y-1">
+              {current.sections.map((s) => {
+                const id = `${current.label}/${s.label}`
+                const open = opened.includes(id)
+                const Sign = open ? RiSubtractLine : RiAddLine
+                return (
+                  <div key={s.label}>
+                    <button
+                      type="button"
+                      onClick={() => toggle(id)}
+                      aria-expanded={open}
+                      className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label-sm text-text-strong-950 transition hover:bg-bg-weak-50"
+                    >
+                      <span className="flex size-4 shrink-0 items-center justify-center rounded ring-1 ring-inset ring-stroke-sub-300 text-text-sub-600">
+                        <Sign className="size-3" />
+                      </span>
+                      <span className="flex-1 truncate">{s.label}</span>
+                      <span className="text-paragraph-xs text-text-soft-400">{s.items.length}</span>
+                    </button>
+                    {open && (
+                      <div className="ml-[15px] space-y-0.5 border-l border-stroke-soft-200 py-0.5 pl-2">
+                        {s.items.map((i) => (
+                          <TreeItem key={i.code} item={i} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           </div>
-        </div>
-      ))}
-    </nav>
+        )}
+      </nav>
+      <div className="space-y-0.5 border-t border-stroke-soft-200 p-2" role="group" aria-label="Modules">
+        {modules.map((m) => {
+          const selected = m.label === current?.label
+          return (
+            <button
+              key={m.label}
+              type="button"
+              onClick={() => setPicked(m.label)}
+              aria-pressed={selected}
+              className={cn(
+                'flex h-8 w-full items-center gap-2.5 rounded-lg px-3 text-left text-label-sm transition duration-200',
+                selected ? 'bg-primary-base text-static-white shadow-regular-xs' : 'text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950',
+              )}
+            >
+              <m.icon className={cn('size-4 shrink-0', selected ? 'text-static-white' : 'text-text-soft-400')} />
+              <span className="flex-1 truncate">{m.label}</span>
+              {!selected && m.label === activeModule && <span className="size-1.5 rounded-full bg-primary-base" title="The screen you are on is in this module" />}
+            </button>
+          )
+        })}
+      </div>
+    </>
   )
 }
 
@@ -207,28 +333,15 @@ function CompanySwitcher() {
   )
 }
 
-function ThemeToggle() {
-  const { mode, setMode } = useTheme()
-  return (
-    <Segmented.Root value={mode} onValueChange={(v) => setMode(v as ThemeMode)}>
-      <Segmented.List aria-label="Theme">
-        <Segmented.Trigger value="light" title="Light">
-          <RiSunLine className="size-4" /> Light
-        </Segmented.Trigger>
-        <Segmented.Trigger value="dark" title="Dark">
-          <RiMoonLine className="size-4" /> Dark
-        </Segmented.Trigger>
-        <Segmented.Trigger value="system" title="Follow this computer's setting">
-          <RiComputerLine className="size-4" /> Auto
-        </Segmented.Trigger>
-      </Segmented.List>
-    </Segmented.Root>
-  )
-}
-
 function UserMenu() {
   const { user, logout, can } = useSession()
+  const { mode, setMode } = useTheme()
   const navigate = useNavigate()
+  const themes: { value: ThemeMode; label: string; icon: MenuItem['icon'] }[] = [
+    { value: 'light', label: 'Light', icon: RiSunLine },
+    { value: 'dark', label: 'Dark', icon: RiMoonLine },
+    { value: 'system', label: "Auto (this computer's setting)", icon: RiComputerLine },
+  ]
   const [changing, setChanging] = useState(false)
   const [changed, setChanged] = useState(false)
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || ''
@@ -264,6 +377,15 @@ function UserMenu() {
             Users & roles
           </Dropdown.Item>
         )}
+        <Dropdown.Separator />
+        <Dropdown.Label>Theme</Dropdown.Label>
+        {themes.map((t) => (
+          <Dropdown.Item key={t.value} onSelect={(e) => { e.preventDefault(); setMode(t.value) }}>
+            <Dropdown.ItemIcon as={t.icon} />
+            <span className="flex-1">{t.label}</span>
+            {mode === t.value && <Dropdown.ItemIcon as={RiCheckLine} className="text-primary-base" />}
+          </Dropdown.Item>
+        ))}
         <Dropdown.Separator />
         <Dropdown.Item onSelect={() => void logout()}>
           <Dropdown.ItemIcon as={RiLogoutBoxRLine} />

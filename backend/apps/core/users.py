@@ -17,10 +17,13 @@ from rest_framework.decorators import action, api_view, permission_classes, thro
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
+from apps.accounts.models import AccountGroup
+from apps.masters.models import Item, Party
+
 from . import audit
 from .authentication import LoginUserThrottle
 from .context import get_company, user_companies
-from .models import Company, CompanyMembership, UserSecurity
+from .models import Company, CompanyMembership, DocType, NumberSeries, UserSecurity
 from .permissions import require_perm
 
 User = get_user_model()
@@ -66,6 +69,52 @@ class RoleSerializer(serializers.ModelSerializer):
         return ROLE_NOTES.get(obj.name, "")
 
 
+SECURITY_FIELDS = ("phone", "designation", "role_tag", "manager_right", "order_value_limit")
+
+
+class LimitsSerializer(serializers.Serializer):
+    """What the user may pick in the company being worked in. An empty list means no limit."""
+
+    account_groups = serializers.ListField(child=serializers.IntegerField(), required=False, default=list)
+    item_types = serializers.ListField(child=serializers.ChoiceField(choices=Item.ItemType.choices), required=False, default=list)
+    series_codes = serializers.ListField(child=serializers.CharField(max_length=10), required=False, default=list)
+
+
+def _limits_of(user, company):
+    m = next((m for m in user.memberships.all() if m.company_id == company.pk), None)
+    if m is None:
+        return {"account_groups": [], "item_types": [], "series_codes": []}
+    return {"account_groups": sorted(g.pk for g in m.account_groups.all()), "item_types": list(m.item_types),
+            "series_codes": list(m.series_codes)}
+
+
+def _save_limits(user, company, limits):
+    m = CompanyMembership.objects.filter(user=user, company=company).first()
+    if m is None:
+        raise ValidationError({"limits": "Give the user access to this company first."})
+    groups = list(AccountGroup.objects.filter(company=company, pk__in=limits.get("account_groups", [])))
+    if len(groups) != len(set(limits.get("account_groups", []))):
+        raise ValidationError({"limits": "An account group is not in this company."})
+    m.item_types = sorted(set(limits.get("item_types", [])))
+    m.series_codes = sorted({c.strip().upper() for c in limits.get("series_codes", []) if c.strip()})
+    m.save(update_fields=["item_types", "series_codes"])
+    m.account_groups.set(groups)
+
+
+def _rights_snapshot(user, company):
+    """Rights fields for the audit trail."""
+    sec = UserSecurity.objects.filter(user=user).first()
+    m = CompanyMembership.objects.filter(user=user, company=company).prefetch_related("account_groups").first()
+    return {
+        "role_tag": sec.role_tag if sec else "",
+        "manager_right": bool(sec and sec.manager_right),
+        "order_value_limit": str(sec.order_value_limit) if sec else "0.00",
+        "account_groups": sorted(g.name for g in m.account_groups.all()) if m else [],
+        "item_types": list(m.item_types) if m else [],
+        "series_codes": list(m.series_codes) if m else [],
+    }
+
+
 class ManagedUserSerializer(serializers.ModelSerializer):
     roles = serializers.PrimaryKeyRelatedField(source="groups", many=True, queryset=Group.objects.all(), required=False)
     role_names = serializers.SerializerMethodField()
@@ -76,10 +125,15 @@ class ManagedUserSerializer(serializers.ModelSerializer):
     password_changed_at = serializers.SerializerMethodField()
     phone = serializers.CharField(required=False, allow_blank=True, max_length=15)
     designation = serializers.CharField(required=False, allow_blank=True, max_length=60)
+    role_tag = serializers.ChoiceField(choices=UserSecurity.RoleTag.choices, required=False, allow_blank=True)
+    manager_right = serializers.BooleanField(required=False)
+    order_value_limit = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0, required=False)
+    limits = LimitsSerializer(required=False)
 
     class Meta:
         model = User
-        fields = ["id", "username", "first_name", "last_name", "email", "phone", "designation", "is_active", "is_superuser",
+        fields = ["id", "username", "first_name", "last_name", "email", "phone", "designation", "role_tag", "manager_right",
+                  "order_value_limit", "limits", "is_active", "is_superuser",
                   "roles", "role_names", "companies", "company_ids", "password", "must_change_password", "password_changed_at",
                   "last_login", "date_joined"]
         read_only_fields = ["is_superuser", "last_login", "date_joined"]
@@ -106,6 +160,10 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         data = super().to_representation(obj)
         sec = self._sec(obj)
         data["phone"], data["designation"] = (sec.phone, sec.designation) if sec else ("", "")
+        data["role_tag"] = sec.role_tag if sec else ""
+        data["manager_right"] = bool(sec and sec.manager_right)
+        data["order_value_limit"] = str(sec.order_value_limit if sec else 0)
+        data["limits"] = _limits_of(obj, get_company(self.context["request"]))
         return data
 
     def validate_username(self, value):
@@ -143,8 +201,9 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 raise ValidationError({"password": "Use 'Reset password' to change a password."})
             if target.is_superuser and not request.user.is_superuser:
                 raise PermissionDenied("Only a super administrator can change a super administrator.")
-            if target.pk == request.user.pk and (attrs.get("is_active") is False or "groups" in attrs or "companies" in attrs):
-                raise ValidationError("You can't switch off your own login or change your own roles. Ask another administrator.")
+            if target.pk == request.user.pk and (attrs.get("is_active") is False or
+                                                 any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits"))):
+                raise ValidationError("You can't switch off your own login or change your own rights. Ask another administrator.")
         if "companies" in attrs and not attrs["companies"]:
             raise ValidationError({"companies": "Give access to at least one company."})
         return attrs
@@ -155,7 +214,8 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         groups = validated.pop("groups", [])
         companies = validated.pop("companies", None) or [get_company(request)]
         password = validated.pop("password")
-        extra = {k: validated.pop(k) for k in ("phone", "designation") if k in validated}
+        extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
+        limits = validated.pop("limits", None)
         user = User(**validated)
         user.set_password(password)
         user.save()
@@ -163,18 +223,23 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         for n, c in enumerate(companies):
             CompanyMembership.objects.create(user=user, company=c, is_default=n == 0)
         UserSecurity.objects.create(user=user, must_change_password=True, **extra)
+        if limits is not None:
+            _save_limits(user, get_company(request), limits)
         audit.record("CREATE", user, request=request,
-                     changes={"username": user.username, "roles": [g.name for g in groups], "companies": [c.code for c in companies]})
+                     changes={"username": user.username, "roles": [g.name for g in groups], "companies": [c.code for c in companies],
+                              **_rights_snapshot(user, get_company(request))})
         return user
 
     @transaction.atomic
     def update(self, user, validated):
         request = self.context["request"]
+        company = get_company(request)
         before = {"active": user.is_active, "roles": sorted(user.groups.values_list("name", flat=True)),
-                  "companies": sorted(user.memberships.values_list("company__code", flat=True))}
+                  "companies": sorted(user.memberships.values_list("company__code", flat=True)), **_rights_snapshot(user, company)}
         groups = validated.pop("groups", None)
         companies = validated.pop("companies", None)
-        extra = {k: validated.pop(k) for k in ("phone", "designation") if k in validated}
+        limits = validated.pop("limits", None)
+        extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
         for key, value in validated.items():
             setattr(user, key, value)
         user.save()
@@ -194,10 +259,12 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 if first:
                     first.is_default = True
                     first.save(update_fields=["is_default"])
+        if limits is not None:
+            _save_limits(user, company, limits)
         if not user.is_active:
             _end_sessions(user)
         after = {"active": user.is_active, "roles": sorted(user.groups.values_list("name", flat=True)),
-                 "companies": sorted(user.memberships.values_list("company__code", flat=True))}
+                 "companies": sorted(user.memberships.values_list("company__code", flat=True)), **_rights_snapshot(user, company)}
         audit.record("UPDATE", user, request=request, changes={k: [before[k], after[k]] for k in after if before[k] != after[k]})
         return user
 
@@ -216,7 +283,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     def get_queryset(self):
         company = get_company(self.request)
         qs = (User.objects.filter(Q(memberships__company=company) | Q(is_superuser=True)).distinct()
-              .select_related("security").prefetch_related("groups", "memberships").order_by("-is_active", "username"))
+              .select_related("security").prefetch_related("groups", "memberships__account_groups").order_by("-is_active", "username"))
         role = self.request.query_params.get("role")
         if str(role or "").isdigit():
             qs = qs.filter(groups__id=role)
@@ -225,7 +292,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     def get_object(self):
         obj = super().get_object()
         UserSecurity.of(obj)
-        return User.objects.select_related("security").prefetch_related("groups", "memberships").get(pk=obj.pk)
+        return User.objects.select_related("security").prefetch_related("groups", "memberships__account_groups").get(pk=obj.pk)
 
     def _guard(self, request, perm):
         require_perm(request, perm)
@@ -254,7 +321,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
 
     def _reload(self, user):
         UserSecurity.of(user)
-        return User.objects.select_related("security").prefetch_related("groups", "memberships").get(pk=user.pk)
+        return User.objects.select_related("security").prefetch_related("groups", "memberships__account_groups").get(pk=user.pk)
 
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
@@ -283,6 +350,27 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
             perm_count=Count("permissions", distinct=True),
         ).order_by("name")
         return Response(RoleSerializer(groups, many=True).data)
+
+    @action(detail=False, url_path="limit-options")
+    def limit_options(self, request):
+        """Choices for a user's limits in this company: account groups that hold customers or suppliers, item types, series."""
+        self._guard(request, "auth.view_user")
+        company = get_company(request)
+        used = set(Party.objects.filter(company=company).exclude(ledger=None).values_list("ledger__group_id", flat=True))
+        groups = AccountGroup.objects.filter(company=company).order_by("name")
+        series = {}
+        for doc_type, code, name in (NumberSeries.objects.filter(company=company).order_by("doc_type", "code", "-financial_year__start_date")
+                                     .values_list("doc_type", "code", "name")):
+            series.setdefault(code, {"code": code, "name": name, "doc_types": []})
+            label = DocType(doc_type).label
+            if label not in series[code]["doc_types"]:
+                series[code]["doc_types"].append(label)
+        return Response({
+            "account_groups": [{"id": g.pk, "name": g.name, "has_parties": g.pk in used} for g in groups],
+            "item_types": [{"value": v, "label": l} for v, l in Item.ItemType.choices],
+            "series": list(series.values()),
+            "role_tags": [v for v, _ in UserSecurity.RoleTag.choices],
+        })
 
 
 class PasswordChangeThrottle(LoginUserThrottle):

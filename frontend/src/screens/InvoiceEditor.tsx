@@ -20,6 +20,7 @@ import {
   StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, money, qty, today } from '../format'
+import { useScreenActive } from '../components/Tabs'
 
 export const INVOICE_TYPES = [
   { value: 'B2B', label: 'Regular (B2B)' },
@@ -172,16 +173,17 @@ export function InvoiceEditor() {
     onSettled: () => void queryClient.invalidateQueries({ queryKey: ['/sales/invoices', id] }),
   })
 
+  const screenActive = useScreenActive()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable && screenActive) {
         e.preventDefault()
         save.mutate()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editable, save])
+  }, [editable, save, screenActive])
 
   async function saveAndPost() {
     setNotice('')

@@ -138,6 +138,18 @@ def _close_or_reopen(order):
 
 
 @transaction.atomic
+def _check_order_value_limit(order, user):
+    """A user with an Order Value Limit may only authorise orders up to it (legacy ORD_VALUE_N); 0 means no limit."""
+    if user is None or user.is_superuser:
+        return
+    from apps.core.models import UserSecurity
+
+    limit = UserSecurity.objects.filter(user=user).values_list("order_value_limit", flat=True).first() or 0
+    if limit > 0 and order.grand_total > limit:
+        raise ValidationError(f"This order is Rs. {order.grand_total:,.2f}, above your approval limit of Rs. {limit:,.2f}. "
+                              "Ask someone with a higher limit to authorise it.")
+
+
 def authorise_order(order, *, user=None, request=None):
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != PurchaseOrder.Status.DRAFT:
@@ -159,6 +171,7 @@ def authorise_order(order, *, user=None, request=None):
 
     check_order_indents(order)
     recalculate_order(order)
+    _check_order_value_limit(order, user)
     order.status = PurchaseOrder.Status.AUTHORISED
     order.authorised_by = user
     order.authorised_at = timezone.now()

@@ -11,7 +11,8 @@ import {
   type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref,
   type TdHTMLAttributes, type ThHTMLAttributes,
 } from 'react'
-import { Link, useSearchParams, type LinkProps } from 'react-router-dom'
+import { Link, useLocation, useSearchParams, type LinkProps } from 'react-router-dom'
+import { findMenuItem } from '../menu'
 import * as Alert from '../alignui/alert'
 import * as AButton from '../alignui/button'
 import * as ACheckbox from '../alignui/checkbox'
@@ -342,6 +343,10 @@ export function FilterBar({ children, className }: { children: ReactNode; classN
 }
 
 export function PageHeader({ title, code, description, children, icon: Icon, badge }: { title: ReactNode; code?: string; description?: ReactNode; children?: ReactNode; icon?: RemixiconComponentType; badge?: ReactNode }) {
+  // A screen's main page is headed with its menu name (the old program's name); record pages keep their own title.
+  const { pathname } = useLocation()
+  const hit = findMenuItem(pathname)
+  if (hit && hit.item.path === pathname && typeof title === 'string') title = hit.item.label
   return (
     <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
       {Icon && (

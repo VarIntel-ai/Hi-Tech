@@ -3,7 +3,7 @@ import {
   RiUserFollowLine, RiUserSettingsLine,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { api, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
@@ -13,11 +13,20 @@ import {
 import { dateTime } from '../../format'
 
 interface Role { id: number; name: string; users: number; permissions: number; note: string }
+interface Limits { account_groups: number[]; item_types: string[]; series_codes: string[] }
 interface ManagedUser {
   id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
+  role_tag: string; manager_right: boolean; order_value_limit: string; limits: Limits
   is_active: boolean; is_superuser: boolean; roles: number[]; role_names: string[]; company_ids: number[]
   must_change_password: boolean; password_changed_at: string | null; last_login: string | null; date_joined: string
 }
+interface LimitOptions {
+  account_groups: { id: number; name: string; has_parties: boolean }[]
+  item_types: { value: string; label: string }[]
+  series: { code: string; name: string; doc_types: string[] }[]
+  role_tags: string[]
+}
+const NO_LIMITS: Limits = { account_groups: [], item_types: [], series_codes: [] }
 
 const fullName = (u: Pick<ManagedUser, 'first_name' | 'last_name' | 'username'>) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.username
 const initials = (s: string) => s.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
@@ -87,7 +96,7 @@ export function UsersScreen() {
                         </div>
                         <div className="min-w-0">
                           <div className="truncate text-label-sm text-text-strong-950">{fullName(u)}{u.id === me?.id && <span className="ml-1.5 text-paragraph-xs text-text-soft-400">(you)</span>}</div>
-                          <div className="truncate text-paragraph-xs text-text-sub-600">{u.username}{u.designation ? ` · ${u.designation}` : ''}</div>
+                          <div className="truncate text-paragraph-xs text-text-sub-600">{[u.username, u.role_tag, u.designation].filter(Boolean).join(' · ')}</div>
                         </div>
                       </div>
                     </Td>
@@ -95,6 +104,7 @@ export function UsersScreen() {
                       <div className="flex flex-wrap gap-1">
                         {u.is_superuser && <span className="rounded-md bg-feature-lighter px-1.5 py-0.5 text-label-xs text-feature-base">Super administrator</span>}
                         {u.role_names.map((r) => <span key={r} className="rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{r}</span>)}
+                        {u.manager_right && <span className="rounded-md bg-primary-alpha-10 px-1.5 py-0.5 text-label-xs text-primary-base">Manager right</span>}
                       </div>
                     </Td>
                     <Td muted className="whitespace-nowrap">{u.last_login ? dateTime(u.last_login) : 'Never'}</Td>
@@ -130,7 +140,7 @@ export function UsersScreen() {
           </ul>
         </Card>
       </div>
-      {editing && <UserDialog user={editing === 'new' ? null : editing} roles={roles.data ?? []} onClose={() => setEditing(null)}
+      {editing && <UserDialog user={editing === 'new' ? null : editing} roles={roles.data ?? []} users={rows} onClose={() => setEditing(null)}
         onCreated={(u, password) => setGiven({ name: fullName(u), username: u.username, password })} />}
       {resetting && <ResetDialog user={resetting} onClose={() => setResetting(null)}
         onDone={(password) => setGiven({ name: fullName(resetting), username: resetting.username, password })} />}
@@ -138,8 +148,8 @@ export function UsersScreen() {
   )
 }
 
-function UserDialog({ user, roles, onClose, onCreated }: {
-  user: ManagedUser | null; roles: Role[]; onClose: () => void; onCreated: (u: ManagedUser, password: string) => void
+function UserDialog({ user, roles, users, onClose, onCreated }: {
+  user: ManagedUser | null; roles: Role[]; users: ManagedUser[]; onClose: () => void; onCreated: (u: ManagedUser, password: string) => void
 }) {
   const { companies, company, user: me } = useSession()
   const queryClient = useQueryClient()
@@ -149,12 +159,25 @@ function UserDialog({ user, roles, onClose, onCreated }: {
     username: user?.username ?? '', first_name: user?.first_name ?? '', last_name: user?.last_name ?? '', email: user?.email ?? '',
     phone: user?.phone ?? '', designation: user?.designation ?? '', roles: user?.roles ?? [] as number[],
     companies: user?.company_ids ?? (company ? [company.id] : []), is_active: user?.is_active ?? true, password: isNew ? suggestPassword() : '',
+    role_tag: user?.role_tag ?? '', manager_right: user?.manager_right ?? false, order_value_limit: user?.order_value_limit ?? '0',
+    limits: user?.limits ?? NO_LIMITS,
   }))
+  const options = useQuery({ queryKey: ['/users/limit-options'], queryFn: () => api<LimitOptions>('/users/limit-options/') })
+  const [copiedFrom, setCopiedFrom] = useState('')
+  // Copy rights from another user (old program: "Copy From other User"): roles, companies, role tag, Manager Right,
+  // order value limit and limits. Name, username and contact details stay.
+  const copyFrom = (id: string) => {
+    setCopiedFrom(id)
+    const src = users.find((u) => String(u.id) === id)
+    if (!src) return
+    set({ roles: src.roles, companies: src.company_ids, role_tag: src.role_tag, manager_right: src.manager_right,
+      order_value_limit: src.order_value_limit, limits: src.limits })
+  }
   const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }))
   const save = useMutation({
     mutationFn: () => {
       const { password, ...rest } = f
-      const body = isNew ? { ...rest, password } : self ? { first_name: f.first_name, last_name: f.last_name, email: f.email, phone: f.phone, designation: f.designation } : rest
+      const body = isNew ? { ...rest, password } : self ? { first_name: f.first_name, last_name: f.last_name, email: f.email, phone: f.phone, designation: f.designation, role_tag: f.role_tag } : rest
       return api<ManagedUser>(isNew ? '/users/' : `/users/${user!.id}/`, { method: isNew ? 'POST' : 'PATCH', json: body })
     },
     onSuccess: (u) => {
@@ -166,6 +189,7 @@ function UserDialog({ user, roles, onClose, onCreated }: {
   })
   const err = (n: string) => fieldError(save.error, n)
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+  const toggleText = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
   const sortedRoles = useMemo(() => [...roles].sort((a, b) => a.name.localeCompare(b.name)), [roles])
 
   return (
@@ -181,6 +205,12 @@ function UserDialog({ user, roles, onClose, onCreated }: {
       </>}>
       <ErrorBanner error={save.error && !Object.keys(f).some((k) => err(k)) ? save.error : null} />
       {!f.is_active && <Notice tone="warning" className="mb-3">Switched off: this person can't sign in. Their past entries stay.</Notice>}
+      {!self && (
+        <Field label="Copy rights from" hint="Fills in roles, companies, role tag, Manager Right, order limit and limits from another person. Check them, then save." className="mb-4">
+          <Select value={copiedFrom} onChange={copyFrom} placeholder="Pick a person to copy from"
+            options={users.filter((u) => u.id !== user?.id && !u.is_superuser).map((u) => ({ value: String(u.id), label: `${fullName(u)} (${u.username})` }))} />
+        </Field>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="First name" error={err('first_name')}><TextInput value={f.first_name} onChange={(v) => set({ first_name: v })} maxLength={150} /></Field>
         <Field label="Last name" error={err('last_name')}><TextInput value={f.last_name} onChange={(v) => set({ last_name: v })} maxLength={150} /></Field>
@@ -188,6 +218,10 @@ function UserDialog({ user, roles, onClose, onCreated }: {
           <TextInput value={f.username} onChange={(v) => set({ username: v.toLowerCase().replace(/\s/g, '') })} maxLength={150} autoCapitalize="none" />
         </Field>
         <Field label="Designation" error={err('designation')}><TextInput value={f.designation} onChange={(v) => set({ designation: v })} maxLength={60} placeholder="Billing executive" /></Field>
+        <Field label="Role (old program)" error={err('role_tag')} hint="A name tag only, as in the old program. Rights come from the roles below.">
+          <Select value={f.role_tag} onChange={(v) => set({ role_tag: v })} placeholder="None"
+            options={(options.data?.role_tags ?? []).map((t) => ({ value: t, label: t }))} />
+        </Field>
         <Field label="Email" error={err('email')}><TextInput type="email" value={f.email} onChange={(v) => set({ email: v })} /></Field>
         <Field label="Mobile" error={err('phone')}><TextInput inputMode="tel" value={f.phone} onChange={(v) => set({ phone: v.replace(/[^\d+]/g, '') })} maxLength={15} /></Field>
         {isNew && (
@@ -220,6 +254,53 @@ function UserDialog({ user, roles, onClose, onCreated }: {
         </div>
       </div>
 
+      <div className="mt-5">
+        <span className="mb-2 block text-label-sm text-text-strong-950">Extra rights</span>
+        {self && <HintText className="mb-2">You can't change your own rights. Ask another administrator.</HintText>}
+        <div className={cn('grid gap-3 sm:grid-cols-2', self && 'pointer-events-none opacity-60')}>
+          <label className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
+            f.manager_right ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50')}>
+            <Checkbox label="" checked={f.manager_right} onChange={(v) => set({ manager_right: v })} disabled={self} />
+            <span>
+              <span className="block text-label-sm text-text-strong-950">Manager Right</span>
+              <span className="block text-paragraph-xs text-text-sub-600">May approve and authorise: purchase orders, indents, receipts, suppliers, work orders, BOMs, check sheets, held parts.</span>
+            </span>
+          </label>
+          <Field label="Order value limit (Rs.)" error={err('order_value_limit')} hint="Highest purchase order value this person may authorise. 0 = no limit.">
+            <TextInput inputMode="decimal" value={f.order_value_limit} disabled={self}
+              onChange={(v) => set({ order_value_limit: v.replace(/[^\d.]/g, '') })} />
+          </Field>
+        </div>
+      </div>
+
+      <div className={cn('mt-5', self && 'pointer-events-none opacity-60')}>
+        <div className="mb-1 flex items-baseline justify-between">
+          <span className="text-label-sm text-text-strong-950">Limits in {company?.name}</span>
+          {err('limits') && <span className="text-paragraph-xs text-error-base">{err('limits')}</span>}
+        </div>
+        <HintText className="mb-3">Like the old program: tick what this person may see and pick. Nothing ticked in a box means everything.</HintText>
+        <div className="grid gap-3 lg:grid-cols-3">
+          <LimitBox title="Customer / supplier account groups" count={f.limits.account_groups.length}>
+            {(options.data?.account_groups ?? []).filter((g) => g.has_parties || f.limits.account_groups.includes(g.id)).map((g) => (
+              <Checkbox key={g.id} label={g.name} checked={f.limits.account_groups.includes(g.id)} disabled={self}
+                onChange={() => set({ limits: { ...f.limits, account_groups: toggle(f.limits.account_groups, g.id) } })} />
+            ))}
+          </LimitBox>
+          <LimitBox title="Item types" count={f.limits.item_types.length}>
+            {(options.data?.item_types ?? []).map((t) => (
+              <Checkbox key={t.value} label={t.label} checked={f.limits.item_types.includes(t.value)} disabled={self}
+                onChange={() => set({ limits: { ...f.limits, item_types: toggleText(f.limits.item_types, t.value) } })} />
+            ))}
+          </LimitBox>
+          <LimitBox title="Number series" count={f.limits.series_codes.length}>
+            {(options.data?.series ?? []).map((x) => (
+              <Checkbox key={x.code} label={`${x.code} – ${x.doc_types.join(', ')}`} checked={f.limits.series_codes.includes(x.code)} disabled={self}
+                onChange={() => set({ limits: { ...f.limits, series_codes: toggleText(f.limits.series_codes, x.code) } })} />
+            ))}
+          </LimitBox>
+        </div>
+      </div>
+
       {companies.length > 1 && (
         <div className="mt-5">
           <div className="mb-2 flex items-baseline justify-between">
@@ -240,6 +321,18 @@ function UserDialog({ user, roles, onClose, onCreated }: {
         </p>
       )}
     </Modal>
+  )
+}
+
+function LimitBox({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  return (
+    <div className="rounded-xl p-3 ring-1 ring-inset ring-stroke-soft-200">
+      <div className="mb-2 flex items-baseline justify-between gap-2">
+        <span className="text-label-xs text-text-strong-950">{title}</span>
+        <span className="text-paragraph-xs text-text-soft-400">{count ? `${count} ticked` : 'all'}</span>
+      </div>
+      <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">{children}</div>
+    </div>
   )
 }
 

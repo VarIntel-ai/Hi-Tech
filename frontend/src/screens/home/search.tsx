@@ -9,6 +9,7 @@ import { useSession } from '../../auth/session'
 import { cn, useDebounced } from '../../components/ui'
 import { MENU } from '../../menu'
 import type { SearchHit } from './types'
+import { useScreenActive } from '../../components/Tabs'
 
 export function GlobalSearch({ className }: { className?: string }) {
   const { can } = useSession()
@@ -42,14 +43,17 @@ export function GlobalSearch({ className }: { className?: string }) {
     return [...m.entries()]
   }, [hits])
 
-  useEffect(() => setActive(0), [hits.length, debounced])
+  useEffect(() => { setActive(0) }, [hits.length, debounced])
 
   // "/" focuses the box from anywhere on the page (not while typing elsewhere).
+  const screenActive = useScreenActive()
+  const screenActiveRef = useRef(screenActive)
+  screenActiveRef.current = screenActive
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
-      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) {
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && screenActiveRef.current) {
         e.preventDefault()
         inputRef.current?.focus()
       }

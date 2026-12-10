@@ -6,6 +6,7 @@ from rest_framework import serializers, viewsets
 
 from . import audit
 from .context import get_company
+from .limits import limit_choices
 
 
 class CompanyScopedSerializer(serializers.ModelSerializer):
@@ -16,11 +17,14 @@ class CompanyScopedSerializer(serializers.ModelSerializer):
         company = self.context.get("company")
         if company is None:
             return
+        request = self.context.get("request")
         for field in self.fields.values():
             target = getattr(field, "child_relation", field)
             queryset = getattr(target, "queryset", None)
             if queryset is not None and _has_company(queryset.model):
-                target.queryset = queryset.filter(company=company)
+                queryset = queryset.filter(company=company)
+                # The user's own limits (account groups, item types, series) apply to what they may pick.
+                target.queryset = limit_choices(queryset, request) if request is not None else queryset
 
     def validate(self, attrs):
         """Run the model's clean() so business rules apply to API writes too."""

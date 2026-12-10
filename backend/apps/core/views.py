@@ -9,6 +9,7 @@ from .authentication import LoginThrottle, LoginUserThrottle, token_expired
 from .base import CompanyScopedViewSet
 from .context import get_company, user_companies
 from .permissions import require_perm
+from .limits import limit_series
 from .models import AuditLog, Company, FinancialYear, NumberSeries, State
 from .serializers import (
     AuditLogSerializer,
@@ -123,6 +124,11 @@ class NumberSeriesViewSet(CompanyScopedViewSet):
     serializer_class = NumberSeriesSerializer
     pagination_class = None
     filterset_fields = ["doc_type", "financial_year", "is_active"]
+
+    def get_queryset(self):
+        # People who keep the series master see every series; others only the series they may use.
+        qs = super().get_queryset()
+        return qs if self.request.user.has_perm("core.change_numberseries") else limit_series(qs, self.request)
 
 
 class AuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):

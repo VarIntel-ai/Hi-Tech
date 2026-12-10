@@ -11,6 +11,7 @@ from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
+from apps.core.limits import limit_items, limit_parties
 from apps.core.permissions import require_perm
 from apps.inventory.models import stock_on_hand
 
@@ -45,6 +46,9 @@ class ItemViewSet(CompanyScopedViewSet):
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
     filterset_fields = ["item_type", "is_active", "is_stocked"]
+
+    def get_queryset(self):
+        return limit_items(super().get_queryset(), self.request)
 
     @action(detail=True)
     def stock(self, request, pk=None):
@@ -96,6 +100,9 @@ class PartyViewSet(CompanyScopedViewSet):
     serializer_class = s.PartySerializer
     search_fields = ["code", "name", "gstin", "city", "registration_no"]
     filterset_class = PartyFilter
+
+    def get_queryset(self):
+        return limit_parties(super().get_queryset(), self.request)
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):

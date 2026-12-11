@@ -143,7 +143,7 @@ export function MoneySection({ f, today }: { f: FinanceSection; today: string })
                   </ul>
                 )}
                 {dueList.toggle}
-                {moreCheques > 0 && <Sub className="mt-2">and {plural(moreCheques, 'more cheque', 'more cheques')}</Sub>}
+                {moreCheques > 0 && <Sub className="mt-2">Plus {plural(moreCheques, 'more cheque', 'more cheques')} in the bank book.</Sub>}
                 {f.cheques && f.cheques.rows.length === 0 && <Sub className={cn(upcoming.length > 0 && 'mt-2')}>No cheques due in the next 30 days.</Sub>}
                 {f.due && f.due.next.length === 0 && <Sub className={cn((upcoming.length > 0 || f.cheques?.rows.length === 0) && 'mt-1')}>No more customer bills fall due this month.</Sub>}
               </Block>

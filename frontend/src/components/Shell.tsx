@@ -2,7 +2,7 @@ import {
   RiApps2Line,
   RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiAddLine, RiSubtractLine, RiArrowLeftDoubleLine,
+  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
@@ -90,22 +90,15 @@ export function Shell() {
             <RiCloseLine className="size-5" />
           </button>
         </div>
-        <div className="px-5">
-          <div className="h-px bg-stroke-soft-200" />
-        </div>
-        <div className="px-3 pt-3">
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="flex h-9 w-full items-center gap-2 rounded-lg bg-bg-white-0 px-2.5 text-left text-paragraph-sm text-text-soft-400 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 hover:text-text-sub-600"
-          >
-            <RiSearchLine className="size-5" />
-            <span className="flex-1">Search menu or code</span>
-            <Kbd.Root>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>
+        <div className="px-3">
+          <button type="button" onClick={() => setSearchOpen(true)} className="side-search">
+            <RiSearchLine className="size-[18px] shrink-0" />
+            <span className="flex-1 truncate">Search menu or code</span>
+            <Kbd.Root className="side-kbd">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>
           </button>
         </div>
         <Navigation />
-        <div className="border-t border-stroke-soft-200 p-3">
+        <div className="border-t border-stroke-soft-200 p-2">
           <UserMenu />
         </div>
       </aside>
@@ -156,17 +149,15 @@ function NavItem({ to, icon: Icon, label, end, title }: { to: string; icon: Menu
       title={title}
       className={({ isActive }) =>
         cn(
-          'group relative flex h-9 items-center gap-2 rounded-lg px-3 text-label-sm no-underline transition duration-200 hover:no-underline',
-          isActive ? 'bg-bg-weak-50 text-text-strong-950' : 'text-text-sub-600 hover:bg-bg-weak-50',
+          'side-item group no-underline hover:no-underline',
+          isActive && 'is-active',
         )
       }
     >
       {({ isActive }) => (
         <>
-          {isActive && <span className="absolute -left-3 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-primary-base" />}
-          <Icon className={cn('size-5 shrink-0', isActive ? 'text-primary-base' : 'text-text-soft-400 group-hover:text-text-sub-600')} />
+          <Icon className={cn('size-[18px] shrink-0', isActive ? 'text-primary-base' : 'text-text-soft-400 group-hover:text-text-sub-600')} />
           <span className="flex-1 truncate">{label}</span>
-          {isActive && <RiArrowRightSLine className="size-[18px] text-text-sub-600" />}
         </>
       )}
     </NavLink>
@@ -181,17 +172,12 @@ function TreeItem({ item }: { item: MenuItem }) {
       title={`${item.label} (${item.code})`}
       className={({ isActive }) =>
         cn(
-          'relative flex h-8 items-center rounded-md pl-3 pr-2 text-paragraph-sm no-underline transition duration-200 hover:no-underline',
-          isActive ? 'bg-primary-alpha-10 font-medium text-primary-base' : 'text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950',
+          'side-leaf no-underline hover:no-underline',
+          isActive && 'is-active',
         )
       }
     >
-      {({ isActive }) => (
-        <>
-          {isActive && <span className="absolute -left-[9px] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary-base" />}
-          <span className="truncate">{item.label}</span>
-        </>
-      )}
+      <span className="truncate">{item.label}</span>
     </NavLink>
   )
 }
@@ -225,35 +211,31 @@ function Navigation() {
 
   return (
     <>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-4" aria-label={current ? `${current.label} screens` : 'Screens'}>
+      <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
         <NavItem to="/" end icon={RiHome5Line} label="Dashboard" />
         {current && (
-          <div key={current.label} className="nav-tree mt-4">
-            <div className="flex items-center gap-2 px-3 pb-2 text-subheading-xs uppercase text-text-sub-600">
-              <current.icon className="size-4 text-text-soft-400" />
+          <div key={current.label} className="nav-tree mt-5">
+            <div className="side-heading">
               <span className="truncate">{current.label}</span>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {current.sections.map((s) => {
                 const id = `${current.label}/${s.label}`
                 const open = opened.includes(id)
-                const Sign = open ? RiSubtractLine : RiAddLine
                 return (
                   <div key={s.label}>
                     <button
                       type="button"
                       onClick={() => toggle(id)}
                       aria-expanded={open}
-                      className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label-sm text-text-strong-950 transition hover:bg-bg-weak-50"
+                      className={cn('side-group group', open && 'is-open')}
                     >
-                      <span className="flex size-4 shrink-0 items-center justify-center rounded ring-1 ring-inset ring-stroke-sub-300 text-text-sub-600">
-                        <Sign className="size-3" />
-                      </span>
+                      <RiArrowRightSLine className="side-caret size-4 shrink-0" aria-hidden="true" />
                       <span className="flex-1 truncate">{s.label}</span>
-                      <span className="text-paragraph-xs text-text-soft-400">{s.items.length}</span>
+                      <span className="side-count">{s.items.length}</span>
                     </button>
                     {open && (
-                      <div className="ml-[15px] space-y-0.5 border-l border-stroke-soft-200 py-0.5 pl-2">
+                      <div className="side-branch">
                         {s.items.map((i) => (
                           <TreeItem key={i.code} item={i} />
                         ))}
@@ -266,7 +248,7 @@ function Navigation() {
           </div>
         )}
       </nav>
-      <div className="space-y-0.5 border-t border-stroke-soft-200 p-2" role="group" aria-label="Modules">
+      <div className="side-modules" role="group" aria-label="Modules">
         {modules.map((m) => {
           const selected = m.label === current?.label
           return (
@@ -275,12 +257,9 @@ function Navigation() {
               type="button"
               onClick={() => setPicked(m.label)}
               aria-pressed={selected}
-              className={cn(
-                'flex h-8 w-full items-center gap-2.5 rounded-lg px-3 text-left text-label-sm transition duration-200',
-                selected ? 'bg-primary-base text-static-white shadow-regular-xs' : 'text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950',
-              )}
+              className={cn('side-module', selected && 'is-selected')}
             >
-              <m.icon className={cn('size-4 shrink-0', selected ? 'text-static-white' : 'text-text-soft-400')} />
+              <m.icon className={cn('size-4 shrink-0', selected ? 'text-primary-base' : 'text-text-soft-400')} />
               <span className="flex-1 truncate">{m.label}</span>
               {!selected && m.label === activeModule && <span className="size-1.5 rounded-full bg-primary-base" title="The screen you are on is in this module" />}
             </button>
@@ -296,10 +275,10 @@ function CompanySwitcher() {
   const trigger = (
     <button
       type="button"
-      className="flex w-full min-w-0 items-center gap-3 rounded-xl p-2 text-left transition hover:bg-bg-weak-50 disabled:hover:bg-transparent"
+      className="flex w-full min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50 disabled:hover:bg-transparent"
       disabled={companies.length < 2}
     >
-      <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary-base text-label-sm text-static-white">
+      <div className="side-logo">
         {initials(company?.code ?? 'ERP')}
       </div>
       <div className="min-w-0 flex-1">
@@ -355,8 +334,8 @@ function UserMenu() {
     )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
-        <button type="button" className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-bg-weak-50">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-bg-weak-50 text-label-sm text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
+        <button type="button" className="flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50">
+          <div className="side-avatar">
             {initials(name || '?')}
           </div>
           <div className="min-w-0 flex-1">

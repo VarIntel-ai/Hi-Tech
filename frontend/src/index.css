@@ -822,3 +822,86 @@
 .nav-tree { animation: nav-tree-in 0.2s ease-out; }
 @keyframes nav-tree-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .nav-tree { animation: none; } }
+
+/* ------------------------------------------------ sidebar (components/Shell.tsx)
+   Quiet by default: no boxes or dividers inside, one soft blue for "you are here",
+   and the module switcher as a tray whose chosen module is a white pill, like the screen tabs. */
+.side-logo {
+  display: flex; flex: none; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 10px;
+  font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.02em; color: #fff;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--primary-base) 78%, #fff), var(--primary-base) 55%, color-mix(in srgb, var(--primary-base) 80%, #000));
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.side-avatar {
+  display: flex; flex: none; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 9999px;
+  font-size: 0.75rem; font-weight: 600; color: var(--primary-base);
+  background: var(--primary-alpha-10);
+}
+.side-search {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px;
+  border-radius: 10px; text-align: left; font-size: 0.875rem; color: var(--text-soft-400);
+  background: color-mix(in srgb, var(--bg-weak-50) 85%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stroke-soft-200) 70%, transparent);
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.side-search:hover { color: var(--text-sub-600); background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200), 0 1px 2px rgba(10, 13, 20, 0.04); }
+.side-kbd { background: var(--bg-white-0); }
+.side-item, .side-group, .side-leaf, .side-module {
+  display: flex; align-items: center; width: 100%; text-align: left;
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.side-item {
+  gap: 10px; height: 36px; padding: 0 10px; border-radius: 10px;
+  font-size: 0.875rem; font-weight: 500; color: var(--text-sub-600);
+}
+.side-item:hover { background: var(--bg-weak-50); color: var(--text-strong-950); }
+.side-item.is-active { background: var(--primary-alpha-10); color: var(--primary-base); }
+.side-heading {
+  padding: 0 10px 6px; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-soft-400);
+}
+.side-group {
+  gap: 6px; height: 34px; padding: 0 8px 0 6px; border-radius: 8px;
+  font-size: 0.875rem; font-weight: 500; color: var(--text-strong-950);
+}
+.side-group:hover { background: var(--bg-weak-50); }
+.side-caret { color: var(--text-soft-400); transition: transform 0.18s ease; }
+.side-group.is-open .side-caret { transform: rotate(90deg); color: var(--text-sub-600); }
+.side-count {
+  min-width: 22px; padding: 1px 6px; border-radius: 9999px; text-align: center;
+  font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--text-soft-400);
+  background: var(--bg-weak-50);
+}
+.side-group:hover .side-count { background: var(--bg-white-0); }
+.side-branch {
+  margin: 2px 0 6px 13px; padding-left: 10px; display: flex; flex-direction: column; gap: 1px;
+  border-left: 1px solid var(--stroke-soft-200);
+}
+.side-leaf {
+  position: relative; height: 32px; padding: 0 8px; border-radius: 8px;
+  font-size: 0.875rem; color: var(--text-sub-600);
+}
+.side-leaf:hover { background: var(--bg-weak-50); color: var(--text-strong-950); }
+.side-leaf.is-active { background: var(--primary-alpha-10); color: var(--primary-base); font-weight: 500; }
+.side-leaf.is-active::before {
+  content: ''; position: absolute; left: -11px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--primary-base);
+}
+.side-modules {
+  margin: 0 8px 8px; padding: 4px; border-radius: 12px; display: flex; flex-direction: column; gap: 1px;
+  background: color-mix(in srgb, var(--bg-weak-50) 90%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stroke-soft-200) 60%, transparent);
+}
+.side-module {
+  gap: 10px; height: 32px; padding: 0 10px; border-radius: 8px;
+  font-size: 0.8125rem; font-weight: 500; color: var(--text-sub-600);
+}
+.side-module:hover { color: var(--text-strong-950); background: color-mix(in srgb, var(--bg-white-0) 60%, transparent); }
+.side-module.is-selected {
+  color: var(--text-strong-950); background: var(--bg-white-0);
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.06), inset 0 0 0 1px var(--stroke-soft-200);
+}
+.side-search:focus-visible, .side-item:focus-visible, .side-group:focus-visible, .side-leaf:focus-visible, .side-module:focus-visible {
+  outline: 2px solid var(--primary-base); outline-offset: -2px;
+}

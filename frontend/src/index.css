@@ -10,34 +10,34 @@
   .dark {
     color-scheme: dark;
   }
-  /* Home screen: flat white cards, one colour per card for its marks, and amber and red kept for "low", "late" and
-     "over". Dark mode has its own steps, not a flip. */
+  /* Home screen: a few quiet cards, one blue for marks, and amber and red kept for "low", "late" and "over".
+     Dark mode has its own steps, not a flip. */
   :root {
     --dash-paper: #ffffff;
-    --dash-line: #e8e8ec;
-    /* A card floats on a soft, wide shadow rather than sitting in a drawn box. */
-    --dash-lift: 0 0 0 1px rgb(16 24 40 / 0.04), 0 1px 2px rgb(16 24 40 / 0.04), 0 12px 32px -16px rgb(16 24 40 / 0.12);
+    --dash-line: #ebecf0;
+    /* A card is drawn by a hairline and the faintest shadow: it should be felt, not seen. */
+    --dash-lift: 0 0 0 1px rgb(16 24 40 / 0.06), 0 1px 2px rgb(16 24 40 / 0.04);
     --dash-mark: #335cff;
     --dash-mark-strong: #14237f;
-    --dash-mark-soft: #b9c6fd;
+    --dash-mark-soft: #c3cdfb;
     --dash-track: #eceef4;
     --dash-zone: #d3d8e6;
+    --dash-calm: #c4cad8;
     --dash-warn: #d9630b;
     --dash-over: #e5283b;
-    --dash-late: #ffb561;
   }
   .dark {
     --dash-paper: #232325;
-    --dash-line: #38383c;
-    --dash-lift: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 36px -18px rgb(0 0 0 / 0.6);
+    --dash-line: #303034;
+    --dash-lift: 0 0 0 1px rgb(255 255 255 / 0.07);
     --dash-mark: #7f97ff;
     --dash-mark-strong: #d3dbff;
-    --dash-mark-soft: #5a6aa8;
-    --dash-track: #36373d;
+    --dash-mark-soft: #4a5788;
+    --dash-track: #333439;
     --dash-zone: #4b4d58;
+    --dash-calm: #5d616d;
     --dash-warn: #ff9a4d;
     --dash-over: #ff5c6c;
-    --dash-late: #ffb561;
   }
   html {
     @apply antialiased;
@@ -92,162 +92,333 @@
   .dash-board {
     container: board / inline-size;
     position: relative;
-    isolation: isolate;
-    /* The colour clouds behind the board reach past its sides; they must not make the page scroll sideways. */
-    overflow-x: clip;
-    overflow-clip-margin: 0;
-    /* Each card's own colour for its marks. Red and amber stay for trouble (--dash-over, --dash-warn). */
-    --dash-c-sales: var(--primary-base);
-    --dash-c-target: var(--feature-base);
-    --dash-c-stock: var(--stable-base);
-    --dash-c-made: var(--verified-base);
-    --dash-c-rej: var(--highlighted-base);
-    --dash-c-quiet: var(--away-base);
   }
 
-  /* --- the board: 12 columns where there is room, two on a tablet, one on a phone */
-  .dash-grid {
+  /* --- the page: sections one under another with air between them; the first row is 8 + 4 where there is room */
+  .dash-stack {
     display: grid;
-    gap: 16px;
+    gap: 36px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dash-row {
+    display: grid;
+    gap: 28px 24px;
     grid-template-columns: minmax(0, 1fr);
   }
   @container board (min-width: 900px) {
-    .dash-grid {
+    .dash-row {
       grid-template-columns: repeat(12, minmax(0, 1fr));
     }
-    .dash-span-3 { grid-column: span 3; }
     .dash-span-4 { grid-column: span 4; }
-    .dash-span-6 { grid-column: span 6; }
     .dash-span-8 { grid-column: span 8; }
     .dash-span-12 { grid-column: span 12; }
   }
-  /* Attention sits beside the chart on a wide board and right under the key figures on a narrow one. */
-  .dash-wide-only { display: none !important; }
-  @container board (min-width: 900px) {
-    .dash-narrow-only { display: none !important; }
-    .dash-wide-only { display: grid !important; }
+
+  /* --- words: one greeting, section names on the page itself, small names for the groups inside a card */
+  .dash-h1 {
+    font-size: 1.75rem;
+    line-height: 2.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text-strong-950);
   }
-  /* On a phone the key figures still sit two to a row; an odd one out takes the whole row. */
-  /* A laptop with the menu open has less width: the same look, a little less air. */
-  @container board (min-width: 900px) and (max-width: 1099.98px) {
-    .dash-grid { gap: 14px; }
-    .dash-card { padding: 16px; }
+  .dash-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 24px;
+    margin-bottom: 12px;
+    padding: 0 2px;
   }
-  /* A phone keeps the same look with a little less air, so the content has room. */
-  @container board (max-width: 559.98px) {
-    .dash-grid { gap: 12px; }
-    .dash-card { padding: 16px; border-radius: 14px; }
+  .dash-h2 {
+    font-size: 1rem;
+    line-height: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text-strong-950);
   }
-  @container board (max-width: 559.98px) {
-    .dash-kpis {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-    .dash-kpis > .dash-kpi:last-child:nth-child(odd) {
-      grid-column: 1 / -1;
-    }
-    .dash-kpis .dash-card {
-      padding: 16px;
-    }
+  .dash-h2-note {
+    margin-left: 8px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-sub-600);
   }
-  @container board (min-width: 560px) and (max-width: 899.98px) {
-    .dash-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .dash-grid > * {
-      grid-column: 1 / -1;
-    }
-    /* Key figures sit two to a row; an odd one out takes the whole row. */
-    .dash-grid > .dash-kpi {
-      grid-column: span 1;
-    }
-    .dash-grid > .dash-kpi:last-child:nth-child(odd) {
-      grid-column: 1 / -1;
-    }
+  .dash-h3 {
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: var(--text-sub-600);
+  }
+  /* The one big figure of the page. */
+  .dash-figure {
+    font-size: clamp(2rem, 7cqi, 2.75rem);
+    line-height: 1.1;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-strong-950);
+  }
+  .dash-stat {
+    margin-top: 2px;
+    font-size: 1.375rem;
+    line-height: 1.75rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-strong-950);
+  }
+  .dash-link,
+  .dash-toggle {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 2px;
+    border-radius: 6px;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: var(--text-sub-600);
+    text-decoration: none;
+    transition: color 150ms ease;
+  }
+  .dash-toggle {
+    margin-top: 8px;
+    min-height: 32px;
+  }
+  .dash-link:hover,
+  .dash-toggle:hover {
+    color: var(--primary-base);
+    text-decoration: none;
   }
 
-  /* --- a card: white, floating on a soft shadow, with plenty of room inside */
+  /* --- a card: white, drawn by a hairline, with plenty of room inside */
   .dash-card {
     position: relative;
     min-width: 0;
-    border-radius: 16px;
-    padding: 18px 20px;
+    border-radius: 14px;
+    padding: 24px;
     background: var(--dash-paper);
     box-shadow: var(--dash-lift);
   }
-  .dash-card-head {
-    min-height: 28px;
+  /* "Previewing the Billing clerk home screen": a calm note in the page's blue, never mistaken for a card of figures. */
+  .dash-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+    border-radius: 12px;
+    padding: 12px 16px;
+    background: color-mix(in srgb, var(--dash-mark) 8%, var(--dash-paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dash-mark) 28%, transparent);
   }
-  .dash-card-head h2 {
-    font-size: 1rem;
-    letter-spacing: -0.01em;
+  /* A card that is only a list keeps its rows close to its edge. */
+  .dash-card-list {
+    padding: 10px 20px;
   }
   .dash-card a,
   .dash-card a:hover {
     text-decoration: none;
   }
-  .dash-card a:not(.text-primary-base) {
+  .dash-card a:not(.dash-link) {
     color: inherit;
   }
   .dash-focus:focus-visible {
-    outline: 2px solid var(--dash-focus, var(--dash-mark));
+    outline: 2px solid var(--dash-mark);
     outline-offset: 2px;
   }
-  .dash-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: var(--dash-paper);
-    box-shadow: inset 0 0 0 1px var(--dash-line);
+
+  /* --- figures side by side across the top of a card */
+  .dash-stats {
+    display: grid;
+    margin: 0;
+    gap: 20px 32px;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+  /* --- groups inside a card: side by side where there is room, set apart by space alone */
+  .dash-blocks {
+    display: grid;
+    gap: 28px 48px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dash-blocks-below {
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--dash-line);
+  }
+  @container board (min-width: 640px) {
+    .dash-blocks:not([data-blocks='1']) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .dash-blocks[data-blocks='3'] > :first-child {
+      grid-column: 1 / -1;
+    }
+  }
+  @container board (min-width: 900px) {
+    .dash-blocks[data-blocks='3'] {
+      grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .dash-blocks[data-blocks='3'] > :first-child {
+      grid-column: auto;
+    }
+  }
+
+  /* --- a list: rows parted by a hairline, a name with one quiet line under it and a figure on the right */
+  .dash-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .dash-list > li + li {
+    border-top: 1px solid var(--dash-line);
+  }
+  .dash-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 0;
+  }
+  .dash-item-name {
+    display: block;
+    overflow-wrap: anywhere;
     font-size: 0.875rem;
     line-height: 1.25rem;
     font-weight: 500;
     color: var(--text-strong-950);
   }
-  /* A key figure shrinks a little on a narrow card rather than being cut off beside its ring. */
-  .dash-kpi {
-    container-type: inline-size;
+  .dash-item-sub {
+    display: block;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: var(--text-sub-600);
   }
-  /* A key figure's ring steps aside when its card is too narrow for both. */
-  @container (max-width: 200px) {
-    .dash-kpi-picture { display: none; }
+  .dash-item-value {
+    flex-shrink: 0;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-strong-950);
   }
-  .dash-kpi-value {
-    font-size: 1.5rem;
-    font-size: clamp(1.125rem, 8.6cqi, 1.5rem);
-    line-height: 1.2;
-    letter-spacing: -0.02em;
-  }
-  /* The Finance card: its three parts side by side on a wide board, one under another on a narrow one. */
-  .dash-fin {
-    display: grid;
-    gap: 20px;
-  }
-  @container board (min-width: 900px) {
-    .dash-fin {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0;
+  @container board (min-width: 700px) {
+    .dash-list-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 40px;
     }
-    .dash-fin > * + * {
-      padding-left: 20px;
-      margin-left: 20px;
-      border-left: 1px solid var(--dash-line);
+    .dash-list-2 > li:nth-child(2) {
+      border-top: 0;
     }
-  }
-  .dash-age {
-    min-width: 92px;
-    height: 26px;
   }
 
-  /* --- rings draw themselves round once seen */
-  .dash-arc {
-    transition: stroke-dasharray 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* --- the one bar: a thin track, its parts, and maybe a tick */
+  .dash-meter {
+    position: relative;
   }
-  /* --- a stock level about to run out glows red, slowly, so it is seen from across the room */
-  .dash-glow {
-    animation: dash-glow 1.6s ease-in-out infinite alternate;
+  .dash-meter-track {
+    display: flex;
+    gap: 2px;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--dash-track);
+  }
+  .dash-meter-track > span {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .dash-meter-tick {
+    position: absolute;
+    top: -3px;
+    width: 2px;
+    height: 12px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--text-strong-950);
+  }
+  /* The target sits beside the month's figure, and under it when the card is narrow. */
+  .dash-target {
+    flex: 1 1 240px;
+    max-width: 320px;
+    min-width: 0;
+  }
+  @container board (max-width: 559.98px) {
+    .dash-target { max-width: none; }
+  }
+
+  /* --- sections with nothing to say: one line each, on the page itself */
+  .dash-quiet {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--dash-line);
+  }
+  .dash-quiet-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 12px;
+    padding: 12px 2px;
+    border-bottom: 1px solid var(--dash-line);
+  }
+  .dash-quiet-name {
+    flex: 0 0 132px;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: var(--text-strong-950);
+  }
+  @container board (max-width: 559.98px) {
+    .dash-quiet-row > span:not(.dash-quiet-name) { flex-basis: 100%; padding-left: 30px; }
+    .dash-quiet-row > .dash-link { margin-left: 30px; }
+  }
+
+  /* --- a new company's first morning */
+  .dash-welcome {
+    padding: 32px;
+  }
+  .dash-steps {
+    display: grid;
+    margin: 24px 0 0;
+    padding: 0;
+    list-style: none;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  }
+  .dash-step {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 100%;
+    padding: 14px 12px 14px 14px;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px var(--dash-line);
+    transition: background-color 150ms ease, box-shadow 150ms ease;
+  }
+  .dash-step:hover {
+    background: var(--bg-weak-50);
+    box-shadow: inset 0 0 0 1px var(--stroke-sub-300);
+  }
+  .dash-step-icon {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--bg-weak-50);
+    color: var(--text-sub-600);
+  }
+
+  /* A phone keeps the same look with a little less air, so the content has room. */
+  @container board (max-width: 559.98px) {
+    .dash-stack { gap: 28px; }
+    .dash-card { padding: 18px 16px; }
+    .dash-card-list { padding: 6px 16px; }
+    .dash-welcome { padding: 22px 16px; }
+    .dash-stats { gap: 16px 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dash-h1 { font-size: 1.5rem; line-height: 2rem; }
   }
 
   /* --- entrances: run once, started when the piece first scrolls into view (.is-seen) */
@@ -292,29 +463,23 @@
     animation-play-state: running;
   }
 
-  /* --- rows that link somewhere: a quiet tint and the arrow slides */
+  /* --- rows that link somewhere: the name takes the mark colour and the arrow slides */
   .dash-rowlink {
-    transition: background-color 150ms ease;
+    transition: color 150ms ease;
   }
   .dash-rowlink .dash-chevron {
+    opacity: 0.6;
     transition: transform 150ms ease, opacity 150ms ease;
   }
   @media (hover: hover) {
-    .dash-rowlink:hover {
-      background-color: var(--dash-hover, var(--bg-weak-50));
+    .dash-rowlink:hover .dash-item-name,
+    .dash-rowlink:hover .dash-row-text {
+      color: var(--primary-base);
     }
     .dash-rowlink:hover .dash-chevron {
       transform: translateX(3px);
       opacity: 1;
     }
-  }
-  /* A list that scrolls inside its card: a thin bar, and the last rows fade out so it is plain there is more below. */
-  .dash-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: var(--stroke-sub-300) transparent;
-    overscroll-behavior: contain;
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
   }
 
   .dash-shimmer {
@@ -382,14 +547,6 @@
     clip-path: inset(0);
   }
 }
-@keyframes dash-glow {
-  from {
-    box-shadow: 0 0 0 0 rgb(229 40 59 / 0.15);
-  }
-  to {
-    box-shadow: 0 0 12px 3px rgb(229 40 59 / 0.55);
-  }
-}
 @keyframes dash-fade {
   from {
     opacity: 0;
@@ -414,11 +571,6 @@
     stroke-dashoffset: 0 !important;
     clip-path: none !important;
   }
-  .dash-glow {
-    animation: none !important;
-    box-shadow: 0 0 10px 2px rgb(229 40 59 / 0.45);
-  }
-  .dash-arc,
   .dash-rowlink,
   .dash-rowlink .dash-chevron {
     transition: none !important;
@@ -445,13 +597,6 @@
     transform: none !important;
     stroke-dashoffset: 0 !important;
     clip-path: none !important;
-  }
-  /* On paper a list cannot scroll: it is printed in full. */
-  .dash-scroll {
-    position: static !important;
-    overflow: visible !important;
-    -webkit-mask-image: none !important;
-    mask-image: none !important;
   }
   body {
     background: white;
@@ -620,70 +765,9 @@
   .lx-tile, .lx-tile.lx-live:hover { transform: none; }
 }
 
-/* ------------------------------------------------ home screen: glow and motion */
-@property --dash-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
-/* soft colour clouds drifting behind the board */
-.dash-aurora {
-  position: absolute; inset: -60px -80px auto; height: 620px; z-index: -1; pointer-events: none;
-  filter: blur(70px); opacity: 0.75;
-  /* fades out before the board's sides, where it is clipped, so no hard edge shows */
-  -webkit-mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
-  mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
-  background:
-    radial-gradient(38% 46% at 12% 30%, color-mix(in srgb, var(--primary-base) 26%, transparent), transparent 70%),
-    radial-gradient(34% 42% at 88% 18%, color-mix(in srgb, var(--feature-base) 20%, transparent), transparent 70%),
-    radial-gradient(30% 40% at 55% 85%, color-mix(in srgb, var(--stable-base) 18%, transparent), transparent 70%);
-  animation: dash-aurora 22s ease-in-out infinite alternate;
-}
-.dark .dash-aurora { opacity: 0.32; }
-/* cards: lift, glow in their own colour, a light that follows the mouse and a moving lit edge */
-.dash-card {
-  --glow: var(--dash-mark); isolation: isolate;
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms ease;
-}
-.dash-card::before {
-  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: 0;
-  background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--glow) 10%, transparent), transparent 70%);
-  transition: opacity 320ms ease;
-}
-.dash-card::after {
-  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0;
-  background: conic-gradient(from var(--dash-angle), transparent 0 60%, color-mix(in srgb, var(--glow) 85%, transparent) 78%, transparent 92%);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
-  transition: opacity 320ms ease; animation: dash-orbit 4s linear infinite;
-}
-@media (hover: hover) {
-  .dash-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--dash-lift), 0 0 0 1px color-mix(in srgb, var(--glow) 18%, transparent), 0 24px 48px -24px color-mix(in srgb, var(--glow) 45%, transparent);
-  }
-  .dash-card:hover::before, .dash-card:hover::after { opacity: 1; }
-  .dash-card:hover .dash-icon { transform: scale(1.08) rotate(-4deg); }
-}
-/* key-figure icons breathe a soft halo */
-.dash-icon { position: relative; transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1); }
-.dash-icon::after { content: ''; position: absolute; inset: 0; border-radius: inherit; animation: dash-breathe 3.2s ease-in-out infinite; }
-/* today's bar glows */
-.dash-today { animation: dash-today 2.2s ease-in-out infinite alternate; }
-/* live dot beside "Updated" */
-.dash-live { position: relative; width: 7px; height: 7px; border-radius: 9999px; background: var(--success-base); }
-.dash-live::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--success-base); animation: dash-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
-
-@keyframes dash-aurora { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(40px, 20px) scale(1.06); } 100% { transform: translate(-30px, 10px) scale(0.97); } }
-@keyframes dash-orbit { to { --dash-angle: 360deg; } }
-@keyframes dash-breathe {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--glow) 0%, transparent); }
-  50% { box-shadow: 0 0 16px 2px color-mix(in srgb, var(--glow) 38%, transparent); }
-}
-@keyframes dash-today {
-  from { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--dash-mark) 40%, transparent)); }
-  to { filter: drop-shadow(0 0 9px color-mix(in srgb, var(--dash-mark) 85%, transparent)); }
-}
-@keyframes dash-ping { 0% { transform: scale(1); opacity: 0.7; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .dash-aurora, .dash-card::after, .dash-icon::after, .dash-today, .dash-live::after { animation: none !important; }
-  .dash-card, .dash-card:hover { transform: none !important; }
-}
+/* ------------------------------------------------ home screen: the live dot */
+/* A still green dot beside "Updated": the figures are live, and nothing on the page moves to say so. */
+.dash-live { width: 7px; height: 7px; border-radius: 9999px; background: var(--success-base); }
 
 /* ------------------------------------------------ app background (light mode)
    A solid, very pale version of the login page's teal, so moving from sign-in to the launcher to the ERP feels like
@@ -1009,3 +1093,86 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
 /* where the arrows sit over the side cards, keep them below the cards' names */
 @media (max-width: 1399px) { .lx-slider .lx-arrow { top: 74%; } }
 @media (max-width: 480px) { .lx-card p.lx-card-body { display: none; } }
+
+/* ------------------------------------------------ sidebar (components/Shell.tsx)
+   Quiet by default: no boxes or dividers inside, one soft blue for "you are here",
+   and the module switcher as a tray whose chosen module is a white pill, like the screen tabs. */
+.side-logo {
+  display: flex; flex: none; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 10px;
+  font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.02em; color: #fff;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--primary-base) 78%, #fff), var(--primary-base) 55%, color-mix(in srgb, var(--primary-base) 80%, #000));
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.side-avatar {
+  display: flex; flex: none; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 9999px;
+  font-size: 0.75rem; font-weight: 600; color: var(--primary-base);
+  background: var(--primary-alpha-10);
+}
+.side-search {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px;
+  border-radius: 10px; text-align: left; font-size: 0.875rem; color: var(--text-soft-400);
+  background: color-mix(in srgb, var(--bg-weak-50) 85%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stroke-soft-200) 70%, transparent);
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.side-search:hover { color: var(--text-sub-600); background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200), 0 1px 2px rgba(10, 13, 20, 0.04); }
+.side-kbd { background: var(--bg-white-0); }
+.side-item, .side-group, .side-leaf, .side-module {
+  display: flex; align-items: center; width: 100%; text-align: left;
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.side-item {
+  gap: 10px; height: 36px; padding: 0 10px; border-radius: 10px;
+  font-size: 0.875rem; font-weight: 500; color: var(--text-sub-600);
+}
+.side-item:hover { background: var(--bg-weak-50); color: var(--text-strong-950); }
+.side-item.is-active { background: var(--primary-alpha-10); color: var(--primary-base); }
+.side-heading {
+  padding: 0 10px 6px; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-soft-400);
+}
+.side-group {
+  gap: 6px; height: 34px; padding: 0 8px 0 6px; border-radius: 8px;
+  font-size: 0.875rem; font-weight: 500; color: var(--text-strong-950);
+}
+.side-group:hover { background: var(--bg-weak-50); }
+.side-caret { color: var(--text-soft-400); transition: transform 0.18s ease; }
+.side-group.is-open .side-caret { transform: rotate(90deg); color: var(--text-sub-600); }
+.side-count {
+  min-width: 22px; padding: 1px 6px; border-radius: 9999px; text-align: center;
+  font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--text-soft-400);
+  background: var(--bg-weak-50);
+}
+.side-group:hover .side-count { background: var(--bg-white-0); }
+.side-branch {
+  margin: 2px 0 6px 13px; padding-left: 10px; display: flex; flex-direction: column; gap: 1px;
+  border-left: 1px solid var(--stroke-soft-200);
+}
+.side-leaf {
+  position: relative; height: 32px; padding: 0 8px; border-radius: 8px;
+  font-size: 0.875rem; color: var(--text-sub-600);
+}
+.side-leaf:hover { background: var(--bg-weak-50); color: var(--text-strong-950); }
+.side-leaf.is-active { background: var(--primary-alpha-10); color: var(--primary-base); font-weight: 500; }
+.side-leaf.is-active::before {
+  content: ''; position: absolute; left: -11px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--primary-base);
+}
+.side-modules {
+  margin: 0 8px 8px; padding: 4px; border-radius: 12px; display: flex; flex-direction: column; gap: 1px;
+  background: color-mix(in srgb, var(--bg-weak-50) 90%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stroke-soft-200) 60%, transparent);
+}
+.side-module {
+  gap: 10px; height: 32px; padding: 0 10px; border-radius: 8px;
+  font-size: 0.8125rem; font-weight: 500; color: var(--text-sub-600);
+}
+.side-module:hover { color: var(--text-strong-950); background: color-mix(in srgb, var(--bg-white-0) 60%, transparent); }
+.side-module.is-selected {
+  color: var(--text-strong-950); background: var(--bg-white-0);
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.06), inset 0 0 0 1px var(--stroke-soft-200);
+}
+.side-search:focus-visible, .side-item:focus-visible, .side-group:focus-visible, .side-leaf:focus-visible, .side-module:focus-visible {
+  outline: 2px solid var(--primary-base); outline-offset: -2px;
+}

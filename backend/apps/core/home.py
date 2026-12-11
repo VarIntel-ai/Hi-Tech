@@ -14,15 +14,18 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
+from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.db.models import Count, DecimalField, F, Max, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
 from .context import get_company
 from .models import FinancialYear
+from .permissions import require_perm
 
 ZERO = Decimal(0)
 QTY = DecimalField(max_digits=18, decimal_places=3)
@@ -812,10 +815,29 @@ def _attention(company, has, today, sections):
 # ---------------------------------------------------------------- endpoints
 
 
+def _preview_role(request):
+    """The role asked for with ?as_role=<id>, for someone who may see the roles (Users & roles); None when not asked."""
+    raw = request.query_params.get("as_role")
+    if not raw:
+        return None
+    require_perm(request, "auth.view_user")
+    group = Group.objects.filter(pk=int(raw)).first() if raw.isdigit() and len(raw) <= 9 else None
+    if group is None:
+        raise NotFound("No such role.")
+    perms = {f"{app}.{code}" for app, code in group.permissions.values_list("content_type__app_label", "codename")}
+    return {"role": {"id": group.pk, "name": group.name}, "permissions": perms}
+
+
 @api_view(["GET"])
 def home(request):
     company = get_company(request)
     has = request.user.has_perm
+    preview = _preview_role(request)
+    if preview:
+        # The home screen as someone with only this role would see it: every section and row is chosen by the role's
+        # permissions instead of the viewer's. Read only; the figures are the same company's.
+        perms = preview["permissions"]
+        has = lambda perm: perm in perms  # noqa: E731
     today = timezone.localdate()
     fy_start, fy_name = _fy_start(company, today)
 
@@ -824,6 +846,8 @@ def home(request):
         "today": today.isoformat(),
         "fy": {"start": fy_start.isoformat(), "name": fy_name},
     }
+    if preview:
+        payload["preview"] = {"role": preview["role"], "permissions": sorted(preview["permissions"])}
     if has("sales.view_salesinvoice"):
         payload["sales"] = _sales(company, today)
     money = {}

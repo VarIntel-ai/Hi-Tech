@@ -2,7 +2,7 @@
  * Building blocks of the home screen: the small pictures inside the cards. Plain SVG and CSS, themed by the
  * --dash-* variables in index.css; no chart or animation library.
  *
- * Every picture follows the same rules. One colour per card for its marks; red and amber only on a mark that is in
+ * Every picture follows the same rules. One quiet colour for marks; red and amber only on a mark that is in
  * trouble, and always beside words. A tooltip or a label tells the figure behind each mark, and a screen reader gets
  * the same in words. Entrances run once, when the picture first comes into view.
  */
@@ -145,7 +145,7 @@ export function DayBars({ days, todayIso, splitIso, format, caption, height = 84
             const h = tall(d.value)
             const fill = d.date === todayIso ? 'var(--dash-mark-strong)' : split > 0 && i < split ? 'var(--dash-mark-soft)' : 'var(--dash-mark)'
             return (
-              <g key={d.date} className={d.date === todayIso && h > 0 ? 'dash-today' : undefined}>
+              <g key={d.date}>
                 {h > 0
                   ? <path d={bar(i, h)} fill={fill} className="dash-bar" style={vars({ '--i': i })} />
                   : <rect x={i * slot + (slot - barW) / 2} y={height - 2} width={barW} height={2} rx={1} fill="var(--dash-track)" />}
@@ -176,86 +176,31 @@ export function DayBars({ days, todayIso, splitIso, format, caption, height = 84
   )
 }
 
+/* --------------------------------------------------------------------- meters */
 
-/* ---------------------------------------------------------------------- rings */
-
-export interface RingPart {
+export interface MeterPart {
   value: number
   color: string
 }
 
 /**
- * A ring: one share of a whole on a grey track (a percentage), or a whole split into parts. Parts run clockwise from
- * the top with a thin gap between them. `tick` (0-100) marks a point on the ring, e.g. the part of the target due by
- * today. The words for the whole picture are `label`; `children` sit in the middle.
+ * The one bar of the home screen: a thin track with one or more parts filled, each in its own colour. A part with
+ * nothing in it takes no room; a small one keeps a visible sliver. `tick` (0-100) marks a point on the track, e.g. the
+ * share of the target that was due by today. The bar is a picture only: the words beside it say the same.
  */
-export function Ring({ parts, total, size = 88, thickness = 10, tick, label, children, className }: {
-  parts: RingPart[]; total?: number; size?: number; thickness?: number; tick?: number | null; label: string; children?: ReactNode; className?: string
-}) {
+export function Meter({ parts, total, tick, className }: { parts: MeterPart[]; total: number; tick?: number | null; className?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const seen = useSeen(ref)
-  const mid = size / 2
-  const r = (size - thickness) / 2
-  const c = 2 * Math.PI * r
-  const sum = total ?? parts.reduce((s, x) => s + Math.max(x.value, 0), 0)
   const shown = parts.filter((x) => x.value > 0)
-  const gap = shown.length > 1 ? 3 : 0
-  let start = 0
-  const arcs = sum > 0 ? shown.map((x, i) => {
-    const len = Math.max((Math.min(x.value, sum) / sum) * c - gap, 2)
-    const arc = { key: i, color: x.color, len, offset: -start }
-    start += len + gap
-    return arc
-  }) : []
-  const at = tick === null || tick === undefined ? null : (Math.max(0, Math.min(tick, 100)) / 100) * 2 * Math.PI
+  const at = tick === null || tick === undefined ? null : Math.max(0, Math.min(tick, 100))
   return (
-    <div ref={ref} role="img" aria-label={label} title={label} className={cn('relative shrink-0', seen && 'is-seen', className)} style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="block -rotate-90" aria-hidden="true">
-        <circle cx={mid} cy={mid} r={r} fill="none" stroke="var(--dash-track)" strokeWidth={thickness} />
-        {arcs.map((a) => (
-          <circle key={a.key} cx={mid} cy={mid} r={r} fill="none" stroke={a.color} strokeWidth={thickness} strokeLinecap="butt"
-            strokeDasharray={`${seen ? a.len : 0} ${c}`} strokeDashoffset={a.offset} className="dash-arc" />
+    <div ref={ref} aria-hidden="true" className={cn('dash-meter', seen && 'is-seen', className)}>
+      <div className="dash-meter-track">
+        {total > 0 && shown.map((x, i) => (
+          <span key={i} className="dash-fill" style={{ width: `${Math.max(1.5, Math.min((x.value / total) * 100, 100))}%`, background: x.color, ...vars({ '--delay': `${i * 80}ms` }) }} />
         ))}
-        {at !== null && (
-          <line x1={mid + (r - thickness / 2 - 3) * Math.cos(at)} y1={mid + (r - thickness / 2 - 3) * Math.sin(at)}
-            x2={mid + (r + thickness / 2 + 3) * Math.cos(at)} y2={mid + (r + thickness / 2 + 3) * Math.sin(at)}
-            stroke="var(--text-strong-950)" strokeWidth="2.5" strokeLinecap="round" />
-        )}
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center leading-tight">{children}</div>
-    </div>
-  )
-}
-
-/* ---------------------------------------------------------------------- bars */
-
-/** One flat bar: `pct` of its track filled in `color`. A sliver stays visible for a small value; nothing for none. */
-export function HBar({ pct, color, height = 10, delay = 0 }: { pct: number; color: string; height?: number; delay?: number }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const seen = useSeen(ref)
-  return (
-    <div ref={ref} aria-hidden="true" className={cn('rounded-full', seen && 'is-seen')} style={{ height, background: 'var(--dash-track)' }}>
-      <div className="h-full" style={{ width: pct <= 0 ? 0 : `${Math.max(1.5, Math.min(pct, 100))}%` }}>
-        <div className="dash-fill size-full rounded-full" style={{ background: color, ...vars({ '--delay': `${delay}ms` }) }} />
       </div>
-    </div>
-  )
-}
-
-/**
- * A stock level against its minimum: the track is the minimum, the bar is what is left. Below `alarm` % of the
- * minimum the bar is red and glows, so an item about to run out is seen from across the room.
- */
-export function LevelBar({ pct, alarm }: { pct: number; alarm: boolean }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const seen = useSeen(ref)
-  return (
-    <div ref={ref} aria-hidden="true" className={cn('relative h-3 rounded-full', seen && 'is-seen')} style={{ background: 'var(--dash-track)' }}>
-      {/* Out of stock still shows a small red stub that glows, so the empty bar is not mistaken for a missing one. */}
-      <div className={cn('h-full rounded-full', alarm && 'dash-glow')} style={{ width: pct <= 0 ? (alarm ? '5%' : 0) : `${Math.max(3, Math.min(pct, 100))}%` }}>
-        <div className="dash-fill size-full rounded-full" style={{ background: alarm ? 'var(--dash-over)' : 'var(--dash-warn)' }} />
-      </div>
-      <div className="absolute -top-1 right-0 h-5 w-0.5 rounded-full bg-text-strong-950" title="Minimum stock" />
+      {at !== null && <span className="dash-meter-tick" style={{ left: `${at}%` }} />}
     </div>
   )
 }

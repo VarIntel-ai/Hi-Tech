@@ -153,7 +153,6 @@ export function Launcher() {
       <div className="mx-auto flex w-full max-w-[1236px] flex-1 flex-col px-4 sm:px-8">
         <section className="lx-group pt-8 sm:pt-10">
           <h1 className="text-title-h4 text-text-strong-950">{greeting()}, {cap(user?.first_name || full || 'there')}</h1>
-          <p className="mt-1 text-paragraph-md text-text-sub-600">Pick an app to start. Use the arrows or swipe to see them all.</p>
         </section>
 
         <main className="lx-group mt-6 flex flex-1 flex-col" style={{ '--delay': '60ms' } as CSSProperties}>

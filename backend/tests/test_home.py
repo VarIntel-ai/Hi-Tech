@@ -113,6 +113,7 @@ class HomeFeedTests(TestCase):
         self.assertEqual(client.get(f"/api/home/?as_role={role.pk}").status_code, 403)
         self.assertEqual(self.client.get("/api/home/?as_role=999999").status_code, 404)
         self.assertEqual(self.client.get("/api/home/?as_role=abc").status_code, 404)
+        self.assertEqual(self.client.get("/api/home/?as_role=" + "9" * 30).status_code, 404)
 
     def test_late_customer_payment_shows_in_the_money_section(self):
         today = timezone.localdate()

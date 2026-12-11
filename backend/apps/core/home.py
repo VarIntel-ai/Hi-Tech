@@ -821,10 +821,9 @@ def _preview_role(request):
     if not raw:
         return None
     require_perm(request, "auth.view_user")
-    try:
-        group = Group.objects.get(pk=int(raw))
-    except (ValueError, Group.DoesNotExist):
-        raise NotFound("No such role.") from None
+    group = Group.objects.filter(pk=int(raw)).first() if raw.isdigit() and len(raw) <= 9 else None
+    if group is None:
+        raise NotFound("No such role.")
     perms = {f"{app}.{code}" for app, code in group.permissions.values_list("content_type__app_label", "codename")}
     return {"role": {"id": group.pk, "name": group.name}, "permissions": perms}
 

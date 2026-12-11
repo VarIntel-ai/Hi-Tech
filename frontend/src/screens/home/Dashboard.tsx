@@ -106,12 +106,13 @@ function QuickActions() {
 /** "Preview as": the administrator's own view, or the home screen of any role. */
 function RolePicker({ value, onChange, you }: { value: string; onChange: (id: string) => void; you: string }) {
   const roles = useQuery({ queryKey: ['/users/roles'], queryFn: () => api<RoleRow[]>('/users/roles/'), staleTime: 5 * 60_000 })
-  const options = [{ value: '', label: you ? `My view (${you})` : 'My view' }, ...(roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))]
+  // "My view" is the Select's empty choice (an item may not have an empty value of its own).
+  const options = (roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))
   return (
     <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
       <RiEyeLine className="size-[18px] shrink-0 text-text-soft-400" aria-hidden="true" />
       <span className="whitespace-nowrap">Preview as</span>
-      <Select className="w-56" options={options} value={value || ''} onChange={onChange} aria-label="Preview the home screen as a role" disabled={roles.isLoading} />
+      <Select className="w-56" options={options} value={value} placeholder={you ? `My view (${you})` : 'My view'} onChange={onChange} aria-label="Preview the home screen as a role" disabled={roles.isLoading} />
     </label>
   )
 }

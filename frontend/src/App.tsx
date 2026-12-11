@@ -12,6 +12,7 @@ import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
+import { AppPreview } from './screens/launcher/Preview'
 import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
@@ -57,6 +58,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Navigate to="/apps" replace />} />
       <Route path="/apps" element={<Launcher />} />
+      <Route path="/apps/:key" element={<AppPreview />} />
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
         <Route path="masters/parties" element={<PartiesScreen />} />

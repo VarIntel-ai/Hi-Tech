@@ -1,91 +1,19 @@
 import {
-  RiArrowRightLine, RiBriefcase4Line, RiCameraLensLine, RiCloseLine, RiInformationLine, RiLogoutBoxRLine,
-  RiMailLine, RiMoonLine, RiShieldCheckLine, RiSunLine, RiTeamLine, RiTimeLine, RiVideoChatLine,
+  RiArrowLeftSLine, RiArrowRightLine, RiArrowRightSLine, RiEyeLine, RiLockLine, RiLogoutBoxRLine, RiMoonLine, RiShieldCheckLine,
+  RiSunLine, RiTimeLine,
 } from '@remixicon/react'
-import { useEffect, useRef, useState, type ComponentType, type CSSProperties, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from '../auth/Backdrop'
 
-/** The first page after sign-in: one square tile per app, in small groups. Only the ERP is switched on today; the
- *  others are listed, greyed, so people can see what is coming. Clicking a greyed tile, the (i) button, or pressing I
- *  on a tile opens its details sheet. */
+/** The first page after sign-in: a welcome, then a slider of app cards (the chosen one big in the middle, its
+ *  neighbours peeking at the sides) and the chosen app's details below. Only the ERP is switched on today; the
+ *  others carry a lock but keep their description, so people can see what is coming. */
 
-type IconType = ComponentType<{ className?: string }>
-
-function ErpIcon({ className }: { className?: string }) {
-  // The favicon's gear with an H, drawn in white for the coloured tile.
-  const teeth = 10
-  const step = (Math.PI * 2) / teeth
-  const pts: string[] = []
-  const at = (a: number, r: number) => `${(12 + Math.cos(a) * r).toFixed(2)} ${(12 + Math.sin(a) * r).toFixed(2)}`
-  for (let i = 0; i < teeth; i++) {
-    const a = i * step
-    pts.push(at(a - step * 0.5, 8.4), at(a - step * 0.22, 8.4), at(a - step * 0.14, 10.6), at(a + step * 0.14, 10.6), at(a + step * 0.22, 8.4))
-  }
-  return (
-    <svg viewBox="0 0 24 24" className={className} aria-hidden>
-      <path className="lx-gear" d={`M${pts.join(' L')} Z`} fill="currentColor" />
-      <circle cx="12" cy="12" r="5.6" fill="#2C50E0" />
-      <path d="M9.9 9.3v5.4M14.1 9.3v5.4M9.9 12h4.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" fill="none" />
-    </svg>
-  )
-}
-
-interface App {
-  key: string
-  name: string
-  icon: IconType
-  tint: string // r g b, used for the hover colour and the details sheet
-  live?: boolean
-  about: string
-  tasks: { label: string; to?: string }[]
-}
-
-const APPS: Record<string, App> = {
-  erp: {
-    key: 'erp', name: 'ERP', icon: ErpIcon, tint: '37 71 208', live: true,
-    about: 'Everything that runs the plant: job-work challans at the gate, work orders, production and quality, despatch, '
-      + 'invoices with e-invoice and e-way bill, buying and the books.',
-    tasks: [
-      { label: "See today's dashboard", to: '/' },
-      { label: 'Make a sales invoice', to: '/sales/invoices/new' },
-      { label: 'Record a gate entry', to: '/gate/entries/new' },
-    ],
-  },
-  hr: {
-    key: 'hr', name: 'HR', icon: RiTeamLine, tint: '16 150 120',
-    about: 'Staff records, daily attendance from the punch machine, leave, and the monthly salary sheet with PF and ESI.',
-    tasks: [{ label: 'Add staff and their shifts' }, { label: 'Bring in attendance' }, { label: 'Run the salary sheet' }],
-  },
-  email: {
-    key: 'email', name: 'Email', icon: RiMailLine, tint: '220 110 30',
-    about: 'Company mail on your own domain, with invoices, orders and statements sent straight from the ERP.',
-    tasks: [{ label: 'Open your mailbox' }, { label: 'Send an invoice by mail' }, { label: 'Share a team inbox' }],
-  },
-  office: {
-    key: 'office', name: 'Office', icon: RiBriefcase4Line, tint: '124 82 220',
-    about: 'Letters, spreadsheets and shared files in one place: check sheets, SOPs and customer drawings the whole team can open.',
-    tasks: [{ label: 'Start a document' }, { label: 'Upload customer drawings' }, { label: 'Share a folder with a team' }],
-  },
-  dmeet: {
-    key: 'dmeet', name: 'D-Meet', icon: RiVideoChatLine, tint: '14 140 170',
-    about: 'Video calls with customers and suppliers from the browser: no app to install, with screen sharing for drawings.',
-    tasks: [{ label: 'Start a meeting' }, { label: 'Schedule a customer review' }, { label: 'Share your screen' }],
-  },
-  vision: {
-    key: 'vision', name: 'Computer Vision', icon: RiCameraLensLine, tint: '205 60 110',
-    about: 'Cameras on the plating line that count parts, spot plating defects before packing, and read part labels at despatch.',
-    tasks: [{ label: 'Connect a camera' }, { label: 'Count parts on a rack' }, { label: 'Flag plating defects' }],
-  },
-}
-
-const GROUPS: { title: string; apps: string[] }[] = [
-  { title: 'Operations', apps: ['erp', 'hr'] },
-  { title: 'Work together', apps: ['email', 'office', 'dmeet'] },
-  { title: 'Data & AI', apps: ['vision'] },
-]
+import { APPS, type App } from './apps'
+import { MiniScene } from './MiniScene'
 
 function Clock() {
   const [now, setNow] = useState(() => new Date())
@@ -101,115 +29,89 @@ function Clock() {
   )
 }
 
-function Tile({ app, onOpen, onAbout, opening }: { app: App; onOpen: () => void; onAbout: () => void; opening: boolean }) {
-  const Icon = app.icon
-  const key = (e: KeyboardEvent) => {
-    if (e.key === 'i' || e.key === 'I') {
-      e.preventDefault()
-      onAbout()
-    }
-  }
-  return (
-    <div style={{ '--tint': app.tint } as CSSProperties}
-      className={`lx-tile sm:w-[176px] ${app.live ? 'lx-live' : 'lx-soon'} ${opening ? 'lx-opening' : ''}`}>
-      <button type="button" onClick={app.live ? onOpen : onAbout} onKeyDown={key} className="lx-hit"
-        aria-label={app.live ? `Open ${app.name}` : `${app.name}: not switched on yet. Show details`}>
-        <span className="flex flex-1 items-center justify-center">
-          <span className="lx-icon"><Icon className={app.live ? 'size-9' : 'size-7'} /></span>
-        </span>
-        <span className="lx-strip flex h-11 w-full items-center pl-3.5 pr-11">
-          <span className="lx-name truncate text-label-sm">{app.name}</span>
-        </span>
-      </button>
-      <button type="button" onClick={onAbout} aria-label={`About ${app.name}`} title={`About ${app.name} (I)`}
-        className="lx-info absolute bottom-2 right-2 flex size-7 items-center justify-center rounded-full">
-        <RiInformationLine className="size-[18px]" />
-      </button>
-    </div>
-  )
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+function greeting(d = new Date()) {
+  const h = d.getHours()
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
 }
 
-function Details({ app, onClose, onOpen }: { app: App; onClose: () => void; onOpen: (to?: string) => void }) {
-  const close = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    close.current?.focus()
-    const esc = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', esc)
-    return () => window.removeEventListener('keydown', esc)
-  }, [onClose])
+/** Where a card sits relative to the chosen one, going round: -1 is just left, 1 just right. */
+function offsetOf(i: number, chosen: number, n: number) {
+  let d = (i - chosen + n) % n
+  if (d > n / 2) d -= n
+  return d
+}
+
+/** One app card in the slider. The chosen card is big and in the middle; its neighbours peek at the sides. */
+function Card({ app, offset, opening, onPick, onOpen }: { app: App; offset: number; opening: boolean; onPick: () => void; onOpen: () => void }) {
   const Icon = app.icon
+  const centre = offset === 0
+  const far = Math.abs(offset) > 1
   return (
-    <div className="fixed inset-0 z-50" role="dialog" aria-modal aria-label={`About ${app.name}`}>
-      <div className="lx-fade absolute inset-0 bg-[rgba(6,20,22,0.28)] backdrop-blur-[2px]" onClick={onClose} />
-      <aside style={{ '--tint': app.tint } as CSSProperties}
-        className="lx-sheet absolute inset-y-3 right-3 flex w-[min(420px,calc(100%-24px))] flex-col overflow-hidden rounded-[26px]">
-        <div className="lx-sheet-head relative px-6 pb-6 pt-5">
-          <div className="flex items-center justify-between">
-            <span className={`rounded-full px-2.5 py-0.5 text-label-xs ${app.live ? 'bg-success-lighter text-success-base' : 'bg-bg-weak-50 text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200'}`}>
-              {app.live ? 'Available now' : 'Coming soon'}
-            </span>
-            <button ref={close} type="button" onClick={onClose} aria-label="Close"
-              className="flex size-8 items-center justify-center rounded-full text-text-sub-600 transition hover:bg-bg-weak-50">
-              <RiCloseLine className="size-5" />
-            </button>
-          </div>
-          <div className={`lx-icon lx-icon-lg mt-5 ${app.live ? 'lx-icon-live' : 'lx-icon-tint'}`}><Icon className="size-9" /></div>
-          <h2 className="mt-4 text-title-h5 text-text-strong-950">{app.name}</h2>
-          <p className="mt-1.5 text-paragraph-sm text-text-sub-600">{app.about}</p>
+    <div style={{ '--tint': app.tint, '--o': offset } as CSSProperties} aria-hidden={!centre}
+      className={`lx-card ${centre ? 'lx-card-on' : ''} ${far ? 'lx-card-far' : ''} ${app.live ? 'lx-live' : 'lx-soon'} ${opening ? 'lx-opening' : ''}`}
+      onClick={centre ? undefined : onPick}>
+      <div className="flex items-start justify-between gap-3">
+        <span className={`lx-icon lx-icon-lg ${app.live ? 'lx-icon-live' : 'lx-icon-tint'}`}><Icon className="size-9" /></span>
+        <div className="flex flex-col items-end gap-3">
+        {app.live ? (
+          <span className="flex items-center gap-1.5 rounded-full bg-success-lighter px-2.5 py-1 text-label-xs text-success-base">
+            <span className="size-1.5 rounded-full bg-success-base" />Active
+          </span>
+        ) : (
+          <span className="flex items-center gap-1 rounded-full bg-bg-weak-50 px-2.5 py-1 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
+            <RiLockLine className="size-3.5" />Not activated
+          </span>
+        )}
+          <MiniScene app={app.key} />
         </div>
-        <div className="flex-1 overflow-y-auto px-6 pb-6">
-          <div className="text-subheading-xs uppercase text-text-soft-400">{app.live ? 'First tasks' : 'What you will do here'}</div>
-          <ol className="mt-3 flex flex-col gap-2">
-            {app.tasks.map((t, i) => {
-              const inner = (
-                <>
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-bg-weak-50 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{i + 1}</span>
-                  <span className="flex-1">{t.label}</span>
-                  {t.to && <RiArrowRightLine className="size-4 text-text-soft-400 transition group-hover:translate-x-0.5 group-hover:text-text-strong-950" />}
-                </>
-              )
-              return (
-                <li key={t.label} className="login-rise" style={{ '--delay': `${80 + i * 60}ms` } as CSSProperties}>
-                  {t.to ? (
-                    <button type="button" onClick={() => onOpen(t.to)}
-                      className="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-label-sm text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50">
-                      {inner}
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-label-sm text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200 ring-dashed">{inner}</div>
-                  )}
-                </li>
-              )
-            })}
-          </ol>
-        </div>
-        <div className="border-t border-stroke-soft-200 p-4">
-          {app.live ? (
-            <button type="button" onClick={() => onOpen()}
-              className="login-submit flex h-11 w-full items-center justify-center gap-2 rounded-xl text-label-md text-white">
-              Open {app.name} <RiArrowRightLine className="size-4" />
-            </button>
-          ) : (
-            <p className="text-center text-paragraph-xs text-text-soft-400">Not switched on for your company yet. Ask your administrator when it is planned.</p>
-          )}
-        </div>
-      </aside>
+      </div>
+      <h2 className="mt-3 text-title-h5 text-text-strong-950">{app.name}</h2>
+      <p className="mt-1 text-label-sm text-text-sub-600">{app.tagline}</p>
+      <p className="lx-card-body mt-3 line-clamp-2 text-paragraph-sm text-text-sub-600">{app.about}</p>
+      <div className="lx-card-body mt-auto pt-5">
+        {app.live ? (
+          <button type="button" onClick={onOpen} tabIndex={centre ? 0 : -1}
+            className="login-submit flex h-11 w-full items-center justify-center gap-2 rounded-xl text-label-md text-white">
+            Open {app.name} <RiArrowRightLine className="size-4" />
+          </button>
+        ) : (
+          <button type="button" onClick={onOpen} tabIndex={centre ? 0 : -1} className="lx-peek flex h-11 w-full items-center justify-center gap-2 rounded-xl text-label-sm">
+            <RiEyeLine className="size-4" /> Take a look inside <RiArrowRightLine className="size-4" />
+          </button>
+        )}
+      </div>
     </div>
   )
 }
 
 export function Launcher() {
-  const { user, company, logout } = useSession()
+  const { user, company, logout, can } = useSession()
   const { resolved, setMode } = useTheme()
   const navigate = useNavigate()
-  const [about, setAbout] = useState<App | null>(null)
+  const [chosen, setChosen] = useState(0)
   const [opening, setOpening] = useState<string | null>(null)
+  const swipe = useRef<number | null>(null)
+  const n = APPS.length
+  const go = (step: number) => setChosen((c) => (c + step + n) % n)
+  const app = APPS[chosen]!
   const dark = resolved === 'dark'
   const full = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || ''
   const initials = full.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
 
+  // Arrow keys move the slider (not while typing anywhere).
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest?.('input, textarea, select')) return
+      if (e.key === 'ArrowLeft') setChosen((c) => (c - 1 + n) % n)
+      if (e.key === 'ArrowRight') setChosen((c) => (c + 1) % n)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [n])
+
   function open(app: App, to = '/') {
-    setAbout(null)
     setOpening(app.key)
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     window.setTimeout(() => navigate(to), reduce ? 0 : 380)
@@ -249,29 +151,86 @@ export function Launcher() {
       </div>
 
       <div className="mx-auto flex w-full max-w-[1236px] flex-1 flex-col px-4 sm:px-8">
-        <main className="flex flex-1 flex-wrap content-start items-start gap-x-10 gap-y-9 py-8 sm:py-12 lg:content-center">
-          {GROUPS.map((g, i) => (
-            <section key={g.title} className="lx-group w-full sm:w-auto" style={{ '--delay': `${i * 60}ms` } as CSSProperties}>
-              <h2 className="flex items-baseline gap-2 border-b border-stroke-soft-200 pb-2.5 text-label-sm text-text-strong-950">
-                {g.title} <span className="text-paragraph-xs tabular-nums text-text-soft-400">{g.apps.length}</span>
-              </h2>
-              <div className="mt-3 grid grid-cols-2 gap-3 min-[420px]:grid-cols-3 sm:flex sm:flex-wrap">
-                {g.apps.map((k) => {
-                  const app = APPS[k]
-                  return <Tile key={k} app={app} opening={opening === k} onOpen={() => open(app)} onAbout={() => setAbout(app)} />
-                })}
-              </div>
-            </section>
-          ))}
+        <section className="lx-group pt-8 sm:pt-10">
+          <h1 className="text-title-h4 text-text-strong-950">{greeting()}, {cap(user?.first_name || full || 'there')}</h1>
+          <p className="mt-1 text-paragraph-md text-text-sub-600">Pick an app to start. Use the arrows or swipe to see them all.</p>
+        </section>
+
+        <main className="lx-group mt-6 flex flex-1 flex-col" style={{ '--delay': '60ms' } as CSSProperties}>
+          <div className="lx-slider relative" style={{ '--tint': app.tint } as CSSProperties} role="region" aria-roledescription="carousel" aria-label="Hi-Tech apps">
+            <div className="lx-track"
+              onPointerDown={(e) => { swipe.current = e.clientX }}
+              onPointerUp={(e) => {
+                if (swipe.current === null) return
+                const dx = e.clientX - swipe.current
+                swipe.current = null
+                if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1)
+              }}>
+              {APPS.map((a, i) => (
+                <Card key={a.key} app={a} offset={offsetOf(i, chosen, n)} opening={opening === a.key}
+                  onPick={() => setChosen(i)} onOpen={() => (a.live ? open(a) : open(a, `/apps/${a.key}`))} />
+              ))}
+            </div>
+            <button type="button" onClick={() => go(-1)} aria-label="Previous app" className="lx-arrow lx-arrow-l"><RiArrowLeftSLine className="lx-arrow-icon size-8" /></button>
+            <button type="button" onClick={() => go(1)} aria-label="Next app" className="lx-arrow lx-arrow-r"><RiArrowRightSLine className="lx-arrow-icon size-8" /></button>
+          </div>
+
+          <div className="mt-4 flex justify-center gap-2" role="tablist" aria-label="Choose an app">
+            {APPS.map((a, i) => (
+              <button key={a.key} type="button" role="tab" aria-selected={i === chosen} aria-label={a.name} title={a.name}
+                onClick={() => setChosen(i)} className={`lx-dot ${i === chosen ? 'lx-dot-on' : ''}`} />
+            ))}
+          </div>
+
+          {/* Details of the chosen app: what it is, then its main parts */}
+          <section key={app.key} style={{ '--tint': app.tint } as CSSProperties} className="lx-details mt-8 mb-6" aria-live="polite">
+            <div className="lx-details-label text-subheading-xs uppercase">About {app.name}</div>
+            <p className="mt-1 text-paragraph-sm text-text-strong-950">{app.about}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="lx-details-label text-subheading-xs uppercase">Inside {app.live ? 'the ' : ''}{app.name}</div>
+              {!app.live && (
+                <span className="flex items-center gap-1 text-paragraph-xs text-text-sub-600">
+                  <RiLockLine className="size-3.5 shrink-0" /> Not switched on for your company yet. Tap any part to take a look inside.
+                </span>
+              )}
+            </div>
+            <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {app.areas.map((a, i) => {
+                const AreaIcon = a.icon
+                const allowed = !a.perm || can(a.perm)
+                const to = app.live ? (allowed ? a.to : undefined) : `/apps/${app.key}`
+                const locked = !app.live || !allowed
+                const inner = (
+                  <>
+                    <span className="lx-area-icon"><AreaIcon className="size-[16px]" /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-label-sm text-text-strong-950">{a.label}</span>
+                      <span className="block truncate text-paragraph-xs text-text-sub-600">{a.line}</span>
+                    </span>
+                    {locked
+                      ? <RiLockLine className="lx-area-lock size-3.5 shrink-0" aria-label="Locked" />
+                      : <RiArrowRightLine className="lx-area-go size-4 shrink-0" />}
+                  </>
+                )
+                return (
+                  <li key={a.label} className="login-rise" style={{ '--delay': `${40 + i * 30}ms` } as CSSProperties}>
+                    {to ? (
+                      <button type="button" onClick={() => open(app, to)} className="lx-area group w-full">{inner}</button>
+                    ) : (
+                      <div className="lx-area lx-area-off" title="Ask your administrator for access">{inner}</div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
         </main>
 
-        <footer className="flex items-center gap-2 pb-5 text-paragraph-xs text-text-soft-400">
+        <footer className="flex items-center gap-2 pb-5 text-paragraph-xs text-text-sub-600">
           <RiShieldCheckLine className="size-4 shrink-0" />
-          One Hi-Tech sign-in for every app. Greyed apps are not switched on yet.
+          One Hi-Tech sign-in for every app. Apps with a lock are not switched on for your company yet.
         </footer>
       </div>
-
-      {about && <Details app={about} onClose={() => setAbout(null)} onOpen={(to) => open(about, to)} />}
     </div>
   )
 }

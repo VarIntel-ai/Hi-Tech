@@ -7,15 +7,15 @@
 import { RiAlertFill, RiArrowDownSLine, RiArrowRightSLine, RiArrowUpSLine, RiCheckboxCircleFill, RiTimeFill } from '@remixicon/react'
 import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { useSession } from '../../auth/session'
 import { cn } from '../../components/ui'
 import { MENU } from '../../menu'
+import { useHomeCan } from './access'
 
 const PERM_BY_PATH = new Map(MENU.flatMap((g) => g.items).flatMap((i) => (i.perm ? [[i.path, i.perm] as const] : [])))
 
 /** Whether the user may open a screen, by the permission the menu asks for it. The home screen never links to a screen that would refuse them. */
 export function useMayOpen() {
-  const { can } = useSession()
+  const can = useHomeCan()
   return (to: string) => {
     const perm = PERM_BY_PATH.get(to.split('?')[0] ?? to)
     return !perm || can(perm)

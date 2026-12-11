@@ -81,6 +81,39 @@ class HomeFeedTests(TestCase):
         self.assertLessEqual(keys & {"stock_low"}, {"stock_low"} if "stock" in data else set())
         self.assertLessEqual(keys & {"payments_late"}, {"payments_late"} if "receivable" in data.get("money", {}) else set())
 
+    def test_preview_as_a_role_matches_what_that_role_sees(self):
+        from django.contrib.auth.models import Group
+
+        user = get_user_model().objects.get(username="billing")
+        role = Group.objects.get(name="Billing clerk")
+        self.assertEqual(list(user.groups.values_list("name", flat=True)), ["Billing clerk"])
+        own = APIClient()
+        own.force_authenticate(user)
+        own.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        theirs = own.get("/api/home/").data
+
+        res = self.client.get(f"/api/home/?as_role={role.pk}")
+        self.assertEqual(res.status_code, 200, res.data)
+        ours = res.data
+        self.assertEqual(ours["preview"]["role"], {"id": role.pk, "name": "Billing clerk"})
+        self.assertIn("sales.add_salesinvoice", ours["preview"]["permissions"])
+        self.assertEqual(set(ours) - {"preview", "generated_at"}, set(theirs) - {"generated_at"})
+        self.assertEqual([r["key"] for r in ours["attention"]], [r["key"] for r in theirs["attention"]])
+        self.assertNotIn("preview", theirs)
+
+    def test_preview_as_a_role_is_only_for_those_who_see_roles(self):
+        from django.contrib.auth.models import Group
+
+        role = Group.objects.get(name="Billing clerk")
+        user = get_user_model().objects.get(username="billing")
+        self.assertFalse(user.has_perm("auth.view_user"))
+        client = APIClient()
+        client.force_authenticate(user)
+        client.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        self.assertEqual(client.get(f"/api/home/?as_role={role.pk}").status_code, 403)
+        self.assertEqual(self.client.get("/api/home/?as_role=999999").status_code, 404)
+        self.assertEqual(self.client.get("/api/home/?as_role=abc").status_code, 404)
+
     def test_late_customer_payment_shows_in_the_money_section(self):
         today = timezone.localdate()
         before = D(self.home()["money"]["receivable"]["overdue"])

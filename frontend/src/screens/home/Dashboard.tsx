@@ -12,17 +12,18 @@
  * opens on request; an amount is written the short way (₹46.1 lakh) with the full figure in its tooltip.
  */
 import {
-  RiAddLine, RiAlertFill, RiArrowDownLine, RiArrowRightSLine, RiArrowUpLine, RiBox3Line, RiCheckboxCircleFill, RiContactsBook3Line, RiInboxArchiveLine,
+  RiAddLine, RiAlertFill, RiCloseLine, RiEyeLine, RiArrowDownLine, RiArrowRightSLine, RiArrowUpLine, RiBox3Line, RiCheckboxCircleFill, RiContactsBook3Line, RiInboxArchiveLine,
   RiInformationLine, RiReceiptLine, RiRecordCircleLine, RiRefreshLine, RiShoppingCart2Line, RiStackLine, RiSubtractLine, RiTimeFill,
 } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../../api/client'
 import { useSession } from '../../auth/session'
 import { Reveal, Skeleton } from '../../components/motion'
-import { ButtonLink, cn, ErrorBanner } from '../../components/ui'
+import { Button, ButtonLink, cn, ErrorBanner, Select } from '../../components/ui'
 import { today as localToday } from '../../format'
+import { HomeAccess, sectionOrder, useHomeCan, usePreview, type PreviewRole, type SectionKey } from './access'
 import { DayBars, Meter } from './pieces'
 import { financeIdle, isFresh, jobworkIdle, nothingShown, productionIdle, quietRows, salesIdle, stockIdle, customersIdle, type QuietRow } from './quiet'
 import { GlobalSearch } from './search'
@@ -34,41 +35,97 @@ import {
 } from './story'
 import type { AttentionItem, HomeData, ProductionSection, SalesSection, Tone } from './types'
 
+/** Home data as the server sends it while a role is previewed (?as_role=). */
+type HomeFeed = HomeData & { preview?: { role: PreviewRole; permissions: string[] } }
+interface RoleRow { id: number; name: string; users: number }
+
 /* ---------------------------------------------------------------------- screen */
 
 export function Dashboard() {
   const { user, can } = useSession()
-  const home = useQuery({ queryKey: ['/home'], queryFn: () => api<HomeData>('/home/'), refetchInterval: 60_000, refetchOnWindowFocus: true })
+  // An administrator who may see the roles can look at the home screen as any role sees it (?as_role=<id>).
+  const mayPreview = can('auth.view_user')
+  const [params, setParams] = useSearchParams()
+  const asRole = mayPreview ? params.get('as_role') ?? '' : ''
+  const setRole = (id: string) => setParams((p) => { const next = new URLSearchParams(p); if (id) next.set('as_role', id); else next.delete('as_role'); return next }, { replace: true })
+  const home = useQuery({
+    queryKey: ['/home', asRole],
+    queryFn: () => api<HomeFeed>(asRole ? `/home/?as_role=${encodeURIComponent(asRole)}` : '/home/'),
+    refetchInterval: 60_000, refetchOnWindowFocus: true,
+  })
   const d = home.data
+  const preview = d?.preview ?? null
   // The person's first name, or else their login name with a capital letter ("admin" becomes "Admin").
   const login = user?.username?.trim() ?? ''
   const name = user?.first_name?.trim() || (login ? login.charAt(0).toUpperCase() + login.slice(1) : '')
   return (
-    <div className="dash-board mx-auto min-w-0 max-w-[1200px]" data-home-ready={d ? '' : undefined}>
-      <div className="relative z-20 flex flex-wrap items-center gap-x-3 gap-y-3">
-        <p className="text-paragraph-sm text-text-sub-600">{longDate(d?.today ?? localToday())}</p>
-        <UpdatedButton at={home.dataUpdatedAt} fetching={home.isFetching} failed={Boolean(home.error && d)} onRefresh={() => void home.refetch()} />
-        {/* Search and the two buttons need about 460px. With less than that beside the date they take a row of their own. */}
-        <div className="flex flex-[1_1_460px] flex-wrap items-center justify-end gap-2">
-          <GlobalSearch className="min-w-[220px] flex-1 sm:max-w-[400px]" />
-          <div className="flex gap-2">
-            {can('sales.add_customerorder') && <ButtonLink to="/sales/orders/new" icon={RiShoppingCart2Line}>New order</ButtonLink>}
-            {can('sales.add_salesinvoice') && <ButtonLink tone="primary" to="/sales/invoices/new" icon={RiAddLine}>New bill</ButtonLink>}
+    <HomeAccess role={preview?.role ?? null} permissions={preview?.permissions ?? null}>
+      <div className="dash-board mx-auto min-w-0 max-w-[1200px]" data-home-ready={d ? '' : undefined}>
+        <div className="relative z-20 flex flex-wrap items-center gap-x-3 gap-y-3">
+          <p className="text-paragraph-sm text-text-sub-600">{longDate(d?.today ?? localToday())}</p>
+          <UpdatedButton at={home.dataUpdatedAt} fetching={home.isFetching} failed={Boolean(home.error && d)} onRefresh={() => void home.refetch()} />
+          {/* Search and the two buttons need about 460px. With less than that beside the date they take a row of their own. */}
+          <div className="flex flex-[1_1_460px] flex-wrap items-center justify-end gap-2">
+            <GlobalSearch className="min-w-[220px] flex-1 sm:max-w-[400px]" />
+            <QuickActions />
           </div>
         </div>
-      </div>
 
-      <header className="mt-8">
-        <h1 className="dash-h1">{greeting(new Date().getHours())}{name ? `, ${name}` : ''}</h1>
-        {d && !(nothingShown(d) && !d.attention.some((i) => i.count > 0)) && !isFresh(d) && <Headline items={d.attention} />}
-      </header>
+        <header className="mt-8 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+          <div className="min-w-0">
+            <h1 className="dash-h1">{greeting(new Date().getHours())}{name ? `, ${name}` : ''}</h1>
+            {d && !(nothingShown(d) && !d.attention.some((i) => i.count > 0)) && !isFresh(d) && <Headline items={d.attention} />}
+          </div>
+          {mayPreview && <RolePicker value={asRole} onChange={setRole} you={name} />}
+        </header>
 
-      <div className="mt-8">
-        {/* With figures already on screen a failed refresh is only a quiet note beside the time; the banner is for a first load that failed. */}
-        {!d && <ErrorBanner error={home.error} />}
-        {!d && !home.error && <BoardSkeleton />}
-        {d && <Board d={d} />}
+        {preview && <PreviewBanner role={preview.role} onExit={() => setRole('')} />}
+
+        <div className={preview ? 'mt-6' : 'mt-8'}>
+          {/* With figures already on screen a failed refresh is only a quiet note beside the time; the banner is for a first load that failed. */}
+          {!d && <ErrorBanner error={home.error} />}
+          {!d && !home.error && <BoardSkeleton />}
+          {d && <Board d={d} />}
+        </div>
       </div>
+    </HomeAccess>
+  )
+}
+
+/** "New order" and "New bill", each only for whoever may (the previewed role, while previewing). */
+function QuickActions() {
+  const can = useHomeCan()
+  return (
+    <div className="flex gap-2">
+      {can('sales.add_customerorder') && <ButtonLink to="/sales/orders/new" icon={RiShoppingCart2Line}>New order</ButtonLink>}
+      {can('sales.add_salesinvoice') && <ButtonLink tone="primary" to="/sales/invoices/new" icon={RiAddLine}>New bill</ButtonLink>}
+    </div>
+  )
+}
+
+/** "Preview as": the administrator's own view, or the home screen of any role. */
+function RolePicker({ value, onChange, you }: { value: string; onChange: (id: string) => void; you: string }) {
+  const roles = useQuery({ queryKey: ['/users/roles'], queryFn: () => api<RoleRow[]>('/users/roles/'), staleTime: 5 * 60_000 })
+  const options = [{ value: '', label: you ? `My view (${you})` : 'My view' }, ...(roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))]
+  return (
+    <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
+      <RiEyeLine className="size-[18px] shrink-0 text-text-soft-400" aria-hidden="true" />
+      <span className="whitespace-nowrap">Preview as</span>
+      <Select className="w-56" options={options} value={value || ''} onChange={onChange} aria-label="Preview the home screen as a role" disabled={roles.isLoading} />
+    </label>
+  )
+}
+
+/** Says plainly that this is someone else's view, and how to leave it. */
+function PreviewBanner({ role, onExit }: { role: PreviewRole; onExit: () => void }) {
+  return (
+    <div className="dash-preview mt-6" role="status">
+      <RiEyeLine className="size-5 shrink-0" style={{ color: 'var(--dash-mark)' }} aria-hidden="true" />
+      <p className="min-w-0 flex-1 text-paragraph-sm text-text-sub-600">
+        <span className="font-medium text-text-strong-950">Previewing the {role.name} home screen.</span>{' '}
+        This is what someone with only this role sees. Only you see this preview; nothing changes for anyone.
+      </p>
+      <Button size="xsmall" icon={RiCloseLine} onClick={onExit}>Back to my view</Button>
     </div>
   )
 }
@@ -118,12 +175,13 @@ function Headline({ items }: { items: AttentionItem[] }) {
 
 function Board({ d }: { d: HomeData }) {
   const live = d.attention.filter((i) => i.count > 0)
+  const preview = usePreview()
 
   if (nothingShown(d) && live.length === 0) {
     return (
       <section className="dash-card flex flex-col items-center gap-3 py-10 text-center">
         <RiInformationLine className="size-9 text-text-soft-400" aria-hidden="true" />
-        <p className="max-w-md text-paragraph-md text-text-sub-600">Nothing to show for your role yet. Ask the administrator for access to the screens you use.</p>
+        <p className="max-w-md text-paragraph-md text-text-sub-600">{preview ? `The home screen has nothing to show for ${preview.name}: this role may not see any of its sections.` : 'Nothing to show for your role yet. Ask the administrator for access to the screens you use.'}</p>
       </section>
     )
   }
@@ -150,6 +208,13 @@ function Board({ d }: { d: HomeData }) {
   const madeIsHero = !d.sales && Boolean(production)
   const hero = sales ? <SalesHero sales={sales} today={d.today} /> : madeIsHero && production ? <MadeHero production={production} today={d.today} /> : null
   const plant = Boolean(jobwork || production)
+  // Below the headline the sections come in the order most useful to the role (money first for accounts, and so on).
+  const sections: Partial<Record<SectionKey, ReactNode>> = {
+    money: finance ? <MoneySection f={finance} today={d.today} /> : null,
+    plant: plant ? <PlantSection jw={jobwork} production={production} today={d.today} showProcessed={!(madeIsHero && !jobwork)} /> : null,
+    watch: stock || customers ? <WatchSection stock={stock} customers={customers} /> : null,
+  }
+  const lower = sectionOrder(preview?.name).flatMap((key) => (sections[key] ? [[key, sections[key]] as const] : []))
 
   return (
     <div className="dash-stack">
@@ -160,10 +225,8 @@ function Board({ d }: { d: HomeData }) {
           {live.length > 0 && <div className={cn('grid', hero ? 'dash-span-4' : 'dash-span-12')}><Attention items={live} beside={Boolean(hero)} /></div>}
         </Reveal>
       )}
-      {finance && <Reveal index={1}><MoneySection f={finance} today={d.today} /></Reveal>}
-      {plant && <Reveal index={2}><PlantSection jw={jobwork} production={production} today={d.today} showProcessed={!(madeIsHero && !jobwork)} /></Reveal>}
-      {(stock || customers) && <Reveal index={3}><WatchSection stock={stock} customers={customers} /></Reveal>}
-      {quiet.length > 0 && <Reveal index={4}><QuietList rows={quiet} /></Reveal>}
+      {lower.map(([key, node], i) => <Reveal key={key} index={i + 1}>{node}</Reveal>)}
+      {quiet.length > 0 && <Reveal index={lower.length + 1}><QuietList rows={quiet} /></Reveal>}
     </div>
   )
 }
@@ -344,7 +407,7 @@ function QuietList({ rows, fresh }: { rows: QuietRow[]; fresh?: boolean }) {
 
 /** A new company's first morning: a few words of welcome and the first things to enter, each only if the user may. */
 function Welcome() {
-  const { can } = useSession()
+  const can = useHomeCan()
   const may = useMayOpen()
   const steps = [
     { to: '/masters/parties', ok: may('/masters/parties'), icon: RiContactsBook3Line, title: 'Add your customers', text: 'Names, GSTIN and payment terms.' },

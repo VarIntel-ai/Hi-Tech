@@ -9,9 +9,9 @@ import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { Party } from '../../api/types'
-import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import { Button, cn, Field, Modal, Notice, TextInput } from '../../components/ui'
+import { useHomeCan, usePreview } from './access'
 import { Meter } from './pieces'
 import { Block, PlainRow, Section, Stat, Status, Sub, useMayOpen, useShowAll } from './shared'
 import {
@@ -337,7 +337,8 @@ const sentOn = (at: string) => {
 
 function LowStock({ stock }: { stock: StockSection }) {
   const may = useMayOpen()
-  const { can } = useSession()
+  const can = useHomeCan()
+  const preview = usePreview()
   const [ordering, setOrdering] = useState<LowStockRow | null>(null)
   const Wrap = may('/masters/items') ? Link : PlainRow
   const more = stock.low_count - stock.low.length
@@ -370,7 +371,8 @@ function LowStock({ stock }: { stock: StockSection }) {
                 )}
               </div>
               {mayOrder && (
-                <Button size="xsmall" className="shrink-0" icon={RiShoppingCart2Line} onClick={() => setOrdering(row)} aria-label={`Order ${row.name}`}>Order</Button>
+                <Button size="xsmall" className="shrink-0" icon={RiShoppingCart2Line} onClick={() => setOrdering(row)} aria-label={`Order ${row.name}`}
+                  disabled={Boolean(preview)} title={preview ? 'A preview only shows the screen; nothing can be sent from it.' : undefined}>Order</Button>
               )}
             </li>
           )

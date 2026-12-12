@@ -317,6 +317,10 @@ class HomeFeedTests(TestCase):
         self.assertEqual((target["value"], target["average"], target["growth_pct"]), ("384", "320", "20.0"))
         self.assertEqual([m["last_year"] for m in target["months"]], ["300.00", "300.00", "200.00"])
 
+        # A thin year earlier (900% growth) is held at +100%: 320 x 2
+        SalesInvoice.objects.filter(number__in=["T-5", "T-6", "T-7"]).update(grand_total=D("32"))
+        self.assertEqual(self.home()["sales"]["target"]["value"], "640")
+
     def test_customer_stock_adds_value_and_lists_customers(self):
         data = self.home()["jobwork"]
         self.assertEqual(set(data["stock"]), {"qty", "value", "items", "unit"})
@@ -608,10 +612,12 @@ class ManagementFeedTests(TestCase):
         self.assertEqual(D(ageing["91_plus"]), D("500"))
 
     def test_parts_follow_permissions(self):
+        from apps.core.models import CompanyMembership
+
         user = get_user_model().objects.create_user("nobody", password="x")
-        user.companies.add(self.company) if hasattr(user, "companies") else None
+        CompanyMembership.objects.create(user=user, company=self.company, is_default=True)
         res = self.client_for(user).get("/api/home/management/")
-        self.assertIn(res.status_code, (200, 403))  # no company access is refused outright; with access, no figures
+        self.assertEqual(res.status_code, 200, res.data)  # access to the company but no rights: the call works, with no figures
         data = res.data
         self.assertNotIn("months", data)
         self.assertNotIn("top_customers", data)

@@ -36,6 +36,7 @@ CHEQUE_LOOKAHEAD_DAYS = 30  # cheques dated within this many days are listed
 EINVOICE_LATE = timedelta(hours=1)  # a bill still without its e-invoice after this long means the automatic sending is stuck
 QUIET_DAYS = 90  # a customer who has sent nothing for this long has stopped ordering
 TARGET_MONTHS = 3  # the month's sales target: the average of the last 3 full months, grown by the year-on-year growth of those months
+TARGET_GROWTH_LIMITS = (Decimal("-0.5"), Decimal("1"))  # growth counted at most -50% / +100%, so one thin year cannot swing the target wildly
 # Customer parts received for job work must go back within one year (the GST rule for inputs). The Pending challan
 # report states the same limit and highlights from the same warning day; keep the two screens on these numbers.
 CHALLAN_LIMIT_DAYS = 365
@@ -129,7 +130,8 @@ def _sales_target(company, today):
 
     where the growth compares those same 3 months with the same 3 months a year earlier. Months before the company's
     first bill are left out, so a company that started recently is not given a target dragged down by empty months.
-    The growth is left at 0 when there is no full year-earlier period to compare with. None without any history."""
+    The growth is left at 0 when there is no full year-earlier period to compare with, and is held between -50% and
+    +100% (TARGET_GROWTH_LIMITS). None without any history."""
     from apps.sales.models import DocStatus, SalesInvoice
 
     posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
@@ -154,6 +156,8 @@ def _sales_target(company, today):
     last_year = sum((totals.get(m, ZERO) for m in year_back), ZERO)
     has_last_year = len(months) == TARGET_MONTHS and first_bill <= year_back[-1] + timedelta(days=7) and last_year > 0
     growth = (recent - last_year) / last_year if has_last_year else None
+    if growth is not None:
+        growth = min(max(growth, TARGET_GROWTH_LIMITS[0]), TARGET_GROWTH_LIMITS[1])
     target = average * (1 + (growth or 0))
     if target <= 0:
         return None

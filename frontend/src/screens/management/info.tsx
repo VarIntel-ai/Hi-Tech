@@ -11,8 +11,8 @@ import { createPortal } from 'react-dom'
 const MEANINGS: [RegExp, string][] = [
   [/^today in short/i, 'A one-line summary of the page: how sales stand against this month’s target, how much customers owe you that is already late, and how many things need someone today.'],
   [/^needs attention$/i, 'Things that need someone to act on them: late deliveries, lots on hold in quality check, payments that are late, customer parts close to the 1-year GST limit, stock running low. Red is urgent, amber is due soon, grey is to do. Only things with something waiting are listed.'],
-  [/^sales this month$/i, 'Total of all sales bills made this month, before GST. The arrow compares it with last month up to the same date, so a part-month is compared fairly.'],
-  [/ target$/i, 'A sales target the ERP sets on its own: the average of your last 3 months’ sales, plus the growth on last year (those 3 months compared with the same 3 months a year ago). Example: average ₹9 lakh and 10% growth gives a target of ₹9.9 lakh. Without a year of history it is just the average. The ring shows how much is done; “on track” means you are ahead of the share of the month gone.'],
+  [/^sales this month$/i, 'Total of all sales bills made this month, including GST. The arrow compares it with last month up to the same date, so a part-month is compared fairly.'],
+  [/ target$/i, 'A sales target the ERP sets on its own: the average of your last 3 months’ sales, plus the growth on last year (those 3 months compared with the same 3 months a year ago, counted at most +100% or −50%). Example: average ₹9 lakh and 10% growth gives a target of ₹9.9 lakh. Without a year of history it is just the average. The ring shows how much is done; “on track” means you are ahead of the share of the month gone.'],
   [/^customer stock$/i, 'Value of customers’ parts lying at your plant on open job-work challans (received, not yet returned). Under GST these must go back within 1 year of the challan date.'],
   [/^processed today$/i, 'Pieces entered as finished in production today, across all processes. “Yesterday” shows the day before for comparison.'],
   [/^sales$/i, 'Sales for each day: the faded bars are last month, the bright bars this month, and the last bar is today. A gap means no bill was made that day (often a Sunday or holiday).'],
@@ -25,7 +25,7 @@ const MEANINGS: [RegExp, string][] = [
   [/^low stock items$/i, 'Materials whose stock is below the minimum level set on the item. The bar shows how much is left against that minimum; “Order” starts a purchase order to the usual supplier.'],
   [/^customers not ordering$/i, 'Customers who bought from you in the last year but have not placed any order in the last 3 months. Worth a call before they move to someone else.'],
   [/^profit this year/i, 'Income minus expenses from your accounts for this financial year (from 1 April), the same as the Profit & Loss report. Stock in hand is not counted, so a month with heavy material buying can show a loss.'],
-  [/^sales month by month$/i, 'Total sales bills for each month of the financial year, before GST. Faint bars behind are last year’s months, once there is a year of history.'],
+  [/^sales month by month$/i, 'Total sales bills for each month of the financial year, including GST. Faint bars behind are last year’s months, once there is a year of history.'],
   [/^money customers owe you$/i, 'All unpaid customer bills, split by how late they are past their due date. Green is not due yet; orange and red are late and need follow-up.'],
   [/^biggest customers this year$/i, 'Customers with the highest sales this financial year and their share of your total. If one customer is 30% or more, a warning shows: losing them would hurt.'],
   [/^across the plant$/i, 'Figures from the plant apps (HR, Hanger Watch, STP Plant). These are sample figures for now; they become live when the app is switched on for your company.'],
@@ -50,17 +50,19 @@ export function Info({ title, text }: { title: string; text?: string }) {
     const r = btn.current.getBoundingClientRect()
     const width = 288
     setAt({ top: r.bottom + 8, left: Math.max(12, Math.min(r.left + r.width / 2 - width / 2, window.innerWidth - width - 12)) })
-    if (!pinned) return
+    // Scrolling or resizing closes it, whether it was opened by a tap or by hovering, so it never floats in the wrong place.
+    const shut = () => { setPinned(false); setHover(false) }
     const close = (e: Event) => { if (!(e.target instanceof Node && btn.current?.contains(e.target))) setPinned(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setPinned(false) }
-    const scroll = () => setPinned(false)
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') shut() }
     document.addEventListener('pointerdown', close)
     document.addEventListener('keydown', esc)
-    window.addEventListener('scroll', scroll, true)
+    window.addEventListener('scroll', shut, true)
+    window.addEventListener('resize', shut)
     return () => {
       document.removeEventListener('pointerdown', close)
       document.removeEventListener('keydown', esc)
-      window.removeEventListener('scroll', scroll, true)
+      window.removeEventListener('scroll', shut, true)
+      window.removeEventListener('resize', shut)
     }
   }, [open, pinned])
 

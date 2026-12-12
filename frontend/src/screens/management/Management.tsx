@@ -41,13 +41,18 @@ interface MgmtData {
 }
 
 const LIVE = { refetchInterval: 60_000, refetchOnWindowFocus: true }
-const useHome = () => useQuery({ queryKey: ['/home', ''], queryFn: () => api<HomeData>('/home/'), ...LIVE })
+/** The home feed, shared with the owner board on the same page (one request, not two). */
+export const useHome = () => useQuery({ queryKey: ['/home', ''], queryFn: () => api<HomeData>('/home/'), ...LIVE })
 const useMgmt = () => useQuery({ queryKey: ['/home/management'], queryFn: () => api<MgmtData>('/home/management/'), ...LIVE })
 
 const num = (v: string | number | null | undefined) => Number(v ?? 0) || 0
 const rs = (v: string | number | null | undefined) => shortRupees(num(v))
 const open = (items: AttentionItem[] | undefined) => (items ?? []).filter((i) => i.count > 0)
-const monthName = (iso: string, style: 'short' | 'long' = 'short') => new Date(iso).toLocaleDateString('en-IN', { month: style })
+// Built from the date's own parts: new Date('2026-04-01') is UTC midnight, which is still March west of UTC.
+const monthName = (iso: string, style: 'short' | 'long' = 'short') => {
+  const [y, m] = iso.split('-').map(Number)
+  return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: style })
+}
 
 /** This month against last month by the same date: +12, -8, or null when there is nothing to compare with. */
 function vsLastMonth(d: HomeData | undefined) {
@@ -216,16 +221,18 @@ function Summary({ d, m }: { d: HomeData; m?: MgmtData }) {
 /* ------------------------------------------------------------------ the four tiles */
 
 function Tile({ icon: Icon, label, to, loading, children }: { icon: IconType; label: string; to?: string; loading: boolean; children: ReactNode }) {
-  const body = (
-    <>
+  // The card is not one big link: the ⓘ button may not sit inside a link. The "Open" link is its own control.
+  return (
+    <div className="mg-card">
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5"><span className="truncate text-label-sm text-text-sub-600">{label}</span><Info title={label} /></span>
-        <Icon className="size-4 shrink-0 text-text-soft-400" />
+        {to
+          ? <Link to={to} className="mg-row rounded-md px-1.5 py-0.5 text-paragraph-xs text-text-sub-600">Open <RiArrowRightUpLine className="inline size-3.5" /></Link>
+          : <Icon className="size-4 shrink-0 text-text-soft-400" />}
       </div>
       {loading ? <Skeleton rows={3} /> : <div className="mt-1.5">{children}</div>}
-    </>
+    </div>
   )
-  return to ? <Link to={to} className="mg-card mg-card-link block">{body}</Link> : <div className="mg-card">{body}</div>
 }
 
 const Big = ({ children }: { children: ReactNode }) => <div className="truncate text-title-h5 tabular-nums text-text-strong-950">{children}</div>

@@ -14,7 +14,7 @@ import {
   RiAlertFill, RiArrowDownLine, RiArrowRightSLine, RiArrowUpLine, RiBox3Line, RiCheckboxCircleFill, RiFocus2Line, RiHammerLine,
   RiInformationLine, RiLineChartLine, RiRecordCircleLine, RiShoppingCart2Line, RiTimeFill,
 } from '@remixicon/react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
@@ -26,6 +26,7 @@ import { Button, cn, ErrorBanner, Field, Modal, Notice, TextInput } from '../../
 import { MENU } from '../../menu'
 import { DayBars, HBar, LevelBar, Ring } from './ownerPieces'
 import { Info } from './info'
+import { useHome } from './Management'
 import {
   amountOf, attentionSentence, attentionTally, customerStockAge, customerStockQty, lastOrder, monthName, num, onDay, partsCount, plural,
   quietLine, rupees, salesChange, shortDate, tipDate, salesCompare, salesTarget, salesToday, shortName, shortRupees, stockLine, stockQty, stop, TARGET_WORDS, targetBasis,
@@ -49,7 +50,7 @@ function followPointer(e: ReactPointerEvent) {
  * management page. The page around it brings its own header, title and refresh.
  */
 export function OwnerBoard({ children }: { children?: ReactNode }) {
-  const home = useQuery({ queryKey: ['/home'], queryFn: () => api<HomeData>('/home/'), refetchInterval: 60_000, refetchOnWindowFocus: true })
+  const home = useHome()
   const d = home.data
   return (
     <div className="ob-board min-w-0" data-home-ready={d ? '' : undefined} onPointerMove={followPointer}>

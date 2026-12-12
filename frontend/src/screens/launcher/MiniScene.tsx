@@ -60,15 +60,15 @@ function Office() {
   )
 }
 
-function Surveillance() {
-  const loads = [5, 5, 4, 5, 2, 5]
+function Hangers() {
+  const loads = [6, 6, 6, 4, 6, 6] // one row of 6 hangers, one hanger missing two
   return (
     <div className="flex h-full items-end gap-2">
       {loads.map((n, h) => (
-        <span key={h} className={`lx-sc-hanger ${n < 3 ? 'lx-sc-low' : ''}`}>
+        <span key={h} className={`lx-sc-hanger ${n < 6 ? 'lx-sc-low' : ''}`}>
           <span className="lx-sc-hook" />
-          {[4, 3, 2, 1, 0].map((c) => (
-            <span key={c} className={c < n ? 'lx-sc-part' : 'lx-sc-slot'} style={c < n ? d(h * 260 + c * 140) : undefined} />
+          {[2, 1, 0].map((c) => (
+            <span key={c} className={c < n / 2 ? 'lx-sc-part' : 'lx-sc-slot'} style={c < n ? d(h * 260 + c * 140) : undefined} />
           ))}
         </span>
       ))}
@@ -76,7 +76,32 @@ function Surveillance() {
   )
 }
 
-const SCENES: Record<string, () => React.JSX.Element> = { erp: Erp, hr: Hr, email: Mail, dmeet: Meet, office: Office, surveillance: Surveillance }
+function Stp() {
+  // water flowing stage to stage, each tank filling in turn
+  return (
+    <div className="flex h-full items-end gap-1.5">
+      {[0, 1, 2, 3].map((i) => (
+        <span key={i} className="flex flex-1 items-end gap-1.5">
+          <span className="lx-sc-tank"><span className="lx-sc-fill" style={d(i * 500)} /></span>
+          {i < 3 && <span className="lx-sc-pipe" />}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+function Website() {
+  // a small browser window: address bar, a banner and page blocks drawing in
+  return (
+    <div className="lx-sc-web flex h-full flex-col gap-1 rounded-md p-1.5">
+      <span className="lx-sc-bar" />
+      <span className="lx-sc-hero" style={d(0)} />
+      <span className="flex flex-1 gap-1">{[0, 1, 2].map((i) => <span key={i} className="lx-sc-block flex-1" style={d(300 + i * 220)} />)}</span>
+    </div>
+  )
+}
+
+const SCENES: Record<string, () => React.JSX.Element> = { erp: Erp, hr: Hr, email: Mail, dmeet: Meet, office: Office, hangers: Hangers, stp: Stp, website: Website }
 
 export function MiniScene({ app }: { app: string }) {
   const Scene = SCENES[app]

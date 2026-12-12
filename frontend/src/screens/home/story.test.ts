@@ -179,7 +179,7 @@ test('customers not ordering', () => {
 
 const withTarget = (value: string, month: string, day = 8, today = '80325'): SalesSection => sales({
   month: { value: month, count: 10 }, today: { value: today, count: today === '0' ? 0 : 1 },
-  target: { value, day, days_in_month: 31, months: [{ month: '2026-11-01', value: '900000', weight: 3 }, { month: '2026-10-01', value: '800000', weight: 2 }, { month: '2026-09-01', value: '700000', weight: 1 }] },
+  target: { value, average: value, growth_pct: null, day, days_in_month: 31, months: [{ month: '2026-11-01', value: '900000', last_year: null }, { month: '2026-10-01', value: '800000', last_year: null }, { month: '2026-09-01', value: '700000', last_year: null }] },
 })
 
 test('sales target', () => {
@@ -187,7 +187,7 @@ test('sales target', () => {
   const behind = salesTarget(withTarget('833333', '100000'))!
   assert.equal(behind.state, 'behind')
   assert.equal(Math.round(behind.donePct), 12)
-  assert.equal(targetBasis(withTarget('833333', '100000')), "Target: ₹8,33,333 (based on last 3 months' sales).")
+  assert.equal(targetBasis(withTarget('833333', '100000')), "Target: ₹8,33,333 (average of the last 3 months).")
   assert.equal(targetPace(behind, '2026-12-31'), 'At this pace: ₹3.9 lakh by 31 Dec.')
   assert.equal(salesTarget(withTarget('833333', '215000'))!.state, 'on_track')
   const met = salesTarget(withTarget('833333', '900000', 28))!

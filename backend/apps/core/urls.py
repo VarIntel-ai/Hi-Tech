@@ -18,6 +18,7 @@ urlpatterns = [
     path("auth/change-password/", users.change_password),
     path("home/", home.home),
     path("home/search/", home.search),
+    path("home/management/", home.management),
     path("home/order-stock/", home.order_stock),
     *router.urls,
 ]

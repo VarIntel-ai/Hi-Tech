@@ -11,10 +11,12 @@ import { HrPreview } from './previews/HrPreview'
 import { MailPreview } from './previews/MailPreview'
 import { MeetPreview } from './previews/MeetPreview'
 import { OfficePreview } from './previews/OfficePreview'
-import { SurveillancePreview } from './previews/SurveillancePreview'
+import { HangerPreview } from './previews/HangerPreview'
+import { StpPreview } from './previews/StpPreview'
+import { WebsitePreview } from './previews/WebsitePreview'
 
 const BODIES: Record<string, ComponentType<{ app: App }>> = {
-  hr: HrPreview, email: MailPreview, dmeet: MeetPreview, office: OfficePreview, surveillance: SurveillancePreview,
+  hr: HrPreview, email: MailPreview, dmeet: MeetPreview, office: OfficePreview, hangers: HangerPreview, stp: StpPreview, website: WebsitePreview,
 }
 
 export function AppPreview() {

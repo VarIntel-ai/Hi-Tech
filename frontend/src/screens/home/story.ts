@@ -354,12 +354,16 @@ export function targetPct(v: TargetView) {
 
 export const TARGET_WORDS: Record<TargetState, string> = { met: 'Target achieved', behind: 'Behind target', on_track: 'On track' }
 
-/** "Target: ₹8,40,000 (based on last 3 months' sales)." The latest month counts most, so it is not called an average. */
+/** "Target: ₹8,40,000 (average of the last 3 months, ₹7,50,000, plus 12% growth on last year)." */
 export function targetBasis(sales: SalesSection) {
   const t = sales.target
   if (!t) return ''
   const months = t.months.length
-  return `Target: ${rupees(num(t.value))} (based on ${months === 1 ? "last month's" : `last ${months} months'`} sales).`
+  const span = months === 1 ? 'last month' : `average of the last ${months} months`
+  const g = t.growth_pct == null ? null : num(t.growth_pct)
+  const growth = g == null ? '' : g >= 0 ? `, plus ${Math.abs(g)}% growth on last year` : `, less ${Math.abs(g)}% drop on last year`
+  const basis = g == null ? span : `${span}, ${rupees(num(t.average))}${growth}`
+  return `Target: ${rupees(num(t.value))} (${basis}).`
 }
 
 /** "At this pace: ₹7.9 lakh by 31 Dec." or, once the target is reached, what came on top of it. Empty on the 1st before any bill. */

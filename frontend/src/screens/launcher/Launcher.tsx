@@ -98,12 +98,14 @@ function SoonApp({ app, onOpen }: { app: App; onOpen: () => void }) {
     <button type="button" onClick={onOpen} style={{ '--tint': app.tint } as CSSProperties} className="lx-mini lx-soon group">
       <span className="flex w-full items-start justify-between gap-2">
         <span className="lx-icon lx-icon-tint lx-icon-sm"><Icon className="size-5" /></span>
-        <RiLockLine className="size-3.5 shrink-0 text-text-soft-400" aria-label="Not activated" />
+        {app.comingSoon
+          ? <span className="whitespace-nowrap rounded-full bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">Coming soon</span>
+          : <RiLockLine className="size-3.5 shrink-0 text-text-soft-400" aria-label="Not activated" />}
       </span>
       <span className="mt-3 block text-label-md text-text-strong-950">{app.name}</span>
       <span className="mt-0.5 line-clamp-2 block text-paragraph-xs text-text-sub-600">{app.tagline}</span>
       <span className="lx-mini-peek mt-auto flex items-center gap-1 pt-3 text-label-xs">
-        <RiEyeLine className="size-3.5" /> Take a look <RiArrowRightLine className="size-3.5" />
+        <RiEyeLine className="size-3.5" /> {app.comingSoon ? 'See the plan' : 'Take a look'} <RiArrowRightLine className="size-3.5" />
       </span>
     </button>
   )
@@ -178,7 +180,7 @@ export function Launcher() {
                   <RiLockLine className="size-3.5 shrink-0" /> Not switched on for your company yet. Tap one to take a look inside.
                 </span>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
                 {soon.map((a) => <SoonApp key={a.key} app={a} onOpen={() => open(a, `/apps/${a.key}`)} />)}
               </div>
             </section>

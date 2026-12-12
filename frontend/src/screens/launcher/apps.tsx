@@ -5,7 +5,7 @@ import {
   RiNotification3Line, RiPhoneLine, RiSendPlaneLine, RiShareLine, RiSparkling2Line, RiTeamLine,
   RiTimerLine, RiUserAddLine, RiUserStarLine, RiVideoChatLine, RiVideoOnLine, RiWaterFlashLine, RiWebcamLine,
   RiAlarmWarningLine, RiCalendarLine, RiContactsLine, RiArchiveLine, RiDoorOpenLine, RiToolsLine, RiTruckLine,
-  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine, RiGlobalLine, RiPagesLine, RiImageLine, RiSearchEyeLine,
+  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine, RiGlobalLine, RiPagesLine, RiImageLine, RiSearchEyeLine, RiSmartphoneLine, RiCameraLine, RiMapPinLine,
 } from '@remixicon/react'
 import type { ComponentType } from 'react'
 
@@ -36,6 +36,8 @@ export interface App {
   icon: IconType
   tint: string // r g b
   live?: boolean
+  /** Not built yet: the tile says "Coming soon" and its page shows what is planned, not sample data. */
+  comingSoon?: boolean
   tagline: string
   about: string
   /** The app's main parts, shown under its description. On the live app each opens its first screen (if the user
@@ -176,7 +178,7 @@ export const APPS: App[] = [
     about: 'A ready website for your plant: what you plate, your capacity, certificates and photos. Enquiries from it come '
       + 'straight into the ERP as leads, and you can change any page yourself without a web designer.',
     areas: [
-      { label: 'Pages', line: 'Home, services, about, contact', icon: RiPagesLine },
+      { label: 'Your website', line: 'All 6 pages, live inside the app', icon: RiPagesLine },
       { label: 'Enquiries', line: 'Straight into the ERP as leads', icon: RiInboxLine },
       { label: 'Services & finishes', line: 'What you plate, with photos', icon: RiShoppingBag3Line },
       { label: 'Photos & certificates', line: 'Plant, line, ISO and approvals', icon: RiImageLine },
@@ -186,6 +188,24 @@ export const APPS: App[] = [
     menu: [
       { label: 'Overview', icon: RiDashboardLine }, { label: 'Pages', icon: RiPagesLine }, { label: 'Enquiries', icon: RiInboxLine },
       { label: 'Services', icon: RiShoppingBag3Line }, { label: 'Photos', icon: RiImageLine }, { label: 'Visitors', icon: RiSearchEyeLine },
+    ],
+  },
+  {
+    key: 'mobile', name: 'Mobile App', icon: RiSmartphoneLine, tint: '230 100 40', comingSoon: true,
+    tagline: 'Your plant in your pocket',
+    about: 'The figures that matter on your phone: today’s sales, money due, production and alerts. Supervisors can '
+      + 'enter output, take photos at quality check and approve orders from the shop floor. Being built; it starts soon.',
+    areas: [
+      { label: 'Today at a glance', line: 'Sales, money and production', icon: RiDashboardLine },
+      { label: 'Alerts', line: 'Late payments, holds, low stock', icon: RiNotification3Line },
+      { label: 'Approvals', line: 'Orders and payments on the go', icon: RiCalendarCheckLine },
+      { label: 'Shop-floor entry', line: 'Output and rejection from the line', icon: RiToolsLine },
+      { label: 'Photos at QC', line: 'Snap a defect, it goes with the lot', icon: RiCameraLine },
+      { label: 'Gate & vehicles', line: 'Check in trucks at the gate', icon: RiMapPinLine },
+    ],
+    menu: [
+      { label: 'Overview', icon: RiDashboardLine }, { label: 'Alerts', icon: RiNotification3Line }, { label: 'Approvals', icon: RiCalendarCheckLine },
+      { label: 'Shop floor', icon: RiToolsLine }, { label: 'Photos', icon: RiCameraLine }, { label: 'Gate', icon: RiMapPinLine },
     ],
   },
 ]

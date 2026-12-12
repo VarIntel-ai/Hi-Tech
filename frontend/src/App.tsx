@@ -13,6 +13,7 @@ import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
+import { ManagementDashboard, isManagement } from './screens/management/Management'
 import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
@@ -44,7 +45,7 @@ import { DiEditor, DiList, ScheduleEditor, ScheduleList } from './screens/despat
 import { Gstr1Report, Outstanding, SalesRegister, StockSummary } from './screens/reports/Reports'
 
 export default function App() {
-  const { user, loading } = useSession()
+  const { user, loading, can } = useSession()
   if (loading) return <Loading />
   if (!user) {
     return (
@@ -59,6 +60,7 @@ export default function App() {
       <Route path="/login" element={<Navigate to="/apps" replace />} />
       <Route path="/apps" element={<Launcher />} />
       <Route path="/apps/:key" element={<AppPreview />} />
+      <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
         <Route path="masters/parties" element={<PartiesScreen />} />

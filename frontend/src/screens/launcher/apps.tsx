@@ -2,10 +2,10 @@
 import {
   RiBriefcase4Line, RiCalendarCheckLine, RiChat3Line, RiDashboardLine, RiDraftLine, RiFileChart2Line, RiTable2,
   RiSlideshowLine, RiFileTextLine, RiFolderLine, RiGroupLine, RiHome5Line, RiInboxLine, RiMailLine, RiMoneyRupeeCircleLine,
-  RiNotification3Line, RiPhoneLine, RiSendPlaneLine, RiShareLine, RiShieldKeyholeLine, RiSparkling2Line, RiTeamLine,
+  RiNotification3Line, RiPhoneLine, RiSendPlaneLine, RiShareLine, RiSparkling2Line, RiTeamLine,
   RiTimerLine, RiUserAddLine, RiUserStarLine, RiVideoChatLine, RiVideoOnLine, RiWaterFlashLine, RiWebcamLine,
   RiAlarmWarningLine, RiCalendarLine, RiContactsLine, RiArchiveLine, RiDoorOpenLine, RiToolsLine, RiTruckLine,
-  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine,
+  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine, RiGlobalLine, RiPagesLine, RiImageLine, RiSearchEyeLine,
 } from '@remixicon/react'
 import type { ComponentType } from 'react'
 
@@ -135,21 +135,57 @@ export const APPS: App[] = [
     ],
   },
   {
-    key: 'surveillance', name: 'Surveillance', icon: RiWebcamLine, tint: '205 60 110',
-    tagline: 'AI eyes on your plant, 24×7',
-    about: 'Smart cameras that never blink. Spot half-loaded hangers, keep the effluent plant within limits and catch '
-      + 'theft or intrusion as it happens, with instant email and phone alerts.',
+    key: 'hangers', name: 'Hanger Watch', icon: RiWebcamLine, tint: '205 60 110',
+    tagline: 'Are your workers loading and dipping right?',
+    about: 'A camera on the plating line checks every row: are all 6 hangers loaded, and does it stay 5 minutes in each '
+      + 'tank? You see how each shift did and which workers are doing well or need a word.',
     areas: [
-      { label: 'Hanger loading', line: 'Every hanger at full capacity', icon: RiStackLine },
-      { label: 'ETP monitor', line: 'pH, COD and BOD within limits', icon: RiWaterFlashLine },
-      { label: 'Theft & intrusion', line: 'Caught as it happens', icon: RiShieldKeyholeLine },
-      { label: 'Live cameras', line: 'Every zone, day and night', icon: RiWebcamLine },
-      { label: 'Instant alerts', line: 'Email, SMS and app', icon: RiAlarmWarningLine },
-      { label: 'Safety reports', line: 'A daily plant report', icon: RiFileChart2Line },
+      { label: 'Shift scores', line: 'Morning, evening and night', icon: RiTimerLine },
+      { label: 'Workers', line: 'Who is doing well, who needs a word', icon: RiUserStarLine },
+      { label: 'The line now', line: 'Every row, every tank', icon: RiWebcamLine },
+      { label: 'Missing hangers', line: 'Rows not fully loaded', icon: RiStackLine },
+      { label: 'Time in tank', line: 'Taken out early or left too long', icon: RiAlarmWarningLine },
+      { label: 'Daily report', line: 'Sent to you every evening', icon: RiFileChart2Line },
     ],
     menu: [
-      { label: 'Overview', icon: RiDashboardLine }, { label: 'Hangers', icon: RiFileChart2Line }, { label: 'Effluent plant', icon: RiWaterFlashLine },
-      { label: 'Theft & intrusion', icon: RiShieldKeyholeLine }, { label: 'Cameras', icon: RiWebcamLine }, { label: 'Alerts', icon: RiAlarmWarningLine },
+      { label: 'Today', icon: RiDashboardLine }, { label: 'Shifts', icon: RiTimerLine }, { label: 'Workers', icon: RiUserStarLine },
+      { label: 'The line now', icon: RiWebcamLine }, { label: 'Mistakes', icon: RiAlarmWarningLine }, { label: 'Reports', icon: RiFileChart2Line },
+    ],
+  },
+  {
+    key: 'stp', name: 'STP Plant', icon: RiWaterFlashLine, tint: '76 140 32',
+    tagline: 'Treatment plant status, live',
+    about: 'Sensors on the treatment plant read pH, BOD, COD and suspended solids every few minutes and show tank levels '
+      + 'stage by stage. A reading near its limit raises an alert before the discharge goes out of norms.',
+    areas: [
+      { label: 'Plant status', line: 'Every stage, running or stopped', icon: RiDashboardLine },
+      { label: 'Water quality', line: 'pH, BOD, COD, TSS against limits', icon: RiWaterFlashLine },
+      { label: 'Tank levels', line: 'Equalisation to treated water', icon: RiStackLine },
+      { label: 'Limit alerts', line: 'Before it goes out of norms', icon: RiAlarmWarningLine },
+      { label: 'Pollution board log', line: 'Daily readings, ready to show', icon: RiFileTextLine },
+      { label: 'Monthly report', line: 'Trends and treated volume', icon: RiFileChart2Line },
+    ],
+    menu: [
+      { label: 'Overview', icon: RiDashboardLine }, { label: 'Readings', icon: RiWaterFlashLine }, { label: 'Tanks', icon: RiStackLine },
+      { label: 'Alerts', icon: RiAlarmWarningLine }, { label: 'Daily log', icon: RiFileTextLine }, { label: 'Reports', icon: RiFileChart2Line },
+    ],
+  },
+  {
+    key: 'website', name: 'Website', icon: RiGlobalLine, tint: '14 140 170',
+    tagline: 'Your company website, kept up to date',
+    about: 'A ready website for your plant: what you plate, your capacity, certificates and photos. Enquiries from it come '
+      + 'straight into the ERP as leads, and you can change any page yourself without a web designer.',
+    areas: [
+      { label: 'Pages', line: 'Home, services, about, contact', icon: RiPagesLine },
+      { label: 'Enquiries', line: 'Straight into the ERP as leads', icon: RiInboxLine },
+      { label: 'Services & finishes', line: 'What you plate, with photos', icon: RiShoppingBag3Line },
+      { label: 'Photos & certificates', line: 'Plant, line, ISO and approvals', icon: RiImageLine },
+      { label: 'Visitors', line: 'Who looked, from where', icon: RiSearchEyeLine },
+      { label: 'Google listing', line: 'Found when buyers search', icon: RiGlobalLine },
+    ],
+    menu: [
+      { label: 'Overview', icon: RiDashboardLine }, { label: 'Pages', icon: RiPagesLine }, { label: 'Enquiries', icon: RiInboxLine },
+      { label: 'Services', icon: RiShoppingBag3Line }, { label: 'Photos', icon: RiImageLine }, { label: 'Visitors', icon: RiSearchEyeLine },
     ],
   },
 ]

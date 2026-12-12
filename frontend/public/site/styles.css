@@ -1059,3 +1059,13 @@ html,body{overflow-x:clip}
 .cf-count{position:absolute;right:14px;bottom:10px;font-size:12px;color:#8a978d;font-variant-numeric:tabular-nums;pointer-events:none}
 .cf-count.near{color:#b4533a}
 .cf-grid>.cf-field.full:first-child textarea{min-height:220px}
+
+/* Hero washer: floats gently; drag (or arrow keys) to tilt and spin it. */
+.hero-spin{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform;
+ transform:perspective(1100px) translateY(var(--fy,0px)) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) rotate(var(--rz,0deg));
+ filter:brightness(var(--lit,1))}
+.hero-part{cursor:grab;touch-action:pan-y;-webkit-user-select:none;user-select:none}
+.hero-part.grabbing{cursor:grabbing}
+.hero-part:focus-visible{outline:3px solid #2f9d68;outline-offset:6px;border-radius:24px}
+.hero-art:hover .hero-part{transform:rotate(-23deg)}
+@media(prefers-reduced-motion:reduce){.hero-part{cursor:default}}

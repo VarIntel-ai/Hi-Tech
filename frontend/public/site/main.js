@@ -300,3 +300,49 @@ document.querySelectorAll('[data-inview]').forEach(el=>{
  if(!('IntersectionObserver' in window)){el.classList.add('in');return;}
  const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){el.classList.add('in');io.disconnect();}}),{threshold:.3});io.observe(el);
 });
+// Hero washer: a gentle float, and it can be grabbed to tilt and turn it in 3D. Let go and it wobbles back.
+const spin=$('#hero-spin'),partEl=$('#hero-part');
+if(spin&&partEl&&!motionPreference.matches){
+ let rx=0,ry=0,vx=0,vy=0,drag=null,raf=0,visible=true,t0=performance.now();
+ const MAXX=34,MAXY=42,clamp=(v,m)=>Math.max(-m,Math.min(m,v));
+ function frame(now){
+  raf=0;
+  const t=(now-t0)/1000;
+  if(!drag){ // a slightly bouncy spring back to rest
+   vx=(vx-rx*0.07)*0.9;vy=(vy-ry*0.07)*0.9;rx=clamp(rx+vx,MAXX);ry=clamp(ry+vy,MAXY);
+  }
+  const fy=Math.sin(t*1.1)*6,sy=Math.sin(t*0.7)*3,sx=Math.cos(t*0.9)*2;
+  spin.style.setProperty('--fy',fy.toFixed(2)+'px');
+  spin.style.setProperty('--rx',(rx+sx).toFixed(2)+'deg');
+  spin.style.setProperty('--ry',(ry+sy).toFixed(2)+'deg');
+  spin.style.setProperty('--rz',(ry*0.25).toFixed(2)+'deg');
+  spin.style.setProperty('--lit',(1-rx*0.0025+ry*0.0012).toFixed(3));
+  if(visible&&!document.hidden)raf=requestAnimationFrame(frame);
+ }
+ const kick=()=>{if(!raf&&visible&&!document.hidden)raf=requestAnimationFrame(frame);};
+ partEl.addEventListener('pointerdown',e=>{
+  if(e.button!==0)return;
+  drag={x:e.clientX,y:e.clientY,rx0:rx,ry0:ry,pt:performance.now()};
+  vx=vy=0;partEl.setPointerCapture(e.pointerId);partEl.classList.add('grabbing');kick();
+ });
+ partEl.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const now=performance.now(),dt=Math.max(8,now-drag.pt)/16;
+  const nrx=clamp(drag.rx0-(e.clientY-drag.y)*0.28,MAXX),nry=clamp(drag.ry0+(e.clientX-drag.x)*0.25,MAXY);
+  vx=(nrx-rx)/dt;vy=(nry-ry)/dt;rx=nrx;ry=nry;drag.pt=now;
+ });
+ const release=e=>{
+  if(!drag)return;
+  if(performance.now()-drag.pt>90){vx=vy=0;}
+  vx=clamp(vx,6);vy=clamp(vy,6);drag=null;partEl.classList.remove('grabbing');
+  try{partEl.releasePointerCapture(e.pointerId)}catch{}
+ };
+ partEl.addEventListener('pointerup',release);partEl.addEventListener('pointercancel',release);
+ partEl.addEventListener('keydown',e=>{
+  const k={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[1,0],ArrowDown:[-1,0]}[e.key];
+  if(!k)return;e.preventDefault();vx+=k[0]*5;vy+=k[1]*6;kick();
+ });
+ if('IntersectionObserver' in window)new IntersectionObserver(es=>es.forEach(en=>{visible=en.isIntersecting;kick();})).observe(partEl);
+ document.addEventListener('visibilitychange',kick);
+ kick();
+}

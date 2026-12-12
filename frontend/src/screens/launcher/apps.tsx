@@ -5,7 +5,7 @@ import {
   RiNotification3Line, RiPhoneLine, RiSendPlaneLine, RiShareLine, RiSparkling2Line, RiTeamLine,
   RiTimerLine, RiUserAddLine, RiUserStarLine, RiVideoChatLine, RiVideoOnLine, RiWaterFlashLine, RiWebcamLine,
   RiAlarmWarningLine, RiCalendarLine, RiContactsLine, RiArchiveLine, RiDoorOpenLine, RiToolsLine, RiTruckLine,
-  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine, RiGlobalLine, RiPagesLine, RiImageLine, RiSearchEyeLine, RiSmartphoneLine, RiCameraLine, RiMapPinLine,
+  RiShoppingBag3Line, RiQrCodeLine, RiFundsLine, RiStackLine, RiGlobalLine, RiPagesLine, RiImageLine, RiSearchEyeLine, RiSmartphoneLine,
 } from '@remixicon/react'
 import type { ComponentType } from 'react'
 
@@ -193,19 +193,19 @@ export const APPS: App[] = [
   {
     key: 'mobile', name: 'Mobile App', icon: RiSmartphoneLine, tint: '230 100 40', comingSoon: true,
     tagline: 'Your plant in your pocket',
-    about: 'The figures that matter on your phone: today’s sales, money due, production and alerts. Supervisors can '
-      + 'enter output, take photos at quality check and approve orders from the shop floor. Being built; it starts soon.',
+    about: 'For owners: the day’s figures, alerts and approvals on the phone. For the shop floor: check customer material '
+      + 'at the gate, fill the PDI report before despatch, and see how each hanger row and shift is doing. Android and iPhone.',
     areas: [
-      { label: 'Today at a glance', line: 'Sales, money and production', icon: RiDashboardLine },
-      { label: 'Alerts', line: 'Late payments, holds, low stock', icon: RiNotification3Line },
-      { label: 'Approvals', line: 'Orders and payments on the go', icon: RiCalendarCheckLine },
-      { label: 'Shop-floor entry', line: 'Output and rejection from the line', icon: RiToolsLine },
-      { label: 'Photos at QC', line: 'Snap a defect, it goes with the lot', icon: RiCameraLine },
-      { label: 'Gate & vehicles', line: 'Check in trucks at the gate', icon: RiMapPinLine },
+      { label: 'Dashboard', line: 'Sales, money, production; for each role', icon: RiDashboardLine },
+      { label: 'Hanger efficiency', line: 'Row and dip-time alerts, shift scores', icon: RiWebcamLine },
+      { label: 'Material check at gate', line: 'Count, photo, rack, authorise', icon: RiTruckLine },
+      { label: 'PDI online', line: 'Filled on the phone, printed with the bill', icon: RiFileTextLine },
+      { label: 'Approvals', line: 'Everything waiting on you, one tap', icon: RiCalendarCheckLine },
+      { label: 'Alerts', line: 'Late payments, holds, GST limit, low stock', icon: RiNotification3Line },
     ],
     menu: [
-      { label: 'Overview', icon: RiDashboardLine }, { label: 'Alerts', icon: RiNotification3Line }, { label: 'Approvals', icon: RiCalendarCheckLine },
-      { label: 'Shop floor', icon: RiToolsLine }, { label: 'Photos', icon: RiCameraLine }, { label: 'Gate', icon: RiMapPinLine },
+      { label: 'Overview', icon: RiDashboardLine }, { label: 'Dashboard', icon: RiFileChart2Line }, { label: 'Hangers', icon: RiWebcamLine },
+      { label: 'Gate check', icon: RiTruckLine }, { label: 'PDI', icon: RiFileTextLine }, { label: 'Approvals', icon: RiCalendarCheckLine },
     ],
   },
 ]

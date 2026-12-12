@@ -374,6 +374,8 @@ def post_invoice(invoice, *, user=None, request=None):
     invoice.status = DocStatus.POSTED
     invoice.posted_by = user
     invoice.posted_at = timezone.now()
+    if not invoice.removal_at:
+        invoice.removal_at = invoice.posted_at
     invoice.save()
 
     orders = {l.order_line.order for l in invoice.lines.select_related("order_line__order") if l.order_line_id}

@@ -203,7 +203,7 @@ export function InvoiceEditor() {
   function addOrderLines(rows: PendingOrderLine[]) {
     const existing = form.lines.filter((l) => l.item)
     const added: DocLine[] = rows.map((r) => ({
-      item: r.item, item_code: r.item_code, description: r.item_name, qty: r.balance_qty, rate: r.rate,
+      item: r.item, item_code: r.item_code, description: r.item_name, qty: r.open_ended ? '' : r.balance_qty, rate: r.rate,
       discount_pct: r.discount_pct, order_line: r.order_line, customer_item_code: '',
     }))
     const first = rows[0]
@@ -526,8 +526,8 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
                 <Td className="whitespace-nowrap">{r.order_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.order_date)}</span></Td>
                 <Td>{r.customer_po_no}</Td>
                 <Td>{r.item_code} - {r.item_name}</Td>
-                <Td align="right">{qty(r.ordered_qty)}</Td>
-                <Td align="right" strong>{qty(r.balance_qty)}</Td>
+                <Td align="right">{r.open_ended ? 'Open' : qty(r.ordered_qty)}</Td>
+                <Td align="right" strong>{r.open_ended ? 'No limit' : qty(r.balance_qty)}</Td>
                 <Td align="right">{money(r.rate)}</Td>
               </Tr>
             ))}

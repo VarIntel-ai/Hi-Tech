@@ -104,6 +104,24 @@ class GateFlowTests(TestCase):
         self.assertEqual(rows["JW-BPL-650"]["balance_qty"], "773.000")
         self.assertEqual(rows["JW-BPL-650"]["age_days"], 16)
 
+    def test_open_order_lines_are_listed_for_gate(self):
+        so_series = NumberSeries.objects.get(company=self.company, doc_type="SO")
+        res = self.client.post("/api/sales/orders/", {
+            "series": so_series.pk, "date": "2026-06-10", "party": self.party.pk, "customer_po_no": "OPEN-1",
+            "lines": [{"item": self.plate.pk, "qty": "0", "rate": "5"}],
+        }, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        pending = self.client.get(f"/api/sales/orders/pending-lines/?party={self.party.pk}").data
+        row = next(r for r in pending if r["order"] == res.data["id"])
+        self.assertTrue(row["open_ended"])
+        self.assertEqual(row["balance_qty"], "0")
+        entry = self._gate_entry(challan_no="OPEN-CH", lines=[
+            {"item": self.plate.pk, "order_line": row["order_line"], "challan_qty": "250"},
+        ])
+        self.assertEqual(entry["lines"][0]["order_line"], row["order_line"])
+        # Fixed-quantity lines still report a balance and are not open-ended.
+        self.assertTrue(all(not r["open_ended"] for r in pending if r["order"] != res.data["id"]))
+
     def test_fifo_across_two_challans(self):
         first = self._gate_entry()
         r1 = self._receipt(first, received=("800", "592"))

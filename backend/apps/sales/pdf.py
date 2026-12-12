@@ -10,6 +10,7 @@ from decimal import Decimal
 from xml.sax.saxutils import escape
 from io import BytesIO
 
+from django.utils import timezone
 from reportlab.graphics.barcode.qr import QrCodeWidget
 from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
@@ -21,7 +22,8 @@ from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemp
 from .models import SalesInvoice
 from .words import rupees_in_words
 
-INVOICE_COPIES = ["ORIGINAL FOR BUYER", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR ASSESSEE", "EXTRA COPY"]
+# Copy names as GST rule 46/48 words them.
+INVOICE_COPIES = ["ORIGINAL FOR RECIPIENT", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR SUPPLIER", "EXTRA COPY"]
 
 _styles = getSampleStyleSheet()
 SMALL = ParagraphStyle("small", parent=_styles["Normal"], fontSize=7.5, leading=9)
@@ -55,6 +57,11 @@ def safe_markup(text):
     for tag in _ALLOWED_TAGS:
         text = text.replace(escape(tag), tag)
     return text
+
+
+def _local(value):
+    """Stored times are UTC; print them in Indian time."""
+    return timezone.localtime(value) if value else None
 
 
 def _p(text, style=SMALL):
@@ -159,7 +166,7 @@ def _page(doc, copy, is_invoice):
             _p(_money(line.discount_amount)), _p(_money(line.taxable_value)), _p(f"{line.gst_rate:g}"),
             _p(_money(tax)), _p(_money(line.line_total)),
         ])
-    lines_t = Table(rows, colWidths=[w * width for w in (0.04, 0.25, 0.09, 0.07, 0.06, 0.08, 0.06, 0.1, 0.07, 0.08, 0.1)], repeatRows=1)
+    lines_t = Table(rows, colWidths=[w * width for w in (0.04, 0.18, 0.09, 0.06, 0.06, 0.08, 0.06, 0.11, 0.07, 0.12, 0.13)], repeatRows=1)
     lines_t.setStyle(TableStyle([*GRID.getCommands(), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee"))]))
 
     totals = [["Total taxable value", _money(doc.taxable_value - getattr(doc, "freight_amount", 0))]]
@@ -183,13 +190,18 @@ def _page(doc, copy, is_invoice):
     )
     left = [_p(words)]
     if is_invoice:
+        ewb_no, ewb_until = _eway_bill(doc, einv)
+        removal = _local(doc.removal_at or doc.posted_at)
+        weight = f"{_qty(doc.gross_weight_kg)} kg" if doc.gross_weight_kg else "-"
         transport = (
             f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Mode:</b> {doc.get_transport_mode_display()}  "
             f"<b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
             + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
             + f"<br/><b>LR no.:</b> {doc.lr_no or '-'}  "
-            f"<b>Packages:</b> {doc.packages or '-'}  <b>Gross weight:</b> {_qty(doc.gross_weight_kg)} kg<br/>"
-            f"<b>Date & time of removal:</b> {doc.removal_at.strftime('%d-%m-%Y %I:%M %p') if doc.removal_at else '-'}"
+            f"<b>Packages:</b> {doc.packages or '-'}  <b>Gross weight:</b> {weight}<br/>"
+            f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
+            + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
+               if ewb_no else "")
         )
         left += [Spacer(1, 2 * mm), _p(transport)]
     if company.bank_account_no:
@@ -200,7 +212,8 @@ def _page(doc, copy, is_invoice):
     if doc.remarks:
         left += [Spacer(1, 2 * mm), _p(f"<b>Remarks:</b> {doc.remarks}")]
     summary = Table([[left, totals_t]], colWidths=[width * 0.62, width * 0.38])
-    summary.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    summary.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                 ("LEFTPADDING", (1, 0), (1, 0), 0), ("RIGHTPADDING", (1, 0), (1, 0), 0)]))
 
     story = [header, Spacer(1, 2 * mm), meta_t, Spacer(1, 2 * mm), parties, Spacer(1, 2 * mm), lines_t,
              Spacer(1, 2 * mm), summary]
@@ -210,8 +223,7 @@ def _page(doc, copy, is_invoice):
     if einv is not None and einv.irn:
         irn_text = (
             f"<b>IRN:</b> {einv.irn}<br/><b>Ack no.:</b> {einv.ack_no}  <b>Ack date:</b> "
-            f"{einv.ack_date:%d-%m-%Y %H:%M}"
-            + (f"<br/><b>E-way bill no.:</b> {einv.ewb_no}  valid until {einv.ewb_valid_until:%d-%m-%Y}" if einv.ewb_active else "")
+            f"{_local(einv.ack_date):%d-%m-%Y %H:%M}"
         )
         irn_t = Table([[_p(irn_text), _qr(einv.signed_qr)]], colWidths=[width * 0.75, width * 0.25])
         irn_t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("BOX", (0, 0), (-1, -1), 0.4, colors.grey)]))
@@ -227,6 +239,19 @@ def _page(doc, copy, is_invoice):
                               ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
     story += [Spacer(1, 2 * mm), KeepTogether(sign)]
     return story
+
+
+def _eway_bill(doc, einv):
+    """The live e-way bill for this invoice: made with the IRN, or made on its own from the invoice."""
+    if einv is not None and einv.ewb_active:
+        return einv.ewb_no, _local(einv.ewb_valid_until)
+    from apps.gst.models import EwayBill
+
+    ewb = (EwayBill.objects.filter(invoice=doc, status=EwayBill.Status.GENERATED).exclude(ewb_no="")
+           .order_by("-ewb_date", "-pk").first())
+    if ewb is None:
+        return "", None
+    return ewb.ewb_no, _local(ewb.valid_until)
 
 
 def _annexure(doc, width):

@@ -41,11 +41,16 @@ export interface SalesDay {
   count: number
 }
 
-/** This month's sales target, worked out from the last three months so nobody has to enter one. */
+/** This month's sales target, worked out so nobody has to enter one: the average of the last 3 months, grown by the
+ *  year-on-year growth of those months. */
 export interface SalesTarget {
   value: string
-  /** The months it was worked out from, latest first, with the weight each counted with (3, 2, 1). */
-  months: { month: string; value: string; weight: number }[]
+  /** The plain average of the months below. */
+  average: string
+  /** How much those months grew on the same months a year earlier, in %; null without a year of history. */
+  growth_pct: string | null
+  /** The months it was worked out from, latest first, with the same month a year earlier (null without one). */
+  months: { month: string; value: string; last_year: string | null }[]
   day: number
   days_in_month: number
 }

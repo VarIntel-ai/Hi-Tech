@@ -893,7 +893,7 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 .lx-peek { color: rgb(var(--tint)); background: rgb(var(--tint) / 0.08); box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.3); transition: background-color 150ms ease; }
 .lx-peek:hover { background: rgb(var(--tint) / 0.14); }
 
-/* ------------------------------------------------ app previews (HR, Email, D-Meet, Office, Surveillance) */
+/* ------------------------------------------------ app previews (HR, Email, D-Meet, Office, Hanger Watch, STP Plant) */
 .pv-app-icon, .pv-tint-icon { color: rgb(var(--tint)); background: rgb(var(--tint) / 0.1); box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.22); }
 .pv-nav-on { color: rgb(var(--tint)); background: rgb(var(--tint) / 0.1); }
 .pv-unlock { color: #fff; background: rgb(var(--tint)); box-shadow: 0 6px 16px -10px rgb(var(--tint)); transition: filter 150ms ease; }
@@ -935,7 +935,7 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 .pv-caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 1px; vertical-align: text-bottom; background: rgb(var(--tint)); animation: pv-blink 1s steps(1) infinite; }
 .pv-ai { color: #fff; background: linear-gradient(135deg, rgb(var(--tint)), #E0559C); animation: pv-glow 2.4s ease-in-out infinite; }
 .pv-cell { background: rgb(var(--tint) / 0.12); box-shadow: inset 0 0 0 2px rgb(var(--tint)); transition: background-color 200ms ease; }
-/* Surveillance: hangers pass the camera, water moves, cameras scan */
+/* Hanger Watch and STP Plant: hangers pass the camera, water moves */
 .pv-hanger { transition: box-shadow 300ms ease, background-color 300ms ease; }
 .pv-hanger-low { background: color-mix(in srgb, var(--warning-base) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning-base) 50%, transparent); }
 .pv-hanger-scan { box-shadow: inset 0 0 0 2px rgb(var(--tint)), 0 0 18px -6px rgb(var(--tint)); }
@@ -1034,7 +1034,7 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 @keyframes lx-sc-type { 0% { width: 0; } 30%, 90% { width: var(--to); } 100% { width: 0; } }
 .lx-sc-spark { flex-shrink: 0; animation: lx-sc-spark 1.8s ease-in-out infinite; }
 @keyframes lx-sc-spark { 0%, 100% { transform: scale(0.85) rotate(0deg); opacity: 0.7; } 50% { transform: scale(1.15) rotate(15deg); opacity: 1; } }
-/* Surveillance: hangers being loaded, one left half empty */
+/* Hanger Watch: hangers being loaded, one left half empty */
 .lx-sc-hanger { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 2px; }
 .lx-sc-hook { width: 8px; height: 4px; border: 1.5px solid currentColor; border-bottom: 0; border-radius: 5px 5px 0 0; opacity: 0.6; }
 .lx-sc-part, .lx-sc-slot { width: 12px; height: 5px; border-radius: 1.5px; }
@@ -1194,3 +1194,555 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
   [role='option'] .slide-text-in { animation: none !important; }
   [role='option']:is(:hover, [aria-selected='true'], [data-highlighted]) .slide-text[data-long] { white-space: normal; }
 }
+/* Launcher grid: the live app as a wide card, the locked apps as small tiles, all on one screen */
+.lx-hero {
+  border-radius: 24px; padding: 22px 24px; background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(10px);
+  box-shadow: 0 0 0 1px rgb(var(--tint) / 0.3), 0 26px 50px -32px rgb(var(--tint) / 0.6);
+  background-image: radial-gradient(70% 120% at 0% 0%, rgb(var(--tint) / 0.1), transparent 60%);
+}
+.dark .lx-hero { background-color: rgba(13, 26, 28, 0.85); box-shadow: 0 0 0 1px rgb(var(--tint) / 0.5), 0 26px 50px -30px rgba(0, 0, 0, 0.9); }
+.lx-hero:hover .lx-gear { transform: rotate(72deg); }
+.lx-hero .lx-sc * { animation-play-state: running; }
+.lx-icon-sm { width: 40px; height: 40px; border-radius: 12px; }
+.lx-mini {
+  display: flex; flex-direction: column; align-items: flex-start; min-height: 150px; padding: 14px 16px; border-radius: 18px; text-align: left;
+  background: rgba(255, 255, 255, 0.78); backdrop-filter: blur(8px); box-shadow: 0 0 0 1px var(--stroke-soft-200);
+  transition: box-shadow 180ms ease, transform 180ms ease; outline: none;
+}
+.dark .lx-mini { background: rgba(13, 26, 28, 0.82); }
+.lx-mini:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px rgb(var(--tint) / 0.5), 0 14px 28px -20px rgb(var(--tint) / 0.7); }
+.lx-mini:focus-visible { box-shadow: 0 0 0 2px var(--primary-base); }
+.lx-mini-peek { color: rgb(var(--tint)); opacity: 0.8; transition: opacity 150ms ease; }
+.lx-mini:hover .lx-mini-peek { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .lx-mini, .lx-mini:hover { transition: none; transform: none; } }
+
+/* STP Plant mini scene: water moving tank to tank */
+.lx-sc-tank { position: relative; flex: 1; height: 100%; overflow: hidden; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.4); }
+.lx-sc-fill { position: absolute; inset: auto 0 0 0; height: 70%; background: rgb(var(--tint) / 0.7); transform-origin: bottom; animation: lx-sc-fillup 3.2s ease-in-out infinite; }
+.lx-sc-pipe { width: 8px; height: 3px; margin-bottom: 6px; flex-shrink: 0; background: repeating-linear-gradient(90deg, rgb(var(--tint)) 0 3px, transparent 3px 5px); }
+@keyframes lx-sc-fillup { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
+
+/* Launcher: the live app's icon at mid size, and the management card beside it */
+.lx-icon-md { width: 56px; height: 56px; border-radius: 18px; }
+.lx-mgmt {
+  border-radius: 24px; padding: 20px 22px; background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(10px);
+  box-shadow: 0 0 0 1px rgb(var(--tint) / 0.3), 0 26px 50px -32px rgb(var(--tint) / 0.6);
+  background-image: radial-gradient(80% 120% at 100% 0%, rgb(var(--tint) / 0.1), transparent 60%);
+}
+.dark .lx-mgmt { background-color: rgba(13, 26, 28, 0.85); box-shadow: 0 0 0 1px rgb(var(--tint) / 0.5), 0 26px 50px -30px rgba(0, 0, 0, 0.9); }
+.lx-mgmt-icon { display: flex; width: 40px; height: 40px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 12px; color: rgb(var(--tint)); background: rgb(var(--tint) / 0.1); box-shadow: inset 0 0 0 1.5px rgb(var(--tint) / 0.3); }
+.lx-mgmt dl { margin-bottom: 18px; }
+.lx-mgmt-go { color: rgb(var(--tint)); background: rgb(var(--tint) / 0.1); box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.35); transition: background-color 150ms ease; outline: none; }
+.dark .lx-mgmt-go { color: #B9A2F5; }
+.lx-mgmt-go:hover { background: rgb(var(--tint) / 0.18); }
+.lx-mgmt-go:focus-visible { box-shadow: 0 0 0 2px var(--primary-base); }
+
+/* Management dashboard page */
+.mg-card {
+  min-width: 0; border-radius: 18px; padding: 14px 16px; background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(8px);
+  box-shadow: 0 0 0 1px var(--stroke-soft-200); transition: box-shadow 160ms ease, transform 160ms ease;
+}
+.dark .mg-card { background: rgba(13, 26, 28, 0.85); }
+.mg-card-link { outline: none; }
+.mg-card-link:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px var(--stroke-sub-300), 0 12px 24px -18px rgba(10, 30, 40, 0.4); }
+.mg-plant:hover { box-shadow: 0 0 0 1px rgb(var(--tint) / 0.5), 0 12px 24px -18px rgb(var(--tint) / 0.7); }
+.mg-card-link:focus-visible, .mg-row:focus-visible { box-shadow: 0 0 0 2px var(--primary-base); }
+.mg-row { outline: none; transition: background-color 120ms ease; }
+.mg-row:hover { background: var(--bg-weak-50); }
+.mg-bar { background: linear-gradient(180deg, var(--primary-base), color-mix(in srgb, var(--primary-base) 55%, transparent)); transform-origin: bottom; animation: pv-grow-y 700ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.mg-bar:hover, .group:hover > .mg-bar { filter: brightness(1.15); }
+@media (prefers-reduced-motion: reduce) { .mg-card, .mg-card-link:hover { transition: none; transform: none; } .mg-bar { animation: none; } }
+.mg-share { background: linear-gradient(90deg, rgb(124 82 220), rgb(124 82 220 / 0.6)); }
+/* The owner board on the management page: the ERP home screen as it was before the 11 Dec redesign (commit 8159a9f),
+   with every ob- name renamed ob- so it cannot clash with the current home screen's styles. */
+:root {
+    --ob-paper: #ffffff;
+    --ob-line: #e8e8ec;
+    /* A card floats on a soft, wide shadow rather than sitting in a drawn box. */
+    --ob-lift: 0 0 0 1px rgb(16 24 40 / 0.04), 0 1px 2px rgb(16 24 40 / 0.04), 0 12px 32px -16px rgb(16 24 40 / 0.12);
+    --ob-mark: #335cff;
+    --ob-mark-strong: #14237f;
+    --ob-mark-soft: #b9c6fd;
+    --ob-track: #eceef4;
+    --ob-zone: #d3d8e6;
+    --ob-warn: #d9630b;
+    --ob-over: #e5283b;
+    --ob-late: #ffb561;
+}
+.dark {
+    --ob-paper: #232325;
+    --ob-line: #38383c;
+    --ob-lift: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 36px -18px rgb(0 0 0 / 0.6);
+    --ob-mark: #7f97ff;
+    --ob-mark-strong: #d3dbff;
+    --ob-mark-soft: #5a6aa8;
+    --ob-track: #36373d;
+    --ob-zone: #4b4d58;
+    --ob-warn: #ff9a4d;
+    --ob-over: #ff5c6c;
+    --ob-late: #ffb561;
+}
+/* ------------------------------------------------------------------ home screen */
+@layer components {
+  /* The board measures itself, so the layout follows the room it really has (the sidebar takes 272px of the window). */
+  .ob-board {
+    container: board / inline-size;
+    position: relative;
+    isolation: isolate;
+    /* The colour clouds behind the board reach past its sides; they must not make the page scroll sideways. */
+    overflow-x: clip;
+    overflow-clip-margin: 0;
+    /* Each card's own colour for its marks. Red and amber stay for trouble (--ob-over, --ob-warn). */
+    --ob-c-sales: var(--primary-base);
+    --ob-c-target: var(--feature-base);
+    --ob-c-stock: var(--stable-base);
+    --ob-c-made: var(--verified-base);
+    --ob-c-rej: var(--highlighted-base);
+    --ob-c-quiet: var(--away-base);
+  }
+
+  /* --- the board: 12 columns where there is room, two on a tablet, one on a phone */
+  .ob-grid {
+    display: grid;
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container board (min-width: 900px) {
+    .ob-grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+    .ob-span-3 { grid-column: span 3; }
+    .ob-span-4 { grid-column: span 4; }
+    .ob-span-6 { grid-column: span 6; }
+    .ob-span-8 { grid-column: span 8; }
+    .ob-span-12 { grid-column: span 12; }
+  }
+  /* Attention sits beside the chart on a wide board and right under the key figures on a narrow one. */
+  .ob-wide-only { display: none !important; }
+  @container board (min-width: 900px) {
+    .ob-narrow-only { display: none !important; }
+    .ob-wide-only { display: grid !important; }
+  }
+  /* On a phone the key figures still sit two to a row; an odd one out takes the whole row. */
+  /* A laptop with the menu open has less width: the same look, a little less air. */
+  @container board (min-width: 900px) and (max-width: 1099.98px) {
+    .ob-grid { gap: 14px; }
+    .ob-card { padding: 16px; }
+  }
+  /* A phone keeps the same look with a little less air, so the content has room. */
+  @container board (max-width: 559.98px) {
+    .ob-grid { gap: 12px; }
+    .ob-card { padding: 16px; border-radius: 14px; }
+  }
+  @container board (max-width: 559.98px) {
+    .ob-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .ob-kpis > .ob-kpi:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+    .ob-kpis .ob-card {
+      padding: 16px;
+    }
+  }
+  @container board (min-width: 560px) and (max-width: 899.98px) {
+    .ob-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .ob-grid > * {
+      grid-column: 1 / -1;
+    }
+    /* Key figures sit two to a row; an odd one out takes the whole row. */
+    .ob-grid > .ob-kpi {
+      grid-column: span 1;
+    }
+    .ob-grid > .ob-kpi:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  /* --- a card: white, floating on a soft shadow, with plenty of room inside */
+  .ob-card {
+    position: relative;
+    min-width: 0;
+    border-radius: 16px;
+    padding: 18px 20px;
+    background: var(--ob-paper);
+    box-shadow: var(--ob-lift);
+  }
+  .ob-card-head {
+    min-height: 28px;
+  }
+  .ob-card-head h2 {
+    font-size: 1rem;
+    letter-spacing: -0.01em;
+  }
+  .ob-card a,
+  .ob-card a:hover {
+    text-decoration: none;
+  }
+  .ob-card a:not(.text-primary-base) {
+    color: inherit;
+  }
+  .ob-focus:focus-visible {
+    outline: 2px solid var(--ob-focus, var(--ob-mark));
+    outline-offset: 2px;
+  }
+  .ob-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--ob-paper);
+    box-shadow: inset 0 0 0 1px var(--ob-line);
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: var(--text-strong-950);
+  }
+  /* A key figure shrinks a little on a narrow card rather than being cut off beside its ring. */
+  .ob-kpi {
+    container-type: inline-size;
+  }
+  /* A key figure's ring steps aside when its card is too narrow for both. */
+  @container (max-width: 200px) {
+    .ob-kpi-picture { display: none; }
+  }
+  .ob-kpi-value {
+    font-size: 1.5rem;
+    font-size: clamp(1.125rem, 8.6cqi, 1.5rem);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+  /* The Finance card: its three parts side by side on a wide board, one under another on a narrow one. */
+  .ob-fin {
+    display: grid;
+    gap: 20px;
+  }
+  @container board (min-width: 900px) {
+    .ob-fin {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0;
+    }
+    .ob-fin > * + * {
+      padding-left: 20px;
+      margin-left: 20px;
+      border-left: 1px solid var(--ob-line);
+    }
+  }
+  .ob-age {
+    min-width: 92px;
+    height: 26px;
+  }
+
+  /* --- rings draw themselves round once seen */
+  .ob-arc {
+    transition: stroke-dasharray 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* --- a stock level about to run out glows red, slowly, so it is seen from across the room */
+  .ob-glow {
+    animation: ob-glow 1.6s ease-in-out infinite alternate;
+  }
+
+  /* --- entrances: run once, started when the piece first scrolls into view (.is-seen) */
+  .ob-rise {
+    animation: ob-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: var(--delay, 0ms);
+  }
+  .ob-pop {
+    animation: ob-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+  .ob-bar {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: ob-bar-up 700ms cubic-bezier(0.22, 1, 0.36, 1) both paused;
+    animation-delay: calc(var(--i, 0) * 16ms);
+  }
+  .ob-fill {
+    transform-origin: 0 50%;
+    animation: ob-fill-in 900ms cubic-bezier(0.22, 1, 0.36, 1) both paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .ob-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: ob-draw 1100ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .ob-wipe {
+    clip-path: inset(0 100% 0 0);
+    animation: ob-wipe 1100ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .ob-appear {
+    animation: ob-fade 400ms ease both paused;
+    animation-delay: var(--delay, 0ms);
+  }
+  .is-seen .ob-bar,
+  .is-seen .ob-fill,
+  .is-seen .ob-draw,
+  .is-seen .ob-wipe,
+  .is-seen .ob-appear {
+    animation-play-state: running;
+  }
+
+  /* --- rows that link somewhere: a quiet tint and the arrow slides */
+  .ob-rowlink {
+    transition: background-color 150ms ease;
+  }
+  .ob-rowlink .ob-chevron {
+    transition: transform 150ms ease, opacity 150ms ease;
+  }
+  @media (hover: hover) {
+    .ob-rowlink:hover {
+      background-color: var(--ob-hover, var(--bg-weak-50));
+    }
+    .ob-rowlink:hover .ob-chevron {
+      transform: translateX(3px);
+      opacity: 1;
+    }
+  }
+  /* A list that scrolls inside its card: a thin bar, and the last rows fade out so it is plain there is more below. */
+  .ob-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--stroke-sub-300) transparent;
+    overscroll-behavior: contain;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  }
+
+  .ob-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .ob-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, var(--bg-white-0), transparent);
+    opacity: 0.6;
+    animation: ob-shimmer 1.4s ease-in-out infinite;
+  }
+  /* The skeleton only shows when loading takes longer than a blink. */
+  .ob-skeleton {
+    opacity: 0;
+    animation: ob-fade 200ms ease 300ms forwards;
+  }
+}
+
+@keyframes ob-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ob-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes ob-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes ob-bar-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes ob-fill-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes ob-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes ob-wipe {
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes ob-glow {
+  from {
+    box-shadow: 0 0 0 0 rgb(229 40 59 / 0.15);
+  }
+  to {
+    box-shadow: 0 0 12px 3px rgb(229 40 59 / 0.55);
+  }
+}
+@keyframes ob-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-rise,
+  .ob-pop,
+  .ob-bar,
+  .ob-fill,
+  .ob-draw,
+  .ob-wipe,
+  .ob-appear,
+  .ob-skeleton {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    clip-path: none !important;
+  }
+  .ob-glow {
+    animation: none !important;
+    box-shadow: 0 0 10px 2px rgb(229 40 59 / 0.45);
+  }
+  .ob-arc,
+  .ob-rowlink,
+  .ob-rowlink .ob-chevron {
+    transition: none !important;
+  }
+  .ob-shimmer::after {
+    animation: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  /* On paper nothing scrolls into view, so every mark is shown finished. */
+  .ob-rise,
+  .ob-pop,
+  .ob-bar,
+  .ob-fill,
+  .ob-draw,
+  .ob-wipe,
+  .ob-appear {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    clip-path: none !important;
+  }
+  /* On paper a list cannot scroll: it is printed in full. */
+  .ob-scroll {
+    position: static !important;
+    overflow: visible !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+  body {
+    background: white;
+  }
+  .print-plain {
+    box-shadow: none !important;
+    border: none !important;
+  }
+}
+/* ------------------------------------------------ home screen: glow and motion */
+@property --ob-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+/* soft colour clouds drifting behind the board */
+.ob-aurora {
+  position: absolute; inset: -60px -80px auto; height: 620px; z-index: -1; pointer-events: none;
+  filter: blur(70px); opacity: 0.75;
+  /* fades out before the board's sides, where it is clipped, so no hard edge shows */
+  -webkit-mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
+  mask-image: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%);
+  background:
+    radial-gradient(38% 46% at 12% 30%, color-mix(in srgb, var(--primary-base) 26%, transparent), transparent 70%),
+    radial-gradient(34% 42% at 88% 18%, color-mix(in srgb, var(--feature-base) 20%, transparent), transparent 70%),
+    radial-gradient(30% 40% at 55% 85%, color-mix(in srgb, var(--stable-base) 18%, transparent), transparent 70%);
+  animation: ob-aurora 22s ease-in-out infinite alternate;
+}
+.dark .ob-aurora { opacity: 0.32; }
+/* cards: lift, glow in their own colour, a light that follows the mouse and a moving lit edge */
+.ob-card {
+  --glow: var(--ob-mark); isolation: isolate;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms ease;
+}
+.ob-card::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: 0;
+  background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--glow) 10%, transparent), transparent 70%);
+  transition: opacity 320ms ease;
+}
+.ob-card::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0;
+  background: conic-gradient(from var(--ob-angle), transparent 0 60%, color-mix(in srgb, var(--glow) 85%, transparent) 78%, transparent 92%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  transition: opacity 320ms ease; animation: ob-orbit 4s linear infinite;
+}
+@media (hover: hover) {
+  .ob-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--ob-lift), 0 0 0 1px color-mix(in srgb, var(--glow) 18%, transparent), 0 24px 48px -24px color-mix(in srgb, var(--glow) 45%, transparent);
+  }
+  .ob-card:hover::before, .ob-card:hover::after { opacity: 1; }
+  .ob-card:hover .ob-icon { transform: scale(1.08) rotate(-4deg); }
+}
+/* key-figure icons breathe a soft halo */
+.ob-icon { position: relative; transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.ob-icon::after { content: ''; position: absolute; inset: 0; border-radius: inherit; animation: ob-breathe 3.2s ease-in-out infinite; }
+/* today's bar glows */
+.ob-today { animation: ob-today 2.2s ease-in-out infinite alternate; }
+/* live dot beside "Updated" */
+.ob-live { position: relative; width: 7px; height: 7px; border-radius: 9999px; background: var(--success-base); }
+.ob-live::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--success-base); animation: ob-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
+
+@keyframes ob-aurora { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(40px, 20px) scale(1.06); } 100% { transform: translate(-30px, 10px) scale(0.97); } }
+@keyframes ob-orbit { to { --ob-angle: 360deg; } }
+@keyframes ob-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--glow) 0%, transparent); }
+  50% { box-shadow: 0 0 16px 2px color-mix(in srgb, var(--glow) 38%, transparent); }
+}
+@keyframes ob-today {
+  from { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--ob-mark) 40%, transparent)); }
+  to { filter: drop-shadow(0 0 9px color-mix(in srgb, var(--ob-mark) 85%, transparent)); }
+}
+@keyframes ob-ping { 0% { transform: scale(1); opacity: 0.7; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .ob-aurora, .ob-card::after, .ob-icon::after, .ob-today, .ob-live::after { animation: none !important; }
+  .ob-card, .ob-card:hover { transform: none !important; }
+}
+
+/* ⓘ explanation on the management page */
+.mg-info {
+  background: var(--bg-white-0);
+  border: 1px solid var(--stroke-soft-200);
+  box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.45);
+  animation: mg-info-in 120ms ease-out;
+}
+@keyframes mg-info-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .mg-info { animation: none; } }
+
+/* Website: launcher tile scene and preview */
+.lx-sc-web { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.4); }
+.lx-sc-bar { height: 4px; border-radius: 9999px; background: rgb(var(--tint) / 0.35); }
+.lx-sc-hero, .lx-sc-block { border-radius: 3px; background: rgb(var(--tint) / 0.6); transform-origin: left; animation: lx-sc-draw 3.6s ease-in-out infinite; }
+.lx-sc-hero { height: 30%; }
+.lx-sc-block { background: rgb(var(--tint) / 0.3); }
+@keyframes lx-sc-draw { 0% { transform: scaleX(0.2); opacity: 0.4; } 40%, 80% { transform: none; opacity: 1; } 100% { transform: scaleX(0.2); opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .lx-sc-hero, .lx-sc-block { animation: none; } }
+/* Mobile App (coming soon): phone sketch */
+.pv-phone { background: linear-gradient(160deg, rgb(var(--tint) / 0.16), rgb(var(--tint) / 0.04)); }
+.pv-phone-cta { background: rgb(var(--tint) / 0.75); }
+/* Website app: the one control over the full-screen site */
+.pv-site-back { background: rgb(24 46 41 / 0.82); color: #fff; backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.45); opacity: 0.7; transition: opacity .2s; }
+.pv-site-back:hover, .pv-site-back:focus-visible { opacity: 1; }

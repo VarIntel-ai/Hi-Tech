@@ -288,7 +288,7 @@ class HomeFeedTests(TestCase):
             company=c, financial_year=FinancialYear.objects.filter(company=c).first(), series=NumberSeries.objects.get(company=c, doc_type="SI", code="GST"),
             number=number, date=day, party=party or self.customer, location=Location.objects.filter(company=c).first(), status=DocStatus.POSTED, grand_total=D(total))
 
-    def test_sales_target_is_the_weighted_average_of_the_last_three_months(self):
+    def test_sales_target_is_the_three_month_average_plus_year_on_year_growth(self):
         from apps.sales.models import SalesInvoice
 
         SalesInvoice.objects.filter(company=self.company).delete()
@@ -302,13 +302,24 @@ class HomeFeedTests(TestCase):
         self.bill(m2 + timedelta(days=3), "300", "T-2")
         self.bill(m1 + timedelta(days=3), "600", "T-3")
         target = self.home()["sales"]["target"]
-        # The month of the first bill is left out (it started late in it): (3 x 600 + 2 x 300) / 5
-        self.assertEqual(target["value"], "480")
-        self.assertEqual([m["weight"] for m in target["months"]], [3, 2])
+        # The month of the first bill is left out (it started late in it), and there is no last year: (600 + 300) / 2
+        self.assertEqual((target["value"], target["average"], target["growth_pct"]), ("450", "450", None))
         self.assertEqual((target["day"], target["months"][0]["month"]), (today.day, m1.isoformat()))
         self.bill(m3 + timedelta(days=2), "0", "T-4")  # now the company has billed from the start of that month
+        self.assertEqual(self.home()["sales"]["target"]["value"], "320")  # (600 + 300 + 60) / 3
+
+        # A year earlier the same three months sold 800 in all; now 960, so 20% growth: 320 x 1.2
+        y3 = m3.replace(year=m3.year - 1)
+        self.bill(y3 + timedelta(days=1), "200", "T-5")
+        self.bill(m2.replace(year=m2.year - 1) + timedelta(days=1), "300", "T-6")
+        self.bill(m1.replace(year=m1.year - 1) + timedelta(days=1), "300", "T-7")
         target = self.home()["sales"]["target"]
-        self.assertEqual(target["value"], "410")  # (3 x 600 + 2 x 300 + 1 x 60) / 6
+        self.assertEqual((target["value"], target["average"], target["growth_pct"]), ("384", "320", "20.0"))
+        self.assertEqual([m["last_year"] for m in target["months"]], ["300.00", "300.00", "200.00"])
+
+        # A thin year earlier (900% growth) is held at +100%: 320 x 2
+        SalesInvoice.objects.filter(number__in=["T-5", "T-6", "T-7"]).update(grand_total=D("32"))
+        self.assertEqual(self.home()["sales"]["target"]["value"], "640")
 
     def test_customer_stock_adds_value_and_lists_customers(self):
         data = self.home()["jobwork"]
@@ -558,3 +569,57 @@ class HomeArithmeticTests(TestCase):
         self.assertEqual((len(pic["flagged"]), pic["flagged_more"], pic["customers_over"]), (4, 3, 7))
         self.assertEqual(pic["flagged"][0]["name"], "Customer 6")
 
+
+
+class ManagementFeedTests(TestCase):
+    """GET /api/home/management/: the monthly sales trend, top customers and the age of what customers owe."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+        cls.company = Company.objects.get(code="HT1")
+        cls.admin = get_user_model().objects.get(username="admin")
+        cls.customer = Party.objects.get(company=cls.company, code="C001")
+
+    def client_for(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        client.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        return client
+
+    def test_admin_gets_every_part(self):
+        res = self.client_for(self.admin).get("/api/home/management/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(res.data["months"]), 12)
+        self.assertEqual(res.data["months"][-1]["month"], timezone.localdate().replace(day=1).isoformat())
+        self.assertEqual(set(res.data["ageing"]), {"not_due", "0_30", "31_60", "61_90", "91_plus"})
+        self.assertIn("rows", res.data["top_customers"])
+        for key in ("month", "year"):
+            p = res.data["profit"][key]
+            self.assertEqual(D(p["income"]) - D(p["expense"]), D(p["net"]))
+
+    def test_ageing_puts_each_bill_in_its_bucket(self):
+        today = timezone.localdate()
+        for days_late, amount in ((-5, "100"), (10, "200"), (45, "300"), (75, "400"), (200, "500")):
+            OpenItem.objects.create(company=self.company, side=OpenItem.Side.RECEIVABLE, party=self.customer, doc_type="SI",
+                                    doc_number=f"T{days_late}", doc_date=today - timedelta(days=days_late + 30),
+                                    due_date=today - timedelta(days=days_late), amount=D(amount))
+        ageing = self.client_for(self.admin).get("/api/home/management/").data["ageing"]
+        self.assertEqual(D(ageing["not_due"]), D("100"))
+        self.assertEqual(D(ageing["0_30"]), D("200"))
+        self.assertEqual(D(ageing["31_60"]), D("300"))
+        self.assertEqual(D(ageing["61_90"]), D("400"))
+        self.assertEqual(D(ageing["91_plus"]), D("500"))
+
+    def test_parts_follow_permissions(self):
+        from apps.core.models import CompanyMembership
+
+        user = get_user_model().objects.create_user("nobody", password="x")
+        CompanyMembership.objects.create(user=user, company=self.company, is_default=True)
+        res = self.client_for(user).get("/api/home/management/")
+        self.assertEqual(res.status_code, 200, res.data)  # access to the company but no rights: the call works, with no figures
+        data = res.data
+        self.assertNotIn("months", data)
+        self.assertNotIn("top_customers", data)
+        self.assertNotIn("ageing", data)
+        self.assertNotIn("profit", data)

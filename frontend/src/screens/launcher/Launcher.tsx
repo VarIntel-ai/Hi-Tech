@@ -1,19 +1,21 @@
 import {
-  RiArrowLeftSLine, RiArrowRightLine, RiArrowRightSLine, RiEyeLine, RiLockLine, RiLogoutBoxRLine, RiMoonLine, RiShieldCheckLine,
+  RiArrowRightLine, RiEyeLine, RiLockLine, RiLogoutBoxRLine, RiMoonLine, RiShieldCheckLine,
   RiSunLine, RiTimeLine,
 } from '@remixicon/react'
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from '../auth/Backdrop'
 
-/** The first page after sign-in: a welcome, then a slider of app cards (the chosen one big in the middle, its
- *  neighbours peeking at the sides) and the chosen app's details below. Only the ERP is switched on today; the
- *  others carry a lock but keep their description, so people can see what is coming. */
+/** The first page after sign-in. Everything fits on one screen with no scrolling or sliding: the live app (the ERP)
+ *  big, with its main parts as one-tap shortcuts, and the apps not switched on yet as a row of small tiles that
+ *  open a preview. Management (the MD, CEO and anyone who sees sales, accounts and production) also get a card with this
+ *  month's key figures that opens the management dashboard. */
 
 import { APPS, type App } from './apps'
 import { MiniScene } from './MiniScene'
+import { ManagementCard, isManagement } from '../management/Management'
 
 function Clock() {
   const [now, setNow] = useState(() => new Date())
@@ -36,53 +38,76 @@ function greeting(d = new Date()) {
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
 }
 
-/** Where a card sits relative to the chosen one, going round: -1 is just left, 1 just right. */
-function offsetOf(i: number, chosen: number, n: number) {
-  let d = (i - chosen + n) % n
-  if (d > n / 2) d -= n
-  return d
+/** The live app: its name and Open button on top, its main parts below as one-tap shortcuts. */
+function LiveApp({ app, opening, wide, can, onOpen }: {
+  app: App; opening: boolean; wide: boolean; can: (p: string) => boolean; onOpen: (to?: string) => void
+}) {
+  const Icon = app.icon
+  return (
+    <section style={{ '--tint': app.tint } as CSSProperties} className={`lx-hero lx-live flex min-w-0 flex-col ${opening ? 'lx-opening' : ''}`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <span className="lx-icon lx-icon-md lx-icon-live"><Icon className="size-8" /></span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h2 className="text-title-h5 text-text-strong-950">{app.name}</h2>
+            <span className="flex items-center gap-1.5 rounded-full bg-success-lighter px-2.5 py-1 text-label-xs text-success-base">
+              <span className="size-1.5 rounded-full bg-success-base" />Active
+            </span>
+          </div>
+          <p className="mt-0.5 truncate text-label-sm text-text-sub-600">{app.tagline}</p>
+        </div>
+        {wide && <span className="hidden xl:block"><MiniScene app={app.key} /></span>}
+        <button type="button" onClick={() => onOpen()}
+          className="login-submit flex h-11 w-full items-center justify-center gap-2 rounded-xl px-6 text-label-md text-white sm:w-auto">
+          Open {app.name} <RiArrowRightLine className="size-4" />
+        </button>
+      </div>
+      <ul className={`mt-4 grid gap-2 sm:grid-cols-2 ${wide ? 'lg:grid-cols-3' : ''}`} aria-label={`Go straight to a part of the ${app.name}`}>
+        {app.areas.map((a) => {
+          const AreaIcon = a.icon
+          const allowed = !a.perm || can(a.perm)
+          const inner = (
+            <>
+              <span className="lx-area-icon"><AreaIcon className="size-[16px]" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-label-sm text-text-strong-950">{a.label}</span>
+                <span className="block truncate text-paragraph-xs text-text-sub-600">{a.line}</span>
+              </span>
+              {allowed
+                ? <RiArrowRightLine className="lx-area-go size-4 shrink-0" />
+                : <RiLockLine className="lx-area-lock size-3.5 shrink-0" aria-label="No access" />}
+            </>
+          )
+          return (
+            <li key={a.label}>
+              {allowed && a.to
+                ? <button type="button" onClick={() => onOpen(a.to)} className="lx-area group w-full">{inner}</button>
+                : <div className="lx-area lx-area-off" title="Ask your administrator for access">{inner}</div>}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
 }
 
-/** One app card in the slider. The chosen card is big and in the middle; its neighbours peek at the sides. */
-function Card({ app, offset, opening, onPick, onOpen }: { app: App; offset: number; opening: boolean; onPick: () => void; onOpen: () => void }) {
+/** A locked app: a small tile that opens its preview. */
+function SoonApp({ app, onOpen }: { app: App; onOpen: () => void }) {
   const Icon = app.icon
-  const centre = offset === 0
-  const far = Math.abs(offset) > 1
   return (
-    <div style={{ '--tint': app.tint, '--o': offset } as CSSProperties} aria-hidden={!centre}
-      className={`lx-card ${centre ? 'lx-card-on' : ''} ${far ? 'lx-card-far' : ''} ${app.live ? 'lx-live' : 'lx-soon'} ${opening ? 'lx-opening' : ''}`}
-      onClick={centre ? undefined : onPick}>
-      <div className="flex items-start justify-between gap-3">
-        <span className={`lx-icon lx-icon-lg ${app.live ? 'lx-icon-live' : 'lx-icon-tint'}`}><Icon className="size-9" /></span>
-        <div className="flex flex-col items-end gap-3">
-        {app.live ? (
-          <span className="flex items-center gap-1.5 rounded-full bg-success-lighter px-2.5 py-1 text-label-xs text-success-base">
-            <span className="size-1.5 rounded-full bg-success-base" />Active
-          </span>
-        ) : (
-          <span className="flex items-center gap-1 rounded-full bg-bg-weak-50 px-2.5 py-1 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
-            <RiLockLine className="size-3.5" />Not activated
-          </span>
-        )}
-          <MiniScene app={app.key} />
-        </div>
-      </div>
-      <h2 className="mt-3 text-title-h5 text-text-strong-950">{app.name}</h2>
-      <p className="mt-1 text-label-sm text-text-sub-600">{app.tagline}</p>
-      <p className="lx-card-body mt-3 line-clamp-2 text-paragraph-sm text-text-sub-600">{app.about}</p>
-      <div className="lx-card-body mt-auto pt-5">
-        {app.live ? (
-          <button type="button" onClick={onOpen} tabIndex={centre ? 0 : -1}
-            className="login-submit flex h-11 w-full items-center justify-center gap-2 rounded-xl text-label-md text-white">
-            Open {app.name} <RiArrowRightLine className="size-4" />
-          </button>
-        ) : (
-          <button type="button" onClick={onOpen} tabIndex={centre ? 0 : -1} className="lx-peek flex h-11 w-full items-center justify-center gap-2 rounded-xl text-label-sm">
-            <RiEyeLine className="size-4" /> Take a look inside <RiArrowRightLine className="size-4" />
-          </button>
-        )}
-      </div>
-    </div>
+    <button type="button" onClick={onOpen} style={{ '--tint': app.tint } as CSSProperties} className="lx-mini lx-soon group">
+      <span className="flex w-full items-start justify-between gap-2">
+        <span className="lx-icon lx-icon-tint lx-icon-sm"><Icon className="size-5" /></span>
+        {app.comingSoon
+          ? <span className="whitespace-nowrap rounded-full bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">Coming soon</span>
+          : <RiLockLine className="size-3.5 shrink-0 text-text-soft-400" aria-label="Not activated" />}
+      </span>
+      <span className="mt-3 block text-label-md text-text-strong-950">{app.name}</span>
+      <span className="mt-0.5 line-clamp-2 block text-paragraph-xs text-text-sub-600">{app.tagline}</span>
+      <span className="lx-mini-peek mt-auto flex items-center gap-1 pt-3 text-label-xs">
+        <RiEyeLine className="size-3.5" /> {app.comingSoon ? 'See the plan' : 'Take a look'} <RiArrowRightLine className="size-3.5" />
+      </span>
+    </button>
   )
 }
 
@@ -90,26 +115,13 @@ export function Launcher() {
   const { user, company, logout, can } = useSession()
   const { resolved, setMode } = useTheme()
   const navigate = useNavigate()
-  const [chosen, setChosen] = useState(0)
   const [opening, setOpening] = useState<string | null>(null)
-  const swipe = useRef<number | null>(null)
-  const n = APPS.length
-  const go = (step: number) => setChosen((c) => (c + step + n) % n)
-  const app = APPS[chosen]!
+  const live = APPS.filter((a) => a.live)
+  const soon = APPS.filter((a) => !a.live)
+  const mgmt = isManagement(user, can)
   const dark = resolved === 'dark'
   const full = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || ''
   const initials = full.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
-
-  // Arrow keys move the slider (not while typing anywhere).
-  useEffect(() => {
-    const key = (e: globalThis.KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.('input, textarea, select')) return
-      if (e.key === 'ArrowLeft') setChosen((c) => (c - 1 + n) % n)
-      if (e.key === 'ArrowRight') setChosen((c) => (c + 1) % n)
-    }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [n])
 
   function open(app: App, to = '/') {
     setOpening(app.key)
@@ -155,74 +167,24 @@ export function Launcher() {
           <h1 className="text-title-h4 text-text-strong-950">{greeting()}, {cap(user?.first_name || full || 'there')}</h1>
         </section>
 
-        <main className="lx-group mt-6 flex flex-1 flex-col" style={{ '--delay': '60ms' } as CSSProperties}>
-          <div className="lx-slider relative" style={{ '--tint': app.tint } as CSSProperties} role="region" aria-roledescription="carousel" aria-label="Hi-Tech apps">
-            <div className="lx-track"
-              onPointerDown={(e) => { swipe.current = e.clientX }}
-              onPointerUp={(e) => {
-                if (swipe.current === null) return
-                const dx = e.clientX - swipe.current
-                swipe.current = null
-                if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1)
-              }}>
-              {APPS.map((a, i) => (
-                <Card key={a.key} app={a} offset={offsetOf(i, chosen, n)} opening={opening === a.key}
-                  onPick={() => setChosen(i)} onOpen={() => (a.live ? open(a) : open(a, `/apps/${a.key}`))} />
-              ))}
-            </div>
-            <button type="button" onClick={() => go(-1)} aria-label="Previous app" className="lx-arrow lx-arrow-l"><RiArrowLeftSLine className="lx-arrow-icon size-8" /></button>
-            <button type="button" onClick={() => go(1)} aria-label="Next app" className="lx-arrow lx-arrow-r"><RiArrowRightSLine className="lx-arrow-icon size-8" /></button>
+        <main className="mt-6 flex flex-1 flex-col gap-6 pb-6">
+          <div className={`lx-group grid gap-4 ${mgmt ? 'lg:grid-cols-[minmax(0,1fr)_360px]' : ''}`} style={{ '--delay': '60ms' } as CSSProperties}>
+            {live.map((a) => <LiveApp key={a.key} app={a} wide={!mgmt} opening={opening === a.key} can={can} onOpen={(to) => open(a, to)} />)}
+            {mgmt && <ManagementCard />}
           </div>
-
-          <div className="mt-4 flex justify-center gap-2" role="tablist" aria-label="Choose an app">
-            {APPS.map((a, i) => (
-              <button key={a.key} type="button" role="tab" aria-selected={i === chosen} aria-label={a.name} title={a.name}
-                onClick={() => setChosen(i)} className={`lx-dot ${i === chosen ? 'lx-dot-on' : ''}`} />
-            ))}
-          </div>
-
-          {/* Details of the chosen app: what it is, then its main parts */}
-          <section key={app.key} style={{ '--tint': app.tint } as CSSProperties} className="lx-details mt-8 mb-6" aria-live="polite">
-            <div className="lx-details-label text-subheading-xs uppercase">About {app.name}</div>
-            <p className="mt-1 text-paragraph-sm text-text-strong-950">{app.about}</p>
-            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <div className="lx-details-label text-subheading-xs uppercase">Inside {app.live ? 'the ' : ''}{app.name}</div>
-              {!app.live && (
+          {soon.length > 0 && (
+            <section className="lx-group" style={{ '--delay': '120ms' } as CSSProperties} aria-labelledby="lx-soon-h">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h2 id="lx-soon-h" className="text-label-md text-text-strong-950">More for your plant</h2>
                 <span className="flex items-center gap-1 text-paragraph-xs text-text-sub-600">
-                  <RiLockLine className="size-3.5 shrink-0" /> Not switched on for your company yet. Tap any part to take a look inside.
+                  <RiLockLine className="size-3.5 shrink-0" /> Not switched on for your company yet. Tap one to take a look inside.
                 </span>
-              )}
-            </div>
-            <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {app.areas.map((a, i) => {
-                const AreaIcon = a.icon
-                const allowed = !a.perm || can(a.perm)
-                const to = app.live ? (allowed ? a.to : undefined) : `/apps/${app.key}`
-                const locked = !app.live || !allowed
-                const inner = (
-                  <>
-                    <span className="lx-area-icon"><AreaIcon className="size-[16px]" /></span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-label-sm text-text-strong-950">{a.label}</span>
-                      <span className="block truncate text-paragraph-xs text-text-sub-600">{a.line}</span>
-                    </span>
-                    {locked
-                      ? <RiLockLine className="lx-area-lock size-3.5 shrink-0" aria-label="Locked" />
-                      : <RiArrowRightLine className="lx-area-go size-4 shrink-0" />}
-                  </>
-                )
-                return (
-                  <li key={a.label} className="login-rise" style={{ '--delay': `${40 + i * 30}ms` } as CSSProperties}>
-                    {to ? (
-                      <button type="button" onClick={() => open(app, to)} className="lx-area group w-full">{inner}</button>
-                    ) : (
-                      <div className="lx-area lx-area-off" title="Ask your administrator for access">{inner}</div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+                {soon.map((a) => <SoonApp key={a.key} app={a} onOpen={() => open(a, `/apps/${a.key}`)} />)}
+              </div>
+            </section>
+          )}
         </main>
 
         <footer className="flex items-center gap-2 pb-5 text-paragraph-xs text-text-sub-600">

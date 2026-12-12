@@ -35,7 +35,8 @@ FINANCE_ROWS = 3  # cheques, and bills falling due, listed on the Finance card
 CHEQUE_LOOKAHEAD_DAYS = 30  # cheques dated within this many days are listed
 EINVOICE_LATE = timedelta(hours=1)  # a bill still without its e-invoice after this long means the automatic sending is stuck
 QUIET_DAYS = 90  # a customer who has sent nothing for this long has stopped ordering
-TARGET_WEIGHTS = (3, 2, 1)  # last month, the month before, the one before that: the month's sales target is their weighted average
+TARGET_MONTHS = 3  # the month's sales target: the average of the last 3 full months, grown by the year-on-year growth of those months
+TARGET_GROWTH_LIMITS = (Decimal("-0.5"), Decimal("1"))  # growth counted at most -50% / +100%, so one thin year cannot swing the target wildly
 # Customer parts received for job work must go back within one year (the GST rule for inputs). The Pending challan
 # report states the same limit and highlights from the same warning day; keep the two screens on these numbers.
 CHALLAN_LIMIT_DAYS = 365
@@ -123,9 +124,14 @@ def _sales(company, today):
 
 
 def _sales_target(company, today):
-    """This month's sales target, worked out so nobody has to type one in: the weighted average of the last three
-    full months, the latest counting most (TARGET_WEIGHTS). Months before the company's first bill are left out, so a
-    company that started recently is not given a target dragged down by empty months. None without any history."""
+    """This month's sales target, worked out so nobody has to type one in:
+
+        average of the last 3 full months  x  (1 + year-on-year growth)
+
+    where the growth compares those same 3 months with the same 3 months a year earlier. Months before the company's
+    first bill are left out, so a company that started recently is not given a target dragged down by empty months.
+    The growth is left at 0 when there is no full year-earlier period to compare with, and is held between -50% and
+    +100% (TARGET_GROWTH_LIMITS). None without any history."""
     from apps.sales.models import DocStatus, SalesInvoice
 
     posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
@@ -133,23 +139,34 @@ def _sales_target(company, today):
     month_start, month_end = _month_bounds(today)
     months = []
     end = month_start
-    for weight in TARGET_WEIGHTS:
+    for _ in range(TARGET_MONTHS):
         first = (end - timedelta(days=1)).replace(day=1)
         end = first
         # a month the company only started late in (first bill after its first week) would understate a normal month
         if first_bill is not None and first_bill <= first + timedelta(days=7):
-            months.append((first, weight))
+            months.append(first)
     if not months:
         return None
-    totals = {r["m"]: r["v"] or ZERO for r in posted.filter(date__gte=months[-1][0], date__lt=month_start)
+    year_back = [m.replace(year=m.year - 1) for m in months]
+    totals = {r["m"]: r["v"] or ZERO for r in posted.filter(date__gte=year_back[-1], date__lt=month_start)
               .annotate(m=TruncMonth("date")).order_by().values("m").annotate(v=Sum("grand_total"))}
-    weights = sum(w for _, w in months)
-    target = sum((totals.get(m, ZERO) * w for m, w in months), ZERO) / weights
+    recent = sum((totals.get(m, ZERO) for m in months), ZERO)
+    average = recent / len(months)
+    # Year-on-year growth only when the company was already billing for the whole of those months a year earlier.
+    last_year = sum((totals.get(m, ZERO) for m in year_back), ZERO)
+    has_last_year = len(months) == TARGET_MONTHS and first_bill <= year_back[-1] + timedelta(days=7) and last_year > 0
+    growth = (recent - last_year) / last_year if has_last_year else None
+    if growth is not None:
+        growth = min(max(growth, TARGET_GROWTH_LIMITS[0]), TARGET_GROWTH_LIMITS[1])
+    target = average * (1 + (growth or 0))
     if target <= 0:
         return None
     return {
         "value": _s(target.quantize(Decimal("1"))),
-        "months": [{"month": m.isoformat(), "value": _s(totals.get(m, ZERO)), "weight": w} for m, w in months],
+        "average": _s(average.quantize(Decimal("1"))),
+        "growth_pct": _s((growth * 100).quantize(Decimal("0.1"))) if growth is not None else None,
+        "months": [{"month": m.isoformat(), "value": _s(totals.get(m, ZERO)), "last_year": _s(totals.get(y, ZERO)) if has_last_year else None}
+                   for m, y in zip(months, year_back)],
         "day": today.day, "days_in_month": month_end.day,
     }
 
@@ -810,6 +827,94 @@ def _attention(company, has, today, sections):
 
     rows.sort(key=lambda r: (TONE_RANK[r["tone"]], PRIORITY.index(r["key"])))
     return rows
+
+
+# ---------------------------------------------------------------- management dashboard
+
+MGMT_MONTHS = 12  # months in the sales trend
+MGMT_TOP_CUSTOMERS = 5
+AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, None))  # days past due
+
+
+def _sales_months(company, today):
+    """Sales for each of the last MGMT_MONTHS months (this month so far last), with the same month a year earlier."""
+    from apps.sales.models import DocStatus, SalesInvoice
+
+    month_start, _ = _month_bounds(today)
+    firsts = []
+    m = month_start
+    for _ in range(MGMT_MONTHS):
+        firsts.append(m)
+        m = (m - timedelta(days=1)).replace(day=1)
+    firsts.reverse()
+    year_before = firsts[0].replace(year=firsts[0].year - 1)
+    totals = {r["m"]: r["v"] or ZERO for r in
+              SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, date__gte=year_before, date__lte=today)
+              .annotate(m=TruncMonth("date")).order_by().values("m").annotate(v=Sum("grand_total"))}
+    return [{"month": f.isoformat(), "value": _s(totals.get(f, ZERO)), "last_year": _s(totals.get(f.replace(year=f.year - 1), ZERO))}
+            for f in firsts]
+
+
+def _top_customers(company, start, today):
+    """The customers billed most since `start` (the financial year), with their share of all sales."""
+    from apps.sales.models import DocStatus, SalesInvoice
+
+    rows = list(SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, date__gte=start, date__lte=today)
+                .order_by().values("party_id", "party__name").annotate(v=Sum("grand_total")).order_by("-v"))
+    total = sum((r["v"] or ZERO for r in rows), ZERO)
+    return {
+        "total": _s(total), "customers": len(rows),
+        "rows": [{"party": r["party_id"], "name": r["party__name"], "value": _s(r["v"] or ZERO), "share": _pct(r["v"] or ZERO, total)}
+                 for r in rows[:MGMT_TOP_CUSTOMERS]],
+    }
+
+
+def _ageing(company, today):
+    """What customers owe, by how late it is: not yet due, then 0-30, 31-60, 61-90 and over 90 days past due."""
+    from apps.accounts.models import OpenItem
+
+    buckets = {"not_due": ZERO, **{f"{lo}_{hi or 'plus'}": ZERO for lo, hi in AGE_BUCKETS}}
+    items = OpenItem.objects.filter(company=company, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).exclude(amount=F("settled"))
+    for it in items.only("amount", "settled", "due_date"):
+        o = it.outstanding
+        if o <= 0:
+            continue  # advances and credit notes are not money owed
+        late = (today - it.due_date).days
+        if late <= 0:
+            buckets["not_due"] += o
+            continue
+        for lo, hi in AGE_BUCKETS:
+            if late >= max(lo, 1) and (hi is None or late <= hi):
+                buckets[f"{lo}_{hi or 'plus'}"] += o
+                break
+    return {k: _s(v) for k, v in buckets.items()}
+
+
+@api_view(["GET"])
+def management(request):
+    """The extra figures the management dashboard shows beside the home feed: a year of monthly sales against the year
+    before, the biggest customers this financial year, what customers owe by age, and profit from the books (this month
+    and this financial year; closing stock is not in the books, as on the Profit & loss report). Each part follows the same
+    permission as the screen it comes from."""
+    company = get_company(request)
+    has = request.user.has_perm
+    today = timezone.localdate()
+    fy_start, fy_name = _fy_start(company, today)
+    payload = {"today": today.isoformat(), "fy": {"start": fy_start.isoformat(), "name": fy_name}}
+    if has("sales.view_salesinvoice"):
+        payload["months"] = _sales_months(company, today)
+        payload["top_customers"] = _top_customers(company, fy_start, today)
+    if has("accounts.view_openitem"):
+        payload["ageing"] = _ageing(company, today)
+    if has("accounts.view_voucher"):
+        from apps.accounts.reports import profit_and_loss
+
+        month_start, _ = _month_bounds(today)
+        payload["profit"] = {}
+        for key, start in (("month", month_start), ("year", fy_start)):
+            pl = profit_and_loss(company, start, today)
+            payload["profit"][key] = {"income": pl["total_income"], "expense": pl["total_expense"], "net": pl["net_profit"]}
+    return Response(payload)
 
 
 # ---------------------------------------------------------------- endpoints

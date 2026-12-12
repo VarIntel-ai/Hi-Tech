@@ -724,8 +724,6 @@ html{scroll-padding-top:95px}
 .cf-welcome h3{font-size:28px;letter-spacing:-1px;margin:0 0 10px}
 .cf-welcome p{font-size:17px;line-height:1.7;color:var(--muted);margin:0;max-width:560px}
 .cf-grid>.cf-field.full:first-child textarea{min-height:140px}
-.fx-local{display:block;font-style:normal;font-size:13.5px;color:var(--green);font-weight:600;margin-top:4px;animation:fx-swap .5s cubic-bezier(.2,.8,.2,1)}
-.fx-local[hidden]{display:none}
 /* Process cards: a strip in the finish's own colours, cards and lists arrive in order. */
 .services-grid a{position:relative;overflow:hidden}
 .svc-band{position:absolute;left:0;top:0;right:0;height:5px;background-size:200% 100%;transform-origin:left;transition:background-position 1.2s ease}

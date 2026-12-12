@@ -237,37 +237,7 @@ if(contactForm){
 // Years in business, kept current from the 1996 founding.
 document.querySelectorAll('[data-years]').forEach(el=>el.textContent=new Date().getFullYear()-1996);
 
-// Components delivered, also shown in the visitor's own currency (approximate). Indian visitors see rupees only.
-const fxLocal=$('#fx-local');
-if(fxLocal){
- const RUPEES=91e7; // ₹91 crore
- // Fallback rates: units of each currency per rupee, approximate. Replaced by today's rate when it can be fetched.
- const FALLBACK={USD:.0112,EUR:.0096,GBP:.0084,AED:.041,SAR:.042,QAR:.041,KWD:.0034,OMR:.0043,BHD:.0042,SGD:.0145,MYR:.047,THB:.36,IDR:183,JPY:1.7,CNY:.08,KRW:15.8,AUD:.017,NZD:.019,CAD:.0155,MXN:.2,BRL:.061,ZAR:.2,NGN:16,KES:1.45,TRY:.46,RUB:.9,CHF:.0089,SEK:.105,NOK:.113,DKK:.072,PLN:.041,CZK:.24,HUF:3.9,BDT:1.37,LKR:3.3,NPR:1.6,PKR:3.1,VND:290,PHP:.65};
- const BY_REGION={US:'USD',GB:'GBP',AE:'AED',SA:'SAR',QA:'QAR',KW:'KWD',OM:'OMR',BH:'BHD',SG:'SGD',MY:'MYR',TH:'THB',ID:'IDR',JP:'JPY',CN:'CNY',KR:'KRW',AU:'AUD',NZ:'NZD',CA:'CAD',MX:'MXN',BR:'BRL',ZA:'ZAR',NG:'NGN',KE:'KES',TR:'TRY',RU:'RUB',CH:'CHF',SE:'SEK',NO:'NOK',DK:'DKK',PL:'PLN',CZ:'CZK',HU:'HUF',BD:'BDT',LK:'LKR',NP:'NPR',PK:'PKR',VN:'VND',PH:'PHP',DE:'EUR',FR:'EUR',IT:'EUR',ES:'EUR',NL:'EUR',BE:'EUR',AT:'EUR',IE:'EUR',PT:'EUR',FI:'EUR',GR:'EUR',SK:'EUR',SI:'EUR',LU:'EUR',IN:'INR'};
- const BY_ZONE={'Asia/Kolkata':'INR','Asia/Calcutta':'INR','Asia/Dubai':'AED','Asia/Riyadh':'SAR','Asia/Qatar':'QAR','Asia/Singapore':'SGD','Asia/Tokyo':'JPY','Asia/Shanghai':'CNY','Asia/Seoul':'KRW','Asia/Bangkok':'THB','Asia/Jakarta':'IDR','Asia/Kuala_Lumpur':'MYR','Asia/Dhaka':'BDT','Asia/Colombo':'LKR','Asia/Kathmandu':'NPR','Asia/Karachi':'PKR','Europe/London':'GBP','Europe/Zurich':'CHF','Europe/Istanbul':'TRY','Europe/Moscow':'RUB','Africa/Johannesburg':'ZAR','Africa/Lagos':'NGN','Africa/Nairobi':'KES','Australia/Sydney':'AUD','Australia/Melbourne':'AUD','Pacific/Auckland':'NZD','America/Sao_Paulo':'BRL','America/Mexico_City':'MXN','America/Toronto':'CAD'};
- const lang=navigator.languages?.[0]||navigator.language||'en';
- let zone='';try{zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{}
- // Time zone first: it reflects where the visitor is, while browser language is often just en-US.
- let currency=BY_ZONE[zone];
- if(!currency&&/^Europe\//.test(zone))currency='EUR';
- if(!currency&&/^America\//.test(zone))currency='USD';
- if(!currency){const region=(lang.split('-')[1]||'').toUpperCase();currency=BY_REGION[region];}
- const show=rate=>{
-  if(!rate)return;
-  let text;try{text=new Intl.NumberFormat(lang,{style:'currency',currency,notation:'compact',maximumFractionDigits:RUPEES*rate>=1e10?0:1,currencyDisplay:'narrowSymbol'}).format(RUPEES*rate);}catch{return;}
-  fxLocal.textContent=`≈ ${text}+${text.includes(currency)?'':' '+currency}`;
-  fxLocal.title=`Approximate conversion of ₹91 crore at a recent exchange rate.`;
-  fxLocal.hidden=false;
- };
- if(currency&&currency!=='INR'){
-  let cached=null;try{cached=JSON.parse(sessionStorage.getItem('ht-fx')||'null');}catch{}
-  if(cached&&cached.c===currency)show(cached.r);
-  else{
-   show(FALLBACK[currency]);
-   fetch('https://open.er-api.com/v6/latest/INR').then(r=>r.json()).then(d=>{const r=d?.rates?.[currency];if(r){show(r);try{sessionStorage.setItem('ht-fx',JSON.stringify({c:currency,r}));}catch{}}}).catch(()=>{});
-  }
- }
-}
+// All figures are in Indian rupees and the Indian number system (lakh, crore) only; no conversion to other currencies.
 
 // Quality lab: question tabs, order flow that plays once in view, instrument filter.
 const qlTabs=[...document.querySelectorAll('.ql-tabs [role="tab"]')];

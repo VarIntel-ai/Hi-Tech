@@ -1069,3 +1069,9 @@ html,body{overflow-x:clip}
 .hero-part:focus-visible{outline:3px solid #2f9d68;outline-offset:6px;border-radius:24px}
 .hero-art:hover .hero-part{transform:rotate(-23deg)}
 @media(prefers-reduced-motion:reduce){.hero-part{cursor:default}}
+
+/* Hero washer in 3D (hero3d.js). The flat drawing stays underneath as the fallback. */
+.hero-gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+.gl-on .hero-part{transform:none!important;filter:none;touch-action:none}
+.gl-on .hero-part .hero-spin{display:none}
+.gl-on .hero-part::after{content:'';position:absolute;left:22%;right:22%;bottom:4%;height:12%;border-radius:50%;background:radial-gradient(closest-side,#2c4a3b33,#2c4a3b00);z-index:-1;pointer-events:none}

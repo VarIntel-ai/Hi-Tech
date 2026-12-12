@@ -401,6 +401,8 @@ export interface PendingOrderLine {
   balance_qty: Decimal
   rate: Decimal
   discount_pct: Decimal
+  /** Open order (qty 0): no quantity limit, so balance_qty means nothing. */
+  open_ended: boolean
 }
 
 export interface Preview {

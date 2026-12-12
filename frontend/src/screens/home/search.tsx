@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom'
 import * as Kbd from '../../alignui/kbd'
 import { api, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { SlideText } from '../../components/SlideText'
 import { cn, useDebounced } from '../../components/ui'
 import { MENU } from '../../menu'
 import type { SearchHit } from './types'
@@ -117,8 +118,8 @@ export function GlobalSearch({ className }: { className?: string }) {
                   className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors', index === active ? 'bg-bg-weak-50' : 'hover:bg-bg-weak-50')}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-label-sm text-text-strong-950">{hit.label}</div>
-                    {hit.sub && <div className="truncate text-paragraph-sm text-text-sub-600">{hit.sub}</div>}
+                    <SlideText className="text-label-sm text-text-strong-950">{hit.label}</SlideText>
+                    {hit.sub && <SlideText className="text-paragraph-sm text-text-sub-600">{hit.sub}</SlideText>}
                   </div>
                   {index === active ? <RiCornerDownLeftLine className="size-4 shrink-0 text-text-soft-400" /> : <RiArrowRightUpLine className="size-4 shrink-0 text-text-disabled-300" />}
                 </button>

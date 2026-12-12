@@ -1177,6 +1177,23 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
   outline: 2px solid var(--primary-base); outline-offset: -2px;
 }
 
+/* Long text in dropdown rows: cut with "…", slides left to show the rest while the row is active (SlideText.tsx). */
+.slide-text { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.slide-text-in { white-space: nowrap; }
+[role='option']:is(:hover, [aria-selected='true'], [data-highlighted]) .slide-text[data-long] { text-overflow: clip; }
+[role='option']:is(:hover, [aria-selected='true'], [data-highlighted]) .slide-text[data-long] > .slide-text-in {
+  display: inline-block;
+  animation: slide-text var(--slide-time, 4s) ease-in-out 0.4s infinite;
+}
+@keyframes slide-text {
+  0%, 15% { transform: translateX(0); }
+  55%, 75% { transform: translateX(var(--slide, 0px)); }
+  100% { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [role='option'] .slide-text-in { animation: none !important; }
+  [role='option']:is(:hover, [aria-selected='true'], [data-highlighted]) .slide-text[data-long] { white-space: normal; }
+}
 /* Launcher grid: the live app as a wide card, the locked apps as small tiles, all on one screen */
 .lx-hero {
   border-radius: 24px; padding: 22px 24px; background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(10px);

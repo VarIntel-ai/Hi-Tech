@@ -26,6 +26,7 @@ import * as ABadge from '../alignui/status-badge'
 import * as Textarea from '../alignui/textarea'
 import * as Tooltip from '../alignui/tooltip'
 import { cn } from '../alignui/utils/cn'
+import { SlideText } from './SlideText'
 import { ApiError } from '../api/client'
 
 export { cn }
@@ -278,7 +279,7 @@ export function Select({ options, value, onChange, placeholder, disabled, size =
         {placeholder !== undefined && <ASelect.Item value={NONE}>{placeholder}</ASelect.Item>}
         {options.map((o) => (
           <ASelect.Item key={o.value} value={String(o.value)}>
-            {o.label}
+            <SlideText className="flex-1">{o.label}</SlideText>
           </ASelect.Item>
         ))}
       </ASelect.Content>

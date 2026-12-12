@@ -68,7 +68,7 @@ class DraftOnlyMixin:
         copies = self.request.query_params.get("copies")
         copy_list = None
         if copies == "1":
-            copy_list = ["ORIGINAL FOR BUYER"] if isinstance(doc, SalesInvoice) else ["ORIGINAL"]
+            copy_list = ["ORIGINAL FOR RECIPIENT"] if isinstance(doc, SalesInvoice) else ["ORIGINAL"]
         response = HttpResponse(pdf.render(doc, copy_list), content_type="application/pdf")
         response["Content-Disposition"] = f'inline; filename="{filename}.pdf"'
         return response
@@ -100,7 +100,10 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
-        """Open order lines with a balance to invoice, for 'fill from order' on the invoice screen."""
+        """Open order lines with a balance to invoice, plus open-ended lines (qty 0, no limit).
+
+        Used by 'fill from order' on the invoice screen and by the gate entry.
+        """
         party = request.query_params.get("party")
         lines = CustomerOrderLine.objects.filter(
             order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
@@ -109,14 +112,16 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
             lines = lines.filter(order__party_id=party)
         rows = []
         for line in lines.order_by("order__date", "line_no"):
-            balance = line.qty - line.invoiced_qty()
-            if balance > 0:
+            open_ended = line.is_open_ended
+            balance = Decimal(0) if open_ended else line.qty - line.invoiced_qty()
+            if open_ended or balance > 0:
                 rows.append({
                     "order_line": line.pk, "order": line.order_id, "order_number": line.order.number,
                     "order_date": line.order.date, "customer_po_no": line.order.customer_po_no,
                     "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
                     "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                     "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,
+                    "open_ended": open_ended,
                 })
         return Response(rows)
 
@@ -202,7 +207,7 @@ def send_invoice_email(invoice, recipients, user=None):
         ),
         to=recipients,
     )
-    message.attach(f"Invoice-{invoice.number.replace('/', '-')}.pdf", pdf.render(invoice, ["ORIGINAL FOR BUYER"]), "application/pdf")
+    message.attach(f"Invoice-{invoice.number.replace('/', '-')}.pdf", pdf.render(invoice, ["ORIGINAL FOR RECIPIENT"]), "application/pdf")
     message.send()
     invoice.emailed_at = timezone.now()
     invoice.save(update_fields=["emailed_at"])

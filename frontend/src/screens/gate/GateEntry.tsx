@@ -344,7 +344,7 @@ export function GateEntryEditor() {
                           <Td muted className="whitespace-nowrap">{date(row.order_date)}</Td>
                           <Td strong>{row.item_code}</Td>
                           <Td>{row.item_name}</Td>
-                          <Td align="right" className="tabular-nums">{qty(row.balance_qty)}</Td>
+                          <Td align="right" className="tabular-nums">{row.open_ended ? <span className="text-text-sub-600">Open order</span> : qty(row.balance_qty)}</Td>
                           <Td align="right" className="tabular-nums">{money(row.rate)}</Td>
                           <Td align="right">
                             <TextInput aria-label={`Challan quantity for ${row.item_code}`} size="xsmall" align="right" className="ml-auto w-28" type="number" step="any"

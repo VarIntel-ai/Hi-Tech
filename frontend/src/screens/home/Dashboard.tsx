@@ -23,7 +23,8 @@ import { useSession } from '../../auth/session'
 import { Reveal, Skeleton } from '../../components/motion'
 import { Button, ButtonLink, cn, ErrorBanner, Select } from '../../components/ui'
 import { today as localToday } from '../../format'
-import { HomeAccess, sectionOrder, useHomeCan, usePreview, type PreviewRole, type SectionKey } from './access'
+import { HomeAccess, sectionOrder, useBillingFirst, useHomeCan, usePreview, type PreviewRole, type SectionKey } from './access'
+import { BillingDesk } from './billing'
 import { DayBars, Meter } from './pieces'
 import { financeIdle, isFresh, jobworkIdle, nothingShown, productionIdle, quietRows, salesIdle, stockIdle, customersIdle, type QuietRow } from './quiet'
 import { GlobalSearch } from './search'
@@ -174,9 +175,13 @@ function Headline({ items }: { items: AttentionItem[] }) {
 
 /* ------------------------------------------------------------------------ board */
 
+/** "Needs attention" rows the billing desk already shows as tiles; on the desk's own page they are not said twice. */
+const ON_THE_DESK = new Set(['draft_invoices', 'packed_unbilled', 'einvoice_failed', 'einvoice_late'])
+
 function Board({ d }: { d: HomeData }) {
-  const live = d.attention.filter((i) => i.count > 0)
   const preview = usePreview()
+  const billingFirst = useBillingFirst() && Boolean(d.billing)
+  const live = d.attention.filter((i) => i.count > 0 && !(billingFirst && ON_THE_DESK.has(i.key)))
 
   if (nothingShown(d) && live.length === 0) {
     return (
@@ -207,18 +212,21 @@ function Board({ d }: { d: HomeData }) {
 
   // The headline: sales by day for whoever sees sales, else what the shop floor processed each day.
   const madeIsHero = !d.sales && Boolean(production)
-  const hero = sales ? <SalesHero sales={sales} today={d.today} /> : madeIsHero && production ? <MadeHero production={production} today={d.today} /> : null
+  // The billing desk's own page opens on the desk, which has the day's bills, so the month's sales are not drawn again.
+  const hero = billingFirst ? null : sales ? <SalesHero sales={sales} today={d.today} /> : madeIsHero && production ? <MadeHero production={production} today={d.today} /> : null
   const plant = Boolean(jobwork || production)
   // Below the headline the sections come in the order most useful to the role (money first for accounts, and so on).
   const sections: Partial<Record<SectionKey, ReactNode>> = {
     money: finance ? <MoneySection f={finance} today={d.today} /> : null,
     plant: plant ? <PlantSection jw={jobwork} production={production} today={d.today} showProcessed={!(madeIsHero && !jobwork)} /> : null,
     watch: stock || customers ? <WatchSection stock={stock} customers={customers} /> : null,
+    billing: d.billing && !billingFirst ? <BillingDesk b={d.billing} today={d.today} /> : null,
   }
   const lower = sectionOrder(preview?.name).flatMap((key) => (sections[key] ? [[key, sections[key]] as const] : []))
 
   return (
     <div className="dash-stack">
+      {billingFirst && d.billing && <Reveal><BillingDesk b={d.billing} today={d.today} /></Reveal>}
       {/* Read top to bottom: how the business is doing and what to do now; then money, the plant, what to keep an eye on. */}
       {(hero || live.length > 0) && (
         <Reveal className="dash-row">

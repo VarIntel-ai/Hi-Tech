@@ -221,6 +221,20 @@ export interface HomeData {
   stock?: StockSection
   customers?: CustomersSection
   finance?: FinanceSection
+  billing?: BillingSection
+}
+
+/** The billing desk: bills made, and what is waiting for the person who makes them. Sent to whoever may make bills. */
+export interface BillingSection {
+  today: { value: string; count: number; mine: number }
+  last_day: { date: string; value: string; count: number } | null
+  month: { value: string; count: number }
+  daily: { date: string; value: string; count: number }[]
+  drafts: { count: number; rows: { id: number; date: string; party: string; value: string; updated_at: string }[] }
+  packed: { count: number; customers: number; rows: { id: number; number: string; date: string; party: string; lines: number; qty: string }[] }
+  recent: { id: number; number: string; date: string; party: string; value: string; job_work: boolean; einvoice: string | null; ewb: boolean }[]
+  einvoice?: { failed: number; waiting: number; late: number; done_today: number }
+  ewb_missing?: number
 }
 
 /** The month in money: who paid (and for which bills), what was paid out, cheques coming up, bills falling due. */

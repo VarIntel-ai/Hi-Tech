@@ -35,6 +35,8 @@ export interface App {
   name: string
   icon: IconType
   tint: string // r g b
+  /** A lighter step of the same colour for dark mode, where the tint is also used for text. */
+  tintDark?: string
   live?: boolean
   /** Not built yet: the tile says "Coming soon" and its page shows what is planned, not sample data. */
   comingSoon?: boolean
@@ -44,7 +46,7 @@ export interface App {
    *  has the right); on a locked app each carries a small lock and opens the preview. */
   areas: { label: string; line: string; icon: IconType; to?: string; perm?: string }[]
   /** The app's own menu, shown down the left of its preview. */
-  menu?: { label: string; icon: IconType }[]
+  menu?: { label: string; icon: IconType; open?: boolean }[]
 }
 
 export const APPS: App[] = [
@@ -137,20 +139,21 @@ export const APPS: App[] = [
     ],
   },
   {
-    key: 'hangers', name: 'Hanger Watch', icon: RiWebcamLine, tint: '205 60 110',
+    key: 'hangers', name: 'Hanger Watch', icon: RiWebcamLine, tint: '36 102 79', tintDark: '108 184 148', // Hi-Tech plating green
     tagline: 'Are your workers loading and dipping right?',
-    about: 'A camera on the plating line checks every row: are all 6 hangers loaded, and does it stay 5 minutes in each '
-      + 'tank? You see how each shift did and which workers are doing well or need a word.',
+    about: 'A camera on the plating line checks every row: are all the hangers loaded, how long did loading take, and does it '
+      + 'stay the right time in each tank? You see how each of your shifts did and which workers are doing well or need a word.',
     areas: [
       { label: 'Shift scores', line: 'Morning, evening and night', icon: RiTimerLine },
       { label: 'Workers', line: 'Who is doing well, who needs a word', icon: RiUserStarLine },
       { label: 'The line now', line: 'Every row, every tank', icon: RiWebcamLine },
       { label: 'Missing hangers', line: 'Rows not fully loaded', icon: RiStackLine },
+      { label: 'Loading time', line: 'How long each row takes to load', icon: RiTimerLine },
       { label: 'Time in tank', line: 'Taken out early or left too long', icon: RiAlarmWarningLine },
       { label: 'Daily report', line: 'Sent to you every evening', icon: RiFileChart2Line },
     ],
     menu: [
-      { label: 'Today', icon: RiDashboardLine }, { label: 'Shifts', icon: RiTimerLine }, { label: 'Workers', icon: RiUserStarLine },
+      { label: 'Today', icon: RiDashboardLine }, { label: 'Shifts', icon: RiTimerLine, open: true }, { label: 'Workers', icon: RiUserStarLine },
       { label: 'The line now', icon: RiWebcamLine }, { label: 'Mistakes', icon: RiAlarmWarningLine }, { label: 'Reports', icon: RiFileChart2Line },
     ],
   },

@@ -43,10 +43,10 @@ export function usePreview() {
  * The order of the lower sections for each role, most useful first (Sales and "Needs attention" always lead).
  * Roles not named here keep the default order.
  */
-export type SectionKey = 'money' | 'plant' | 'watch'
-const DEFAULT_ORDER: SectionKey[] = ['money', 'plant', 'watch']
+export type SectionKey = 'money' | 'plant' | 'watch' | 'billing'
+const DEFAULT_ORDER: SectionKey[] = ['money', 'plant', 'billing', 'watch']
 const ROLE_ORDER: Record<string, SectionKey[]> = {
-  'Accounts manager': ['money', 'watch', 'plant'],
+  'Accounts manager': ['money', 'billing', 'watch', 'plant'],
   'Billing clerk': ['money', 'plant', 'watch'],
   Production: ['plant', 'watch', 'money'],
   'Production head': ['plant', 'watch', 'money'],
@@ -58,5 +58,15 @@ const ROLE_ORDER: Record<string, SectionKey[]> = {
 }
 
 export function sectionOrder(roleName: string | null | undefined): SectionKey[] {
-  return (roleName && ROLE_ORDER[roleName]) || DEFAULT_ORDER
+  const order = (roleName && ROLE_ORDER[roleName]) || DEFAULT_ORDER
+  return order.includes('billing') ? order : [...order, 'billing']
+}
+
+/**
+ * Whether the home screen is the billing desk: someone who makes bills and does not keep the books (the Billing clerk).
+ * Their page opens on the desk instead of the month's sales; everyone else who may bill finds the desk further down.
+ */
+export function useBillingFirst() {
+  const can = useHomeCan()
+  return can('sales.add_salesinvoice') && !can('accounts.view_voucher')
 }

@@ -64,11 +64,13 @@ export function quietRows(d: HomeData): QuietRow[] {
 }
 
 /** True when the user may see none of the page's sections (only, perhaps, the attention list). */
-export const nothingShown = (d: HomeData) => !d.sales && !d.jobwork && !d.production && !d.stock && !d.customers && !d.finance
+export const nothingShown = (d: HomeData) => !d.sales && !d.jobwork && !d.production && !d.stock && !d.customers && !d.finance && !d.billing
 
 /** A company that has not started: every section the user may see is quiet, none brings good news, and nothing needs doing. */
 export function isFresh(d: HomeData) {
   if (nothingShown(d) || d.attention.some((i) => i.count > 0)) return false
+  const b = d.billing
+  if (b && (b.recent.length || b.drafts.count || b.packed.count)) return false
   const sections = [d.sales, d.finance, d.jobwork, d.production, d.stock, d.customers].filter(Boolean).length
   const rows = quietRows(d)
   return rows.length === sections && rows.every((r) => !r.good)

@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from django.contrib.auth.models import Group
 from django.core.cache import cache
-from django.db.models import Count, DecimalField, F, Max, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view
@@ -693,6 +693,75 @@ PRIORITY = [
 ]
 
 
+BILLING_DAYS = 14  # days in the billing desk's bills-per-day chart
+BILLING_ROWS = 6  # bills, drafts and packing lists listed on the billing desk
+EWB_LOOKBACK_DAYS = 7  # bills of the last week that still have no e-way bill
+
+
+def _billing(company, today, user, has):
+    """The billing desk: what the person who makes the bills does today, and what is waiting for them."""
+    from apps.despatch.services import billable_packing_lines
+    from apps.gst.models import EInvoice, EwayBill
+    from apps.sales.models import DocStatus, SalesInvoice
+    from apps.sales.services import without_eway_bill
+
+    invoices = SalesInvoice.objects.filter(company=company)
+    posted = invoices.filter(status=DocStatus.POSTED)
+    start = today - timedelta(days=BILLING_DAYS - 1)
+    by_day = {r["date"]: (r["v"] or ZERO, r["n"]) for r in
+              posted.filter(date__gte=start, date__lte=today).order_by().values("date").annotate(v=Sum("grand_total"), n=Count("id"))}
+    today_v, today_n = by_day.get(today, (ZERO, 0))
+    last = _last_day(by_day, today)
+    month_start, _ = _month_bounds(today)
+    # One query for the month, the bills this person posted today and the drafts waiting.
+    in_month = Q(status=DocStatus.POSTED, date__gte=month_start, date__lte=today)
+    mine_today = Q(status=DocStatus.POSTED, posted_by=user, posted_at__date=today) if user and user.is_authenticated else Q(pk__in=[])
+    totals = invoices.aggregate(v=Sum("grand_total", filter=in_month), n=Count("id", filter=in_month),
+                                mine=Count("id", filter=mine_today), drafts=Count("id", filter=Q(status=DocStatus.DRAFT)))
+
+    def bill(inv):
+        e = getattr(inv, "einvoice", None)
+        return {"id": inv.pk, "number": inv.number, "date": inv.date.isoformat(), "party": inv.bill_name or inv.party.name,
+                "value": _s(inv.grand_total), "job_work": inv.job_work,
+                "einvoice": e.status if e else None, "ewb": bool(e and e.ewb_no and not e.ewb_cancelled_at) or inv.has_ewb}
+
+    live_ewb = EwayBill.objects.filter(status=EwayBill.Status.GENERATED, cancelled_at__isnull=True, invoice_id=OuterRef("pk"))
+    recent = (posted.select_related("party", "einvoice").annotate(has_ewb=Exists(live_ewb))
+              .order_by("-posted_at", "-id")[:BILLING_ROWS])
+    drafts_qs = invoices.filter(status=DocStatus.DRAFT).select_related("party").order_by("-updated_at")
+    drafts = [{"id": i.pk, "date": i.date.isoformat(), "party": i.bill_name or i.party.name, "value": _s(i.grand_total),
+               "updated_at": i.updated_at.isoformat()} for i in drafts_qs[:BILLING_ROWS]]
+
+    packed = (billable_packing_lines(company).order_by()
+              .values("packing_list_id", "packing_list__number", "packing_list__date", "packing_list__party__name")
+              .annotate(lines=Count("id"), qty=Sum("qty")).order_by("packing_list__date", "packing_list_id"))
+    packed = list(packed)
+
+    payload = {
+        "today": {"value": _s(today_v), "count": today_n, "mine": totals["mine"]},
+        "last_day": {"date": last.isoformat(), "value": _s(by_day[last][0]), "count": by_day[last][1]} if last else None,
+        "month": {"value": _s(totals["v"] or ZERO), "count": totals["n"]},
+        "daily": [{"date": (start + timedelta(days=i)).isoformat(), "value": _s(by_day.get(start + timedelta(days=i), (ZERO, 0))[0]),
+                   "count": by_day.get(start + timedelta(days=i), (ZERO, 0))[1]} for i in range(BILLING_DAYS)],
+        "drafts": {"count": totals["drafts"], "rows": drafts},
+        "packed": {"count": len(packed), "customers": len({p["packing_list__party__name"] for p in packed}),
+                   "rows": [{"id": p["packing_list_id"], "number": p["packing_list__number"], "date": p["packing_list__date"].isoformat(),
+                             "party": p["packing_list__party__name"], "lines": p["lines"], "qty": _s(p["qty"] or ZERO)} for p in packed[:BILLING_ROWS]]},
+        "recent": [bill(i) for i in recent],
+    }
+    if has("gst.view_einvoice"):
+        pending = Q(status=EInvoice.Status.PENDING)
+        payload["einvoice"] = EInvoice.objects.filter(company=company).aggregate(
+            failed=Count("id", filter=Q(status=EInvoice.Status.FAILED)),
+            waiting=Count("id", filter=pending),
+            late=Count("id", filter=pending & Q(created_at__lt=timezone.now() - EINVOICE_LATE)),
+            done_today=Count("id", filter=Q(status=EInvoice.Status.GENERATED, ack_date__date=today)),
+        )
+    if has("gst.view_ewaybill"):
+        payload["ewb_missing"] = without_eway_bill(posted.filter(date__gte=today - timedelta(days=EWB_LOOKBACK_DAYS))).count()
+    return payload
+
+
 def _attention(company, has, today, sections):
     """Things that need a decision or an action today, most pressing first. Each row links to the screen where it is done.
 
@@ -972,6 +1041,8 @@ def home(request):
         payload["stock"] = _stock(company)
     if has("sales.view_salesinvoice"):
         payload["customers"] = _customers(company, today)
+    if has("sales.add_salesinvoice"):
+        payload["billing"] = _billing(company, today, request.user, has)
     payload["attention"] = _attention(company, has, today, payload)
     return Response(payload)
 

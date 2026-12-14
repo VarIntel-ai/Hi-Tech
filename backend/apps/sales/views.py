@@ -131,8 +131,8 @@ class TransportInput(serializers.ModelSerializer):
 
     class Meta:
         model = SalesInvoice
-        fields = list(services.TRANSPORT_FIELDS)
-        extra_kwargs = {f: {"required": False} for f in services.TRANSPORT_FIELDS}
+        fields = [*services.TRANSPORT_FIELDS, "dispatch_plant", "ship_to"]
+        extra_kwargs = {f: {"required": False} for f in [*services.TRANSPORT_FIELDS, "dispatch_plant", "ship_to"]}
 
     def validate_distance_km(self, value):
         if value > 4000:
@@ -156,7 +156,7 @@ class TransportInput(serializers.ModelSerializer):
 class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesInvoice.objects.select_related(
         "party", "series", "location", "place_of_supply", "order", "einvoice"
-    ).prefetch_related("lines__item")
+    ).prefetch_related("lines__item", "eway_bills")
     serializer_class = SalesInvoiceSerializer
     filterset_class = InvoiceFilter
     search_fields = ["number", "bill_name", "bill_gstin", "customer_po_no", "vehicle_no"]
@@ -167,6 +167,20 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         require_perm(request, "sales.post_salesinvoice")
         invoice = services.post_invoice(self.get_object(), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="eway-bill")
+    def eway_bill(self, request, pk=None):
+        """Generate the e-way bill from the saved transport details."""
+        require_perm(request, "gst.manage_ewaybill")
+        services.make_eway_bill(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
+
+    @action(detail=True, methods=["post"])
+    def einvoice(self, request, pk=None):
+        """Ask for the IRN of a posted bill that has none yet (e.g. e-invoicing was switched on later)."""
+        require_perm(request, "gst.retry_einvoice")
+        services.start_einvoice(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
 
     @action(detail=True, methods=["post"])
     def transport(self, request, pk=None):
@@ -263,6 +277,8 @@ class PreviewInput(serializers.Serializer):
     ship_to = serializers.IntegerField(required=False, allow_null=True)
     place_of_supply = serializers.IntegerField(required=False, allow_null=True)
     invoice_type = serializers.CharField(required=False, allow_blank=True)
+    job_work = serializers.BooleanField(required=False, default=False)
+    location = serializers.IntegerField(required=False, allow_null=True)
     freight_amount = serializers.DecimalField(max_digits=14, decimal_places=2, default=Decimal(0))
     tcs_rate = serializers.DecimalField(max_digits=5, decimal_places=3, default=Decimal(0))
     lines = PreviewLine(many=True)
@@ -276,10 +292,9 @@ def preview_totals(company, data):
     invoice_type = d.get("invoice_type") or services.default_invoice_type(party)
     if d.get("place_of_supply"):
         pos = State.objects.get(pk=d["place_of_supply"])
-    elif d.get("ship_to"):
-        pos = PartyAddress.objects.get(company=company, pk=d["ship_to"]).state
     else:
-        pos = party.state
+        ship_to = PartyAddress.objects.get(company=company, pk=d["ship_to"]) if d.get("ship_to") else None
+        pos = services.auto_place_of_supply(party, ship_to, invoice_type, d.get("job_work", False))
     items = {i.pk: i for i in Item.objects.filter(company=company, pk__in=[l["item"] for l in d["lines"]]).select_related("hsn", "uom")}
     inputs, info = [], []
     for line in d["lines"]:
@@ -289,7 +304,11 @@ def preview_totals(company, data):
         rate = item.hsn.rate_on(d["date"])
         inputs.append(tax.LineIn(line["qty"], line["rate"], rate.gst_rate, line["discount_pct"], rate.cess_rate))
         info.append({"hsn_code": item.hsn.code, "uqc": item.uom.gst_uqc, "gst_rate": str(rate.gst_rate), "cess_rate": str(rate.cess_rate)})
-    kind = tax.supply_kind(company.state.code, pos.code, invoice_type)
+    from apps.core.seller import seller_for
+    from apps.masters.models import Location
+
+    location = Location.objects.select_related("plant__state").filter(company=company, pk=d.get("location")).first() if d.get("location") else None
+    kind = tax.supply_kind(seller_for(company, location).state.code, pos.code, invoice_type)
     t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice)
     return {
         "invoice_type": invoice_type,

@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useSession } from './auth/session'
 import { Card, Loading } from './components/ui'
 import { Shell } from './components/Shell'
@@ -19,7 +19,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -70,6 +70,9 @@ export default function App() {
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />
         <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/plants" element={<PlantScreen />} />
+        <Route path="masters/transporters" element={<TransporterScreen />} />
+        <Route path="masters/vehicles" element={<VehicleScreen />} />
         <Route path="masters/ledgers" element={<LedgerScreen />} />
         <Route path="gate/entries" element={<GateEntryList />} />
         <Route path="gate/entries/:id" element={<GateEntryEditor />} />
@@ -100,7 +103,8 @@ export default function App() {
         <Route path="sales/orders" element={<OrderList />} />
         <Route path="sales/orders/:id" element={<OrderEditor />} />
         <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
-        <Route path="sales/invoices/:id" element={<InvoiceEditor />} />
+        {/* The stage (bill / transport / irn) and the transport page are part of the address, so a refresh stays there. */}
+        <Route path="sales/invoices/:id/:stage?/:page?" element={<InvoiceEditorFor />} />
         <Route path="sales/notes" element={<DocumentList kind="notes" />} />
         <Route path="sales/notes/:id" element={<NoteEditor />} />
         <Route path="despatch/schedules" element={<ScheduleList />} />
@@ -166,4 +170,10 @@ export default function App() {
       </Route>
     </Routes>
   )
+}
+
+/** A fresh editor for each bill: opening "New" from another bill starts empty instead of keeping that bill. */
+function InvoiceEditorFor() {
+  const { id } = useParams()
+  return <InvoiceEditor key={id} />
 }

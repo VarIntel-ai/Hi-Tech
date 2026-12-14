@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 
-from .models import Hsn, HsnRate, Item, Location, Party, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, HsnRate, Item, Location, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 
 class UomSerializer(CompanyScopedSerializer):
@@ -121,10 +121,36 @@ def hsn_used_until(hsn):
     return max(dates) if dates else None
 
 
+class PlantSerializer(CompanyScopedSerializer):
+    state_name = serializers.CharField(source="state.name", read_only=True)
+    # The GSTIN bills from this plant go out under: its own, or the company's.
+    seller_gstin = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Plant
+        fields = ["id", "code", "name", "gstin", "legal_name", "address1", "address2", "city", "state", "state_name",
+                  "pincode", "phone", "is_active", "seller_gstin"]
+
+    def validate_gstin(self, value):
+        return (value or "").strip().upper()
+
+    def get_seller_gstin(self, obj):
+        return obj.gstin or obj.company.gstin
+
+
 class LocationSerializer(CompanyScopedSerializer):
+    plant_code = serializers.CharField(source="plant.code", read_only=True, default="")
+    # The GSTIN bills sent from this store go out under, so the bill can offer the right series.
+    seller_gstin = serializers.SerializerMethodField()
+
     class Meta:
         model = Location
-        fields = ["id", "code", "name", "is_active", "address1", "city", "state", "pincode"]
+        fields = ["id", "code", "name", "is_active", "plant", "plant_code", "address1", "city", "state", "pincode", "seller_gstin"]
+
+    def get_seller_gstin(self, obj):
+        from apps.core.seller import seller_for
+
+        return seller_for(obj.company, obj).gstin
 
 
 class ItemSerializer(CompanyScopedSerializer):
@@ -270,3 +296,27 @@ class PartyItemSerializer(CompanyScopedSerializer):
             "id", "party", "party_name", "item", "item_code", "item_name", "customer_item_code",
             "customer_item_name", "rate", "discount_pct", "valid_from",
         ]
+
+
+class TransporterSerializer(CompanyScopedSerializer):
+    class Meta:
+        model = Transporter
+        fields = ["id", "code", "name", "transporter_id", "phone", "is_active"]
+
+    def validate_transporter_id(self, value):
+        return (value or "").strip().upper()
+
+
+class VehicleSerializer(CompanyScopedSerializer):
+    transporter_name = serializers.CharField(source="transporter.name", read_only=True, default="")
+    transporter_gstin = serializers.CharField(source="transporter.transporter_id", read_only=True, default="")
+
+    class Meta:
+        model = Vehicle
+        fields = ["id", "vehicle_no", "vehicle_type", "transporter", "transporter_name", "transporter_gstin",
+                  "driver_name", "driver_mobile", "is_active"]
+
+    def validate_vehicle_no(self, value):
+        from .models import clean_vehicle_no
+
+        return clean_vehicle_no(value)

@@ -19,6 +19,7 @@ from apps.accounts.models import LedgerAccount, OpenItem, Voucher
 from apps.accounts.services import cancel_open_items, cancel_voucher, create_voucher, open_item_for
 from apps.core import audit
 from apps.core.models import DocType, FinancialYear, NumberSeries
+from apps.core.seller import seller_for, seller_of
 from apps.inventory.models import StockMovement, stock_on_hand
 from apps.masters.models import Party, PartyItem
 
@@ -148,23 +149,37 @@ def _address(obj):
     return ", ".join(p for p in parts if p)[:300]
 
 
+def fill_seller(doc):
+    """A draft follows its store's plant (or the invoice it corrects); posting freezes the GSTIN."""
+    against = getattr(doc, "against_invoice", None)
+    doc.seller_gstin = against.seller_gstin if against is not None and against.seller_gstin \
+        else seller_for(doc.company, getattr(doc, "location", None)).gstin
+
+
 def fill_buyer(doc):
+    if doc.status == DocStatus.DRAFT:
+        fill_seller(doc)
     party = doc.party
     doc.bill_name = party.name
     doc.bill_gstin = party.gstin
     doc.bill_address = _address(party)
     doc.bill_state = party.state
     if doc.place_of_supply_id is None:
-        ship_to = getattr(doc, "ship_to", None)
-        if doc.invoice_type in (InvoiceType.EXPORT_WITH_PAY, InvoiceType.EXPORT_WITHOUT_PAY):
-            from apps.core.models import State
+        doc.place_of_supply = auto_place_of_supply(
+            party, getattr(doc, "ship_to", None), doc.invoice_type, getattr(doc, "job_work", False)
+        )
 
-            doc.place_of_supply = State.objects.filter(code="96").first() or party.state
-        elif getattr(doc, "job_work", False):
-            # Job work is a service: the place of supply is where the customer is registered, not where the parts go.
-            doc.place_of_supply = party.state
-        else:
-            doc.place_of_supply = ship_to.state if ship_to else party.state
+
+def auto_place_of_supply(party, ship_to, invoice_type, job_work):
+    """Place of supply when none is chosen by hand. Used both when saving and for the live preview."""
+    if invoice_type in (InvoiceType.EXPORT_WITH_PAY, InvoiceType.EXPORT_WITHOUT_PAY):
+        from apps.core.models import State
+
+        return State.objects.filter(code="96").first() or party.state
+    if job_work:
+        # Job work is a service: the place of supply is where the customer is registered, not where the parts go.
+        return party.state
+    return ship_to.state if ship_to else party.state
 
 
 def recalculate(doc):
@@ -192,7 +207,8 @@ def recalculate(doc):
                 line.customer_item_code = entry.customer_item_code
         inputs.append(tax.LineIn(line.qty, line.rate, line.gst_rate, line.discount_pct, line.cess_rate))
 
-    kind = tax.supply_kind(doc.company.state.code, doc.place_of_supply.code, doc.invoice_type)
+    # CGST + SGST or IGST: the seller's state (the plant's, when it has its own GSTIN) against the place of supply.
+    kind = tax.supply_kind(seller_of(doc).state.code, doc.place_of_supply.code, doc.invoice_type)
     is_invoice = isinstance(doc, SalesInvoice)
     totals = tax.compute_document(
         inputs,
@@ -228,6 +244,11 @@ def _validate_common(doc, doc_type):
         doc.series = NumberSeries.in_year(doc.series, doc.financial_year)
     if doc.series.doc_type != doc_type or doc.series.financial_year_id != doc.financial_year.pk:
         raise ValidationError({"series": f"Choose a {DocType(doc_type).label.lower()} series for {doc.financial_year.name}."})
+    # The store's plant may have changed since the draft was saved, and bills made by the system skip the form:
+    # settle the GSTIN now and keep each GSTIN's numbers in its own series.
+    fill_seller(doc)
+    if doc.series.gstin and doc.series.gstin != doc.seller_gstin:
+        raise ValidationError({"series": f"Series {doc.series.code} is for GSTIN {doc.series.gstin}; this document is issued under {doc.seller_gstin or 'no GSTIN'}."})
     if not doc.lines.exists():
         raise ValidationError("Add at least one line.")
     if doc.lines.filter(qty__lte=0).exists() and not isinstance(doc, SalesNote):
@@ -258,8 +279,131 @@ def _maybe_queue_einvoice(doc, *, hold_minutes=0, **link):
     can be made with the IRN; the person can generate it sooner from the invoice page."""
     from apps.gst.models import EInvoice
 
-    if doc.company.einvoice_enabled and doc.invoice_type != InvoiceType.B2C and doc.company.gstin:
+    if doc.company.einvoice_enabled and doc.invoice_type != InvoiceType.B2C and seller_of(doc).gstin:
         EInvoice.objects.create(company=doc.company, next_attempt_at=timezone.now() + timedelta(minutes=hold_minutes), **link)
+
+
+def irn_readiness(invoice):
+    """Everything the IRN page explains: whether this bill needs an IRN and why (not), what the portal will check,
+    item by item, and where to fix it. Nothing is sent anywhere."""
+    import re
+
+    from django.conf import settings
+
+    company = invoice.company
+    seller = seller_of(invoice)
+    einv = getattr(invoice, "einvoice", None) if invoice.pk else None
+    registered = bool(invoice.bill_gstin) and invoice.bill_gstin != "URP"
+    if invoice.status == DocStatus.DRAFT:
+        need, why = False, "Bill is a draft"
+    elif invoice.status == DocStatus.CANCELLED:
+        need, why = False, "Bill is cancelled"
+    elif not company.einvoice_enabled:
+        need, why = False, "E-invoicing is off for this company"
+    elif invoice.invoice_type == InvoiceType.B2C:
+        need, why = False, "Buyer is unregistered (B2C)"
+    elif not seller.gstin:
+        need, why = False, "No seller GSTIN"
+    else:
+        need, why = True, ""
+
+    hsn_bad = [l.line_no for l in invoice.lines.all() if not re.fullmatch(r"\d{4}|\d{6}|\d{8}", (l.hsn_code or ""))]
+    dest = invoice.destination()
+    checks = [
+        {"key": "seller", "label": "Our GSTIN and address", "fix": "company",
+         "ok": bool(seller.gstin and re.fullmatch(r"[1-9]\d{5}", seller.pincode or "")),
+         "detail": f"{seller.gstin or 'no GSTIN'} · {seller.city} {seller.pincode}"},
+        {"key": "buyer", "label": "Buyer's GSTIN", "fix": "customer", "ok": registered or invoice.invoice_type != InvoiceType.B2B,
+         "detail": invoice.bill_gstin or "Not registered"},
+        {"key": "buyer_pin", "label": "Delivery PIN code", "fix": "customer",
+         "ok": bool(re.fullmatch(r"[1-9]\d{5}", dest["pincode"] or "")), "detail": f"{dest['place']} {dest['pincode'] or '—'}"},
+        {"key": "hsn", "label": "HSN codes (4, 6 or 8 digits)", "fix": "bill", "ok": not hsn_bad,
+         "detail": "All lines" if not hsn_bad else "Line " + ", ".join(str(n) for n in hsn_bad)},
+    ]
+    age = (timezone.localdate() - invoice.date).days
+    checks.append({"key": "date", "label": "Reported within 30 days", "fix": None, "ok": age <= 30,
+                   "detail": f"Bill date {invoice.date:%d %b %Y}, {age} day{'s' if age != 1 else ''} ago"
+                             + ("" if age <= 30 else " (over the 30-day limit)")})
+    transport = bool((invoice.vehicle_no or invoice.transporter_gstin) and (invoice.distance_km or invoice.distance_auto))
+    checks.append({"key": "transport", "label": "Transport details (optional)", "fix": "transport", "ok": transport, "optional": True,
+                   "detail": "E-way bill made with the IRN" if transport else "Only the IRN; e-way bill after"})
+    provider = getattr(settings, "EINVOICE_PROVIDER", "mock")
+    if provider == "sandbox":
+        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(seller.gstin) or {}
+        login = bool((own.get("username") or settings.SANDBOX_IRP_USERNAME) and (own.get("password") or settings.SANDBOX_IRP_PASSWORD))
+        checks.append({"key": "login", "label": "E-invoice portal login for this GSTIN", "fix": None, "ok": login,
+                       "detail": "Set up" if login else "Not set up"})
+    cancel_until = None
+    if einv is not None and einv.status == "GENERATED" and einv.ack_date:
+        cancel_until = einv.ack_date + timedelta(hours=24)
+    return {
+        "needed": need, "reason": why, "can_start": need and einv is None, "seller_gstin": seller.gstin,
+        "mode": {"mock": "practice", "sandbox": "test"}.get(provider, "live"),
+        "checks": checks, "ready": all(c["ok"] for c in checks if not c.get("optional")),
+        "cancel_until": cancel_until,
+    }
+
+
+@transaction.atomic
+def start_einvoice(invoice, *, user=None, request=None):
+    """Queue the IRN for a posted bill that has none, e.g. e-invoicing was switched on after it was posted."""
+    from apps.gst.models import EInvoice
+
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    info = irn_readiness(invoice)
+    if not info["needed"]:
+        raise ValidationError(info["reason"])
+    if EInvoice.objects.filter(invoice=invoice).exists():
+        raise ValidationError("This bill already has an e-invoice entry.")
+    einv = EInvoice.objects.create(company=invoice.company, invoice=invoice, next_attempt_at=timezone.now())
+    audit.record("UPDATE", invoice, user=user, request=request, changes={"einvoice": "queued"})
+    return einv
+
+
+def make_eway_bill(invoice, *, user=None, request=None):
+    """The Transport page's "Generate e-way bill": from the saved transport details, by the right portal route.
+    With e-invoicing the e-way bill goes with the IRN (one request makes both); job work bills, bills of a
+    business without e-invoicing, and B2C bills get a stand-alone e-way bill. Returns the e-way bill number."""
+    from apps.gst import ewaybill
+    from apps.gst import services as gst
+    from apps.gst.models import EInvoice, EwayBill
+    from apps.gst.serializers import EwayBillSerializer
+
+    if invoice.status != DocStatus.POSTED:
+        raise ValidationError("Post the bill first.")
+    errors = transport_errors(invoice)
+    if errors:
+        raise ValidationError(errors)
+    goods = invoice.lines.exclude(hsn_code__startswith="99").exists()
+    if not goods:
+        raise ValidationError("A bill of services only moves no goods: no e-way bill is needed.")
+    einv = EInvoice.objects.filter(invoice=invoice).first()
+
+    if einv is not None and not invoice.job_work:
+        if einv.status in (EInvoice.Status.PENDING, EInvoice.Status.FAILED):
+            gst.retry(einv, user=user)  # IRN and e-way bill in one request
+        elif einv.status == EInvoice.Status.GENERATED and not einv.ewb_active:
+            gst.generate_ewb(einv, distance=0 if invoice.distance_auto else invoice.distance_km,
+                             trans_mode=invoice.transport_mode or "1", vehicle_no=invoice.vehicle_no,
+                             transporter_gstin=invoice.transporter_gstin, transporter_name=invoice.transporter_name,
+                             trans_doc_no=invoice.lr_no, trans_doc_date=invoice.lr_date, user=user)
+        einv.refresh_from_db()
+        if not einv.ewb_active:
+            raise ValidationError(einv.error or "The portal did not return an e-way bill. Try again.")
+        return einv.ewb_no
+
+    live = EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED).first()
+    if live is not None:
+        return live.ewb_no
+    draft = EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.DRAFT).order_by("-pk").first()
+    data = ewaybill.prefill_from_invoice(invoice)
+    if invoice.distance_auto:
+        data["distance_km"] = 0
+    ser = EwayBillSerializer(instance=draft, data=data, context={"request": request, "company": invoice.company})
+    ser.is_valid(raise_exception=True)
+    ewb = ser.save(company=invoice.company) if draft else ser.save(company=invoice.company, created_by=user)
+    ewb = ewaybill.generate(ewb, user=user)
+    return ewb.ewb_no
 
 
 def _tax_lines(doc, *, sign):
@@ -428,19 +572,98 @@ def transport_errors(invoice):
     dest = invoice.destination()
     if not re.fullmatch(r"[1-9][0-9]{5}", dest["pincode"] or ""):
         errors["route"] = f"The delivery address ({dest['name']}) has no valid PIN code. Add it in the customer master."
-    company = invoice.company
-    if not re.fullmatch(r"[1-9][0-9]{5}", company.pincode or ""):
-        errors["route"] = "The company has no valid PIN code. Add it in company settings."
+    seller = seller_of(invoice)
+    if not re.fullmatch(r"[1-9][0-9]{5}", seller.pincode or ""):
+        errors["route"] = (f"Plant {seller.plant.code} has no valid PIN code. Add it in the plant master." if seller.plant
+                           else "The company has no valid PIN code. Add it in company settings.")
     loc = invoice.location
     if loc is not None and loc.address1 and not (loc.pincode and loc.state_id):
         errors["route"] = f"Store {loc.code} has an address but no PIN code or state. Complete it in the locations master."
     return errors
 
 
+def remember_vehicle(doc):
+    """Keep the truck in the vehicle master, with its transporter and driver, so next time a few digits are enough.
+    A new truck is added; a known truck only gets what its master entry is missing (nothing filled is overwritten)."""
+    from apps.masters.models import Vehicle, clean_vehicle_no
+
+    number = clean_vehicle_no(doc.vehicle_no)
+    if not number:
+        return
+    known = Vehicle.objects.filter(company=doc.company, vehicle_no=number).first()
+    if known is not None:
+        changed = []
+        if known.transporter_id is None and (doc.transporter_gstin or doc.transporter_name):
+            known.transporter = _transporter_for(doc)
+            changed.append("transporter")
+        for field in ("driver_name", "driver_mobile"):
+            value = getattr(doc, field, "") or ""
+            if value and not getattr(known, field):
+                setattr(known, field, value)
+                changed.append(field)
+        if changed:
+            known.save(update_fields=changed)
+        return
+    Vehicle.objects.create(company=doc.company, vehicle_no=number, vehicle_type=doc.vehicle_type or "R",
+                           transporter=_transporter_for(doc), driver_name=doc.driver_name or "",
+                           driver_mobile=getattr(doc, "driver_mobile", "") or "")
+
+
+def _transporter_for(doc):
+    """The transporter named on the document, from the master (added the first time it is seen)."""
+    from apps.masters.models import Transporter
+
+    transporter = None
+    tid, tname = (doc.transporter_gstin or "").upper(), (doc.transporter_name or "").strip()
+    if tid:
+        transporter = Transporter.objects.filter(company=doc.company, transporter_id=tid).first()
+    if transporter is None and tname:
+        transporter = Transporter.objects.filter(company=doc.company, name__iexact=tname).first()
+    if transporter is None and (tid or tname):
+        base = "".join(ch for ch in (tname or tid).upper() if ch.isalnum())[:8] or "T"
+        code, n = base, 1
+        while Transporter.objects.filter(company=doc.company, code=code).exists():
+            n += 1
+            code = f"{base[:7]}{n}"
+        transporter = Transporter.objects.create(company=doc.company, code=code, name=tname or tid, transporter_id=tid)
+    elif transporter is not None and tid and not transporter.transporter_id:
+        transporter.transporter_id = tid  # the GSTIN / ID was missing in the master: keep it now
+        transporter.save(update_fields=["transporter_id"])
+    return transporter
+
+
+def dispatch_plant_error(invoice, plant):
+    """Why goods of this bill can't leave from `plant`, or "" if they can: it must be ours, active, with an
+    address, and under the GSTIN the bill was issued in."""
+    if plant.company_id != invoice.company_id:
+        return "Unknown plant."
+    if not plant.is_active:
+        return f"Plant {plant.code} is inactive."
+    if not (plant.address1 and plant.pincode and plant.state_id):
+        return f"Plant {plant.code} has no full address (address, PIN code and state) in the plant master."
+    gstin = plant.gstin or invoice.company.gstin
+    if gstin != (invoice.seller_gstin or invoice.company.gstin):
+        return f"Plant {plant.code} is under GSTIN {gstin}; this bill was issued under {invoice.seller_gstin}. Make a new bill from that plant."
+    return ""
+
+
+def ship_to_error(invoice, ship):
+    """Why the goods can't go to `ship` (None = the buyer's own address), or "" if they can: an address of this
+    customer that keeps the place of supply, and so the tax, of the posted bill."""
+    if ship is not None and ship.party_id != invoice.party_id:
+        return "That address belongs to another customer."
+    pos = auto_place_of_supply(invoice.party, ship, invoice.invoice_type, invoice.job_work)
+    if pos.pk != invoice.place_of_supply_id:
+        return (f"Delivering there makes the place of supply {pos.name}, but the bill was taxed for "
+                f"{invoice.place_of_supply.name}. Cancel the bill and make a new one for that address.")
+    return ""
+
+
 @transaction.atomic
 def update_transport(invoice, data, *, user=None, request=None):
-    """Step 2 after posting: transport details for the e-way bill. Allowed until the IRN or an e-way bill is made,
-    because both carry these details to the government portal."""
+    """Step 2 after posting: transport details for the e-way bill. Allowed whenever no e-way bill is live (say the
+    last one was cancelled for a wrong distance). Once the IRN is made its addresses are fixed, since the IRN carries
+    them; the truck, transporter, distance and LR are not part of the IRN and may still be corrected."""
     from apps.gst.models import EInvoice, EwayBill
 
     invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
@@ -448,20 +671,40 @@ def update_transport(invoice, data, *, user=None, request=None):
         raise ValidationError("Transport details are added after the invoice is posted; on a draft, save the bill first.")
     # Lock the e-invoice so the worker can't send it while the details change.
     einv = EInvoice.objects.select_for_update().filter(invoice=invoice).first()
-    if einv is not None and einv.status not in (EInvoice.Status.PENDING, EInvoice.Status.FAILED):
-        raise ValidationError("The IRN is already made, so transport details can't change here. "
-                              "Use the e-way bill panel to make or update the e-way bill.")
-    if EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED, cancelled_at__isnull=True).exists():
-        raise ValidationError("An e-way bill is already made for this invoice. Update its vehicle from the e-way bill panel.")
+    from apps.gst.ewaybill import live_ewb_no
+
+    live = live_ewb_no(invoice)
+    if live:
+        raise ValidationError(f"E-way bill {live} is live, so these details are fixed. Change its vehicle, or cancel it first.")
+    irn_made = einv is not None and einv.status not in (EInvoice.Status.PENDING, EInvoice.Status.FAILED)
+    if irn_made and (("dispatch_plant" in data and data["dispatch_plant"] != invoice.dispatch_plant)
+                     or ("ship_to" in data and data["ship_to"] != invoice.ship_to)):
+        raise ValidationError("The IRN is made, so the dispatch and delivery addresses are fixed. "
+                              "The truck, transporter and distance can still change.")
     changes = {}
     for field in TRANSPORT_FIELDS:
         if field in data and getattr(invoice, field) != data[field]:
             changes[field] = str(data[field])
             setattr(invoice, field, data[field])
+    # Where the goods actually leave from and go to may still change, as long as the tax on the bill does not.
+    if "dispatch_plant" in data and data["dispatch_plant"] != invoice.dispatch_plant:
+        plant = data["dispatch_plant"]
+        if plant is not None and dispatch_plant_error(invoice, plant):
+            raise ValidationError({"dispatch_plant": dispatch_plant_error(invoice, plant)})
+        changes["dispatch_plant"] = plant.code if plant else ""
+        invoice.dispatch_plant = plant
+    if "ship_to" in data and data["ship_to"] != invoice.ship_to:
+        ship = data["ship_to"]
+        error = ship_to_error(invoice, ship)
+        if error:
+            raise ValidationError({"ship_to": error})
+        changes["ship_to"] = ship.name if ship else "same as buyer"
+        invoice.ship_to = ship
     errors = transport_errors(invoice)
     if errors:
         raise ValidationError(errors)
-    invoice.save(update_fields=[*TRANSPORT_FIELDS, "updated_at"])
+    invoice.save(update_fields=[*TRANSPORT_FIELDS, "dispatch_plant", "ship_to", "updated_at"])
+    remember_vehicle(invoice)
     if changes:
         audit.record("UPDATE", invoice, user=user, request=request, changes=changes)
     return invoice

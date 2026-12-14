@@ -3,7 +3,7 @@ import {
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, openFile, type Page } from '../api/client'
 import type { DocLine, Location, NumberSeries, Party, SalesInvoice, SalesNote } from '../api/types'
@@ -48,13 +48,26 @@ export function NoteEditor() {
   useEffect(() => {
     if (note.data) setForm({ ...note.data })
   }, [note.data])
-  useEffect(() => {
-    if (isNew && series.data && !series.data.some((s) => s.id === form.series)) {
-      setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-    }
-  }, [isNew, series.data, form.series])
-
   const status = note.data?.status ?? 'D'
+  // A note is issued under the GSTIN of the invoice it corrects (else its store's): offer only that GSTIN's series.
+  const againstInvoice = useQuery({
+    queryKey: ['/sales/invoices', form.against_invoice],
+    queryFn: () => api<{ seller_gstin?: string }>(`/sales/invoices/${form.against_invoice}/`),
+    enabled: Boolean(form.against_invoice),
+  })
+  const sellerGstin = (form.against_invoice ? againstInvoice.data?.seller_gstin : undefined)
+    ?? locations.data?.results.find((l) => l.id === form.location)?.seller_gstin ?? ''
+  const seriesList = useMemo(
+    () => (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin),
+    [series.data, sellerGstin],
+  )
+  useEffect(() => {
+    if (status === 'D' && seriesList.length && !seriesList.some((s) => s.id === form.series)) {
+      setForm((f) => ({ ...f, series: seriesList.find((s) => s.is_default)?.id ?? seriesList[0]?.id }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seriesList, form.series])
+
   const editable = status === 'D' && (isNew ? can('sales.add_salesnote') : can('sales.change_salesnote'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
 
@@ -132,7 +145,7 @@ export function NoteEditor() {
               </Field>
               <Field label="Series" error={fieldError(err, 'series')}>
                 <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  options={seriesList.map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

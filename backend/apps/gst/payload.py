@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from apps.core.seller import seller_of
 from apps.sales.models import InvoiceType, SalesInvoice
 
 FREIGHT_SAC = "996511"  # road transport of goods
@@ -44,17 +45,19 @@ def build(doc):
     if party.email:
         buyer["Em"] = party.email
 
+    # The plant's own GSTIN and address when it is registered separately, else the company's.
+    s = seller_of(doc)
     seller = {
-        "Gstin": company.gstin,
-        "LglNm": company.legal_name or company.name,
-        "TrdNm": company.name,
-        "Addr1": company.address1[:100],
-        "Loc": company.city[:50],
-        "Pin": _pin(company.pincode),
-        "Stcd": company.state.code,
+        "Gstin": doc.seller_gstin or s.gstin,
+        "LglNm": s.legal_name,
+        "TrdNm": s.trade_name,
+        "Addr1": s.address1[:100],
+        "Loc": s.city[:50],
+        "Pin": _pin(s.pincode),
+        "Stcd": s.state.code,
     }
-    if company.address2:
-        seller["Addr2"] = company.address2[:100]
+    if s.address2:
+        seller["Addr2"] = s.address2[:100]
 
     items = []
     for line in doc.lines.select_related("item__hsn"):
@@ -152,7 +155,10 @@ def build(doc):
     # The portal refuses an e-way bill with the IRN when every line is a service (e.g. job work charges, SAC 99...);
     # those invoices get a separate e-way bill.
     # Job work invoices too: their e-way bill must carry the value of the customer's parts (stand-alone e-way bill).
-    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and (doc.distance_km or doc.distance_auto) \
+    from apps.gst.models import EwayBill
+
+    has_own_ewb = isinstance(doc, SalesInvoice) and EwayBill.objects.filter(invoice=doc, status=EwayBill.Status.GENERATED).exists()
+    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and not has_own_ewb and (doc.distance_km or doc.distance_auto) \
             and (doc.vehicle_no or doc.transporter_gstin or (doc.transport_mode != "1" and doc.lr_no)):
         # Distance 0 asks the portal to work it out from the PIN codes.
         ewb = {"Distance": 0 if doc.distance_auto else doc.distance_km, "TransMode": doc.transport_mode}
@@ -162,7 +168,7 @@ def build(doc):
             ewb["TransName"] = doc.transporter_name
         if doc.lr_no:
             ewb["TransDocNo"] = doc.lr_no
-        if doc.lr_date:
+        if doc.lr_no and doc.lr_date:  # the date belongs to a transport document; alone it means nothing
             ewb["TransDocDt"] = doc.lr_date.strftime("%d/%m/%Y")
         if doc.vehicle_no:
             ewb["VehNo"] = doc.vehicle_no.replace(" ", "").upper()

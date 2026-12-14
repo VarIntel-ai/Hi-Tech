@@ -105,12 +105,16 @@ def _page(doc, copy, is_invoice):
         title += " (DRAFT - NOT VALID)"
 
     tagline = (company.invoice_tagline or "").strip()
+    # The plant's GSTIN and address when it is registered separately, else the company's.
+    from apps.core.seller import seller_of
+
+    s = seller_of(doc)
     seller = (
-        f"<b>{company.legal_name or company.name}</b><br/>"
+        f"<b>{s.legal_name}</b><br/>"
         + (tagline.replace("\n", "<br/>") + "<br/>" if tagline else "")
-        + f"{company.address1} {company.address2}<br/>"
-        f"{company.city} - {company.pincode}, {company.state.name} (State code {company.state.code})<br/>"
-        f"GSTIN: <b>{company.gstin or '-'}</b>  PAN: {company.pan or '-'}"
+        + f"{s.address1} {s.address2}<br/>"
+        f"{s.city} - {s.pincode}, {s.state.name} (State code {s.state.code})<br/>"
+        f"GSTIN: <b>{getattr(doc, 'seller_gstin', '') or s.gstin or '-'}</b>  PAN: {company.pan or '-'}"
         + (f"  CIN: {company.cin}" if company.cin else "")
         + (f"<br/>Phone: {company.phone}  Email: {company.email}" if company.phone or company.email else "")
     )
@@ -232,7 +236,7 @@ def _page(doc, copy, is_invoice):
     terms = company.invoice_terms or "Subject to local jurisdiction."
     sign = Table(
         [[_p(f"<b>Terms & conditions</b><br/>{terms}"),
-          _p(f"For <b>{company.legal_name or company.name}</b><br/><br/><br/><br/>Authorised signatory")]],
+          _p(f"For <b>{s.legal_name}</b><br/><br/><br/><br/>Authorised signatory")]],
         colWidths=[width * 0.62, width * 0.38],
     )
     sign.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),

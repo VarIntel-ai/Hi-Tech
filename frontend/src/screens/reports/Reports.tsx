@@ -239,6 +239,8 @@ interface Gstr1 {
   cdnr: { ctin: string; nt: { nt_num: string; ntty: string; val: number }[] }[]
   hsn: { data: { hsn_sc: string; uqc: string; rt: number; qty: number; txval: number; iamt: number; camt: number; samt: number }[] }
   summary: { invoices: number; notes: number; taxable_value: number; tax: number }
+  /** Every GSTIN the company files under: its own and any plant registered separately. Not part of the return. */
+  gstins?: string[]
 }
 
 export function Gstr1Report() {
@@ -246,7 +248,8 @@ export function Gstr1Report() {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1)
-  const report = useQuery({ queryKey: ['gstr1', year, month], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year, month })}`) })
+  const [gstin, setGstin] = useState('')
+  const report = useQuery({ queryKey: ['gstr1', year, month, gstin], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year, month, gstin: gstin || undefined })}`) })
   const g = report.data
   const months = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: new Date(2000, i, 1).toLocaleString('en-IN', { month: 'long' }) }))
   return (
@@ -257,7 +260,7 @@ export function Gstr1Report() {
         icon={RiGovernmentLine}
         description="Built from posted invoices and notes for the month. Check the totals against your books before uploading to the GST portal."
       >
-        <Button tone="primary" icon={RiDownload2Line} disabled={!g} onClick={() => g && downloadJson(`GSTR1_${company?.gstin}_${g.fp}.json`, g)}>Download JSON</Button>
+        <Button tone="primary" icon={RiDownload2Line} disabled={!g} onClick={() => { if (!g) return; const { gstins: _g, ...ret } = g; downloadJson(`GSTR1_${g.gstin || company?.gstin}_${g.fp}.json`, ret) }}>Download JSON</Button>
       </PageHeader>
       <ErrorBanner error={report.error} />
       <div className="flex flex-col gap-6">
@@ -269,6 +272,12 @@ export function Gstr1Report() {
             <InlineField label="Year">
               <TextInput aria-label="Year" type="number" className="w-28" value={year} onChange={(v) => setYear(Number(v))} />
             </InlineField>
+            {/* A plant with its own GST registration files its own GSTR-1. */}
+            {(g?.gstins?.length ?? 0) > 1 && (
+              <InlineField label="GSTIN">
+                <Select aria-label="GSTIN" className="w-56" value={gstin || g!.gstin} options={g!.gstins!.map((x) => ({ value: x, label: x }))} onChange={(v) => setGstin(String(v))} />
+              </InlineField>
+            )}
             {g && <span className="ml-auto font-mono text-paragraph-xs text-text-sub-600">GSTIN {g.gstin} · period {g.fp}</span>}
           </FilterBar>
         </Card>

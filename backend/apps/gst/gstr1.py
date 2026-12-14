@@ -48,15 +48,22 @@ def _rate_items(doc):
     ]
 
 
-def build(company, year, month):
+def build(company, year, month, gstin=None):
+    """GSTR-1 for one GSTIN: the company's own, or a plant registered separately (each files its own return)."""
+    from apps.core.models import State
+    from apps.core.seller import gstins_of
+
+    gstin = gstin or company.gstin
+    if gstin not in gstins_of(company):
+        raise ValueError(f"{gstin} is not a GSTIN of this company.")
     period = f"{month:02d}{year}"
     invoices = SalesInvoice.objects.filter(
-        company=company, status=DocStatus.POSTED, date__year=year, date__month=month
+        company=company, seller_gstin=gstin, status=DocStatus.POSTED, date__year=year, date__month=month
     ).prefetch_related("lines").select_related("place_of_supply").order_by("date", "number")
     notes = SalesNote.objects.filter(
-        company=company, status=DocStatus.POSTED, date__year=year, date__month=month
+        company=company, seller_gstin=gstin, status=DocStatus.POSTED, date__year=year, date__month=month
     ).prefetch_related("lines").select_related("place_of_supply").order_by("date", "number")
-    seller_state = company.state.code
+    seller_state = State.objects.filter(code=gstin[:2]).values_list("code", flat=True).first() or company.state.code
 
     b2b, b2cl, exp = defaultdict(list), defaultdict(list), defaultdict(list)
     b2cs = defaultdict(lambda: defaultdict(Decimal))
@@ -108,7 +115,7 @@ def build(company, year, month):
             row["csamt"] += line.cess_amount * sign
 
     return {
-        "gstin": company.gstin,
+        "gstin": gstin,
         "fp": period,
         "b2b": [{"ctin": ctin, "inv": invs} for ctin, invs in sorted(b2b.items())],
         "b2cl": [{"pos": pos, "inv": invs} for pos, invs in sorted(b2cl.items())],

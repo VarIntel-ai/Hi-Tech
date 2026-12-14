@@ -401,7 +401,7 @@ function MenuSearch({ open, onOpenChange }: { open: boolean; onOpenChange: (open
         {groups.map((g) => (
           <Command.Group key={g.label} heading={g.label}>
             {g.items.map((i) => (
-              <Command.Item key={i.code} value={`${i.code} ${i.label}`} onSelect={() => go(i.path)}>
+              <Command.Item key={i.code} value={`${i.code} ${i.label} ${i.keywords ?? ''}`} onSelect={() => go(i.path)}>
                 <Command.ItemIcon as={i.icon} />
                 <span className="flex-1">{i.label}</span>
                 <span className="font-mono text-paragraph-xs text-text-soft-400">{i.code}</span>

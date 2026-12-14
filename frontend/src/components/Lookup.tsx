@@ -111,6 +111,10 @@ export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
       choose(rows[active])
     } else if (e.key === 'Escape') {
       setOpen(false)
+    } else if ((e.key === 'Backspace' || e.key === 'Delete') && text === '' && value != null && !disabled) {
+      // Keyboard way to empty the box: Backspace on an empty search clears the current pick.
+      e.preventDefault()
+      choose(null)
     }
   }
 
@@ -194,6 +198,7 @@ export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
             >
               <RiCloseCircleLine className="size-4" />
               Clear selection
+              <span className="ml-auto text-paragraph-xs text-text-soft-400">Backspace</span>
             </li>
           )}
         </ul>

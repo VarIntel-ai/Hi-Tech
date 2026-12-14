@@ -78,6 +78,8 @@ export interface NumberSeries {
   padding: number
   is_default: boolean
   is_active: boolean
+  /** Only for documents under this GSTIN; empty = any. */
+  gstin?: string
   preview: string
 }
 
@@ -105,11 +107,55 @@ export interface Hsn {
   current_rate: string | null
 }
 
+export interface Plant {
+  id: number
+  code: string
+  name: string
+  gstin: string
+  legal_name: string
+  address1: string
+  address2: string
+  city: string
+  state: number | null
+  state_name?: string
+  pincode: string
+  phone: string
+  is_active: boolean
+  /** The GSTIN bills from this plant go out under: its own, or the company's. */
+  seller_gstin?: string
+}
+
+export interface Transporter {
+  id: number
+  code: string
+  name: string
+  /** GSTIN or TRANSIN, for the e-way bill. */
+  transporter_id: string
+  phone: string
+  is_active: boolean
+}
+
+export interface Vehicle {
+  id: number
+  vehicle_no: string
+  vehicle_type: 'R' | 'O'
+  transporter: number | null
+  transporter_name?: string
+  transporter_gstin?: string
+  driver_name: string
+  driver_mobile: string
+  is_active: boolean
+}
+
 export interface Location {
   id: number
   code: string
   name: string
   is_active: boolean
+  plant?: number | null
+  plant_code?: string
+  /** The GSTIN bills sent from this store go out under. */
+  seller_gstin?: string
   address1?: string
   city?: string
   state?: number | null
@@ -131,7 +177,15 @@ export interface EwayRoute {
   inter_state: boolean
   goods_value: Decimal
   all_services: boolean
+  /** Our plant the goods leave from when not the store's own address. */
+  dispatch_plant?: number | null
+  ship_to?: number | null
+  /** Other addresses the goods may leave from / go to; why_not is set when that would change the bill's tax. */
+  from_choices?: RouteChoice[]
+  to_choices?: RouteChoice[]
 }
+
+export interface RouteChoice { id: number | null; label: string; why_not: string; place: EwayPlace }
 
 export interface Item {
   id: number
@@ -244,6 +298,19 @@ export interface NamedRow {
   is_active: boolean
 }
 
+export interface IrnCheck { key: string; label: string; ok: boolean; detail: string; fix: 'bill' | 'transport' | 'customer' | 'company' | null; optional?: boolean }
+export interface IrnInfo {
+  needed: boolean
+  reason: string
+  /** Posted, needs an IRN, and none was asked for yet (e.g. e-invoicing switched on later). */
+  can_start: boolean
+  seller_gstin: string
+  mode: 'practice' | 'test' | 'live'
+  checks: IrnCheck[]
+  ready: boolean
+  cancel_until: string | null
+}
+
 export interface EInvoiceBrief {
   id: number
   status: 'PENDING' | 'GENERATED' | 'FAILED' | 'CANCELLED'
@@ -262,6 +329,8 @@ export interface EInvoiceBrief {
 
 export interface DocLine {
   id?: number
+  /** Client-only row key for lines not saved yet; never sent to the server. */
+  _k?: string
   line_no?: number
   item: number | null
   item_code?: string
@@ -315,6 +384,10 @@ interface TaxDocument {
   cancelled_at: string | null
   cancel_reason: string
   einvoice: EInvoiceBrief | null
+  /** Whether this bill needs an IRN and why, and what the portal will check. */
+  irn_info?: IrnInfo | null
+  /** Live e-way bill numbers: the one made with the IRN and any made without it. */
+  ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string }[]
   lines: DocLine[]
 }
 
@@ -350,6 +423,8 @@ export interface SalesInvoice extends TaxDocument {
   eway_route: EwayRoute | null
   annexure: JobWorkAnnexureRow[]
   job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
+  /** The place of supply the rules would choose; differs from place_of_supply when one was picked by hand. */
+  place_of_supply_auto?: number | null
 }
 
 /** One challan line returned on a job work invoice ("Job work only" annexure). */

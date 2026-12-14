@@ -3,7 +3,7 @@ import type { DocLine, Item } from '../api/types'
 import { money, qty as fmtQty } from '../format'
 import { Lookup } from './Lookup'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { cn, IconButton, Table, Td, TextInput, Th, Tr } from './ui'
 
 type Computed = Partial<Pick<DocLine, 'hsn_code' | 'gst_rate' | 'taxable_value' | 'cgst_amount' | 'sgst_amount' | 'igst_amount' | 'cess_amount' | 'line_total'>>
@@ -20,7 +20,10 @@ interface Props {
   showCustomerCode?: boolean
 }
 
-export const blankLine = (): DocLine => ({ item: null, description: '', qty: '1', rate: '0', discount_pct: '0', customer_item_code: '' })
+let seq = 0
+export const blankLine = (): DocLine => ({ _k: `n${++seq}`, item: null, description: '', qty: '1', rate: '0', discount_pct: '0', customer_item_code: '' })
+/** Stable identity of a row, so a late answer is applied to the right row even if rows were added or removed. */
+const rowKey = (l: DocLine, i: number) => l._k ?? (l.id != null ? `id${l.id}` : `i${i}`)
 
 /** A calculated value drawn like an input box, so the row lines up, but not typeable. */
 function ReadBox({ children, className, align, strong, label }: { children: ReactNode; className?: string; align?: 'right'; strong?: boolean; label: string }) {
@@ -35,25 +38,33 @@ function ReadBox({ children, className, align, strong, label }: { children: Reac
 }
 
 export function LinesGrid({ lines, onChange, readOnly, computed, party, date, showCustomerCode }: Props) {
-  const set = (i: number, patch: Partial<DocLine>) => onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)))
+  // Always the newest rows, so an answer that arrives late never rebuilds the grid from an old copy.
+  const latest = useRef(lines)
+  latest.current = lines
+  const emit = (next: DocLine[]) => {
+    latest.current = next
+    onChange(next)
+  }
+  const set = (i: number, patch: Partial<DocLine>) => emit(latest.current.map((l, j) => (j === i ? { ...l, ...patch } : l)))
 
   async function pickItem(i: number, id: number | null, record: Item | null) {
     if (!id || !record) {
       set(i, { item: null })
       return
     }
-    const patch: Partial<DocLine> = { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null }
-    if (party) {
-      try {
-        const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(
-          `/masters/parties/${party}/item-rate/${qs({ item: id, date })}`,
-        )
-        Object.assign(patch, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
-      } catch {
-        /* keep item defaults */
-      }
+    const key = rowKey(latest.current[i], i)
+    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null })
+    if (!party) return
+    try {
+      const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(
+        `/masters/parties/${party}/item-rate/${qs({ item: id, date })}`,
+      )
+      // Apply to the same row, and only if it still holds this item.
+      const j = latest.current.findIndex((l, n) => rowKey(l, n) === key)
+      if (j >= 0 && latest.current[j].item === id) set(j, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
+    } catch {
+      /* keep item defaults */
     }
-    set(i, patch)
   }
 
   return (
@@ -94,7 +105,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
             const c = computed?.[i] ?? line
             const taxAmt = ['cgst_amount', 'sgst_amount', 'igst_amount', 'cess_amount'].reduce((s, k) => s + Number((c as any)[k] ?? 0), 0)
             return (
-              <Tr key={line.id ?? `n${i}`}>
+              <Tr key={rowKey(line, i)}>
                 <Td muted>
                   {readOnly ? i + 1 : (
                     <span className={cn('inline-flex size-6 items-center justify-center rounded-full text-label-xs tabular-nums',
@@ -149,7 +160,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
                 )}
                 {!readOnly && (
                   <Td>
-                    <IconButton icon={RiDeleteBinLine} tone="danger" className="text-text-soft-400 opacity-60 group-hover/row:opacity-100" label={`Remove line ${i + 1}`} onClick={() => onChange(lines.filter((_, j) => j !== i))} />
+                    <IconButton icon={RiDeleteBinLine} tone="danger" className="text-text-soft-400 opacity-60 group-hover/row:opacity-100" label={`Remove line ${i + 1}`} onClick={() => emit(latest.current.filter((_, j) => j !== i))} />
                   </Td>
                 )}
               </Tr>
@@ -160,7 +171,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
           <tfoot>
             <tr className="lines-total text-label-sm text-text-strong-950">
               <td colSpan={showCustomerCode ? 3 : 2} className="px-3 py-2 text-text-sub-600">Total</td>
-              <td className="px-3 py-2 text-right tabular-nums">{fmtQty(lines.reduce((s, l) => s + Number(l.qty || 0), 0))}</td>
+              <td className="px-3 py-2 text-right tabular-nums">{fmtQty(lines.reduce((s, l) => s + (l.item ? Number(l.qty || 0) : 0), 0))}</td>
               <td colSpan={3} />
               <td className="px-3 py-2 text-right tabular-nums">{money(computed.reduce((s, c) => s + Number(c.taxable_value ?? 0), 0))}</td>
               <td className="px-3 py-2 text-right tabular-nums">
@@ -173,7 +184,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
         )}
       </Table>
       {!readOnly && (
-        <button type="button" onClick={() => onChange([...lines, blankLine()])}
+        <button type="button" onClick={() => emit([...latest.current, blankLine()])}
           className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-stroke-sub-300 py-2 text-label-sm text-text-sub-600 transition-colors hover:border-primary-base hover:bg-primary-alpha-10 hover:text-primary-base">
           <RiAddLine className="size-4" aria-hidden /> Add line
         </button>

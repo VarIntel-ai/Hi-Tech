@@ -1,7 +1,7 @@
 import { RiAddLine, RiCloseLine, RiExchangeDollarLine, RiReceiptLine, RiSearchLine } from '@remixicon/react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
@@ -88,7 +88,8 @@ export function DocumentList({ kind }: Props) {
                 <Th align="right">Tax</Th>
                 <Th align="right">Total</Th>
                 <Th>Status</Th>
-                <Th>E-invoice</Th>
+                <Th>{isInvoice ? 'IRN / ack no.' : 'E-invoice'}</Th>
+                {isInvoice && <Th>E-way bill</Th>}
               </tr>
             </thead>
             <tbody>
@@ -103,11 +104,26 @@ export function DocumentList({ kind }: Props) {
                   <Td align="right" className="tabular-nums">{money(Number(r.cgst_amount) + Number(r.sgst_amount) + Number(r.igst_amount) + Number(r.cess_amount))}</Td>
                   <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                  <Td>{r.einvoice ? <StatusBadge status={r.einvoice.status} label={r.einvoice.status.toLowerCase()} /> : <span className="text-text-soft-400">—</span>}</Td>
+                  <Td>{r.einvoice?.status === 'GENERATED' && r.einvoice.ack_no
+                    ? <Link to={`/sales/${kind}/${r.id}/irn`} onClick={(e) => e.stopPropagation()} title={`Open the IRN · ${r.einvoice.irn}`}
+                        className="whitespace-nowrap font-mono text-paragraph-xs text-primary-base hover:underline">{r.einvoice.ack_no}</Link>
+                    : r.einvoice ? <StatusBadge status={r.einvoice.status} label={r.einvoice.status.toLowerCase()} /> : <span className="text-text-soft-400">—</span>}</Td>
+                  {isInvoice && (
+                    <Td className="whitespace-nowrap font-mono text-paragraph-xs">
+                      {(r as SalesInvoice).ewb_numbers?.length ? (
+                        <span className="flex flex-col gap-0.5">
+                          {(r as SalesInvoice).ewb_numbers!.map((e) => (
+                            <Link key={e.no} to={e.id ? `/gst/eway-bills/${e.id}` : `/sales/invoices/${r.id}/irn`} onClick={(ev) => ev.stopPropagation()}
+                              title="Open the e-way bill" className="text-primary-base hover:underline">{e.no}</Link>
+                          ))}
+                        </span>
+                      ) : <span className="font-sans text-text-soft-400">—</span>}
+                    </Td>
+                  )}
                 </Tr>
               ))}
               {!list.isLoading && rows.length === 0 && (
-                <EmptyRow colSpan={10} icon={isInvoice ? RiReceiptLine : RiExchangeDollarLine}>No documents in this period.</EmptyRow>
+                <EmptyRow colSpan={11} icon={isInvoice ? RiReceiptLine : RiExchangeDollarLine}>No documents in this period.</EmptyRow>
               )}
             </tbody>
             {rows.length > 0 && (
@@ -115,7 +131,7 @@ export function DocumentList({ kind }: Props) {
                 <tr>
                   <Tf colSpan={isInvoice ? 6 : 7} align="right" className="font-normal text-text-sub-600">Posted total on this page</Tf>
                   <Tf align="right" className="tabular-nums">{money(total)}</Tf>
-                  <Tf colSpan={2} />
+                  <Tf colSpan={isInvoice ? 3 : 2} />
                 </tr>
               </tfoot>
             )}

@@ -177,4 +177,10 @@ def gstr1_view(request):
             raise ValueError
     except ValueError:
         raise ValidationError("Give the year and month as numbers.")
-    return Response(gstr1.build(company, year, month))
+    try:
+        data = gstr1.build(company, year, month, request.query_params.get("gstin") or None)
+    except ValueError as exc:
+        raise ValidationError(str(exc))
+    from apps.core.seller import gstins_of
+
+    return Response({**data, "gstins": gstins_of(company)})

@@ -105,6 +105,8 @@ class TaxDocument(models.Model):
     bill_gstin = models.CharField(max_length=15, blank=True)
     bill_address = models.CharField(max_length=300, blank=True)
     bill_state = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    # The GSTIN the document is issued under (the plant's own, or the company's), frozen at posting time.
+    seller_gstin = models.CharField(max_length=15, blank=True)
     place_of_supply = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     invoice_type = models.CharField(max_length=6, choices=InvoiceType.choices, default=InvoiceType.B2B)
     reverse_charge = models.BooleanField(default=False)
@@ -167,6 +169,10 @@ class SalesInvoice(TaxDocument):
 
     ship_to = models.ForeignKey("masters.PartyAddress", null=True, blank=True, on_delete=models.PROTECT)
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, help_text="Dispatch from")
+    dispatch_plant = models.ForeignKey(
+        "masters.Plant", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Goods physically leave from this plant's address (same GSTIN); empty = the store's own address",
+    )
     order = models.ForeignKey(CustomerOrder, null=True, blank=True, on_delete=models.PROTECT, related_name="invoices")
     customer_po_no = models.CharField(max_length=40, blank=True)
     customer_po_date = models.DateField(null=True, blank=True)
@@ -209,15 +215,31 @@ class SalesInvoice(TaxDocument):
 
     # --- e-way bill route -------------------------------------------------------------------------------------------
     def dispatch_from(self):
-        """The store's own address when goods leave from somewhere other than the registered office, else None."""
+        """Where the goods physically leave from, when that is not the seller's own address: the store's address,
+        else its plant's (a plant under the company's GSTIN). None when they leave from the seller's address."""
+        from apps.core.seller import seller_of
+
         loc = self.location
-        if loc is None or not (loc.address1 and loc.pincode and loc.state_id):
+        if loc is None:
             return None
-        company = self.company
-        if loc.pincode == company.pincode and loc.address1.strip().lower() == (company.address1 or "").strip().lower():
+        plant = loc.plant
+        chosen = getattr(self, "dispatch_plant", None)
+        if chosen is not None and chosen.address1 and chosen.pincode and chosen.state_id:
+            # Picked on the transport page: another address of ours under the same GSTIN.
+            place = {"address": ", ".join(p for p in [chosen.address1, chosen.address2] if p), "place": chosen.city,
+                     "pincode": chosen.pincode, "state": chosen.state}
+        elif loc.address1 and loc.pincode and loc.state_id:
+            place = {"address": loc.address1, "place": loc.city, "pincode": loc.pincode, "state": loc.state}
+        elif plant is not None and plant.address1 and plant.pincode and plant.state_id:
+            place = {"address": ", ".join(p for p in [plant.address1, plant.address2] if p), "place": plant.city,
+                     "pincode": plant.pincode, "state": plant.state}
+        else:
             return None
-        return {"name": f"{company.legal_name or company.name}"[:100], "address": loc.address1[:100], "place": loc.city[:50],
-                "pincode": loc.pincode, "state": loc.state}
+        seller = seller_of(self)
+        if place["pincode"] == seller.pincode and place["address"].strip().lower() == seller.address.strip().lower():
+            return None
+        return {"name": seller.legal_name[:100], "address": place["address"][:100], "place": (place["place"] or "")[:50],
+                "pincode": place["pincode"], "state": place["state"]}
 
     def destination(self):
         """Where the goods go: the ship-to address, or the buyer's own address."""

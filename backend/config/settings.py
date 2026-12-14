@@ -4,6 +4,7 @@ All environment-specific values come from environment variables so the same
 image runs in development, Docker Compose and production.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -188,6 +189,9 @@ SANDBOX_API_SECRET = env("SANDBOX_API_SECRET", "")
 SANDBOX_AUTH_VERSION = env("SANDBOX_AUTH_VERSION", "1.0")
 SANDBOX_IRP_USERNAME = env("SANDBOX_IRP_USERNAME", "")  # the taxpayer's e-invoice portal API user
 SANDBOX_IRP_PASSWORD = env("SANDBOX_IRP_PASSWORD", "")
+# One portal API user per GSTIN when a plant is registered separately:
+# {"06AAAAA0000A1Z5": {"username": "...", "password": "..."}}. A GSTIN not listed uses the pair above.
+SANDBOX_IRP_CREDENTIALS = json.loads(env("SANDBOX_IRP_CREDENTIALS", "") or "{}")
 SANDBOX_TIMEOUT = int(env("SANDBOX_TIMEOUT", "30"))
 AUTO_EMAIL_INVOICES = env_bool("AUTO_EMAIL_INVOICES", True)
 

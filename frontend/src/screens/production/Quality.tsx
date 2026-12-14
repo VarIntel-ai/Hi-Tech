@@ -3,7 +3,7 @@ import {
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
@@ -32,7 +32,10 @@ function LotFacts({ lot }: { lot: Lot }) {
 export function QcPending() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [tab, setTab] = useState<'pending' | 'done'>('pending')
+  // The open tab is in the address (?tab=done), so a refresh stays on it.
+  const [params, setParams] = useSearchParams()
+  const tab: 'pending' | 'done' = params.get('tab') === 'done' ? 'done' : 'pending'
+  const setTab = (t: 'pending' | 'done') => setParams((p) => { const n = new URLSearchParams(p); if (t === 'done') n.set('tab', 'done'); else n.delete('tab'); return n })
   const [result, setResult] = useState('')
   const [page, setPage] = useState(1)
   const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/'), enabled: tab === 'pending' })

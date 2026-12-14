@@ -17,7 +17,7 @@ from apps.inventory.models import stock_on_hand
 
 from . import serializers as s
 from . import vendor_form
-from .models import Hsn, Item, Location, Party, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, Item, Location, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 DOCUMENT_TYPES = {".pdf", ".jpg", ".jpeg", ".png", ".xlsx", ".xls", ".doc", ".docx"}
 MAX_DOCUMENT = 10 * 1024 * 1024
@@ -35,8 +35,14 @@ class HsnViewSet(CompanyScopedViewSet):
     search_fields = ["code", "description"]
 
 
+class PlantViewSet(CompanyScopedViewSet):
+    queryset = Plant.objects.select_related("state", "company")
+    serializer_class = s.PlantSerializer
+    search_fields = ["code", "name", "city", "gstin"]
+
+
 class LocationViewSet(CompanyScopedViewSet):
-    queryset = Location.objects.all()
+    queryset = Location.objects.select_related("plant", "company")
     serializer_class = s.LocationSerializer
     search_fields = ["code", "name"]
 
@@ -227,3 +233,24 @@ class PartyItemViewSet(CompanyScopedViewSet):
     serializer_class = s.PartyItemSerializer
     search_fields = ["party__name", "item__code", "item__name", "customer_item_code"]
     filterset_fields = ["party", "item"]
+
+
+class TransporterViewSet(CompanyScopedViewSet):
+    queryset = Transporter.objects.all()
+    serializer_class = s.TransporterSerializer
+    search_fields = ["code", "name", "transporter_id"]
+
+
+class VehicleViewSet(CompanyScopedViewSet):
+    """Vehicles; `?digits=1234` finds a truck by the last digits of its number, as people say it."""
+
+    queryset = Vehicle.objects.select_related("transporter")
+    serializer_class = s.VehicleSerializer
+    search_fields = ["vehicle_no", "transporter__name", "driver_name"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        digits = "".join(ch for ch in self.request.query_params.get("digits", "").upper() if ch.isalnum())
+        if digits:
+            qs = qs.filter(vehicle_no__endswith=digits) if digits.isdigit() else qs.filter(vehicle_no__contains=digits)
+        return qs

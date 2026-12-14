@@ -1,9 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, qs, type Page } from '../api/client'
 import type { State } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
+import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
 import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { MENU } from '../menu'
 import {
@@ -12,7 +13,7 @@ import {
 } from './ui'
 import { useScreenActive } from './Tabs'
 
-export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date'
+export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date' | 'address'
 
 export interface FieldDef {
   name: string
@@ -25,6 +26,10 @@ export interface FieldDef {
   hint?: string
   readOnlyOnEdit?: boolean
   maxLength?: number
+  /** Starts a titled group of fields, e.g. "GST" or "Billing address". */
+  section?: string
+  /** Other fields worked out from this one as it is typed, e.g. PAN and state from a GSTIN. */
+  derive?: (value: any, record: Record<string, any>, states: State[]) => Record<string, unknown>
 }
 
 export interface Column<T> {
@@ -61,6 +66,7 @@ function permName(perm: string, action: string) {
 export function MasterScreen<T extends { id: number }>({ config }: { config: MasterConfig<T> }) {
   const { can } = useSession()
   const queryClient = useQueryClient()
+  const states = useStates()
   const [search, setSearch] = useParamState('q')
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<Record<string, any> | null>(null)
@@ -206,16 +212,20 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
               <ErrorBanner error={save.error ?? remove.error} />
               {save.isSuccess && !save.isPending && <Notice tone="success">Saved.</Notice>}
               <fieldset disabled={editing.id ? !canChange : !canAdd} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 sm:grid-cols-2">
-                {config.fields.map((f) => (
-                  <FieldControl
-                    key={f.name}
-                    def={f}
-                    value={editing[f.name]}
-                    record={editing}
-                    error={fieldError(save.error, f.name)}
-                    onChange={(v) => setEditing((prev) => ({ ...prev!, [f.name]: v }))}
-                    onRecord={(patch) => setEditing((prev) => ({ ...prev!, ...patch }))}
-                  />
+                {config.fields.map((f, i) => (
+                  <Fragment key={f.name}>
+                    {f.section && (
+                      <h3 className={cn('col-span-full m-0 text-label-xs uppercase tracking-wide text-text-soft-400', i > 0 && 'mt-3 border-t border-stroke-soft-200 pt-5')}>{f.section}</h3>
+                    )}
+                    <FieldControl
+                      def={f}
+                      value={editing[f.name]}
+                      record={editing}
+                      error={f.type === 'address' ? [fieldError(save.error, 'address1'), fieldError(save.error, 'address2')].filter(Boolean).join(' ') || undefined : fieldError(save.error, f.name)}
+                      onChange={(v) => setEditing((prev) => ({ ...prev!, [f.name]: v, ...(f.derive ? f.derive(v, prev!, states.data ?? []) : {}) }))}
+                      onRecord={(patch) => setEditing((prev) => ({ ...prev!, ...patch }))}
+                    />
+                  </Fragment>
                 ))}
               </fieldset>
               {config.extra?.(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })), save.error)}
@@ -257,7 +267,7 @@ interface ControlProps {
   onRecord: (patch: Record<string, unknown>) => void
 }
 
-export function FieldControl({ def, value, record, error, onChange }: ControlProps) {
+export function FieldControl({ def, value, record, error, onChange, onRecord }: ControlProps) {
   const states = useStates()
   const disabled = Boolean(def.readOnlyOnEdit && record.id)
   let control: ReactNode
@@ -288,6 +298,16 @@ export function FieldControl({ def, value, record, error, onChange }: ControlPro
         <Lookup endpoint={def.endpoint!} value={value ?? null} display={def.display!} onChange={(id) => onChange(id)} disabled={disabled} aria-label={def.label} />
       )
       break
+    case 'address': {
+      // One box for the whole address; stored as address1 + address2.
+      const text = joinAddress(record.address1, record.address2)
+      const tooLong = splitAddress(text).address2.length > ADDRESS_LINE
+      return (
+        <Field label={def.label} error={error || (tooLong ? `Too long: keep the address within ${ADDRESS_LINE * 2} characters.` : undefined)} wide hint={def.hint}>
+          <AddressBox address1={record.address1} address2={record.address2} disabled={disabled} onChange={onRecord} />
+        </Field>
+      )
+    }
     case 'textarea':
       control = <TextArea value={value ?? ''} rows={3} onChange={(v) => onChange(v)} disabled={disabled} />
       break

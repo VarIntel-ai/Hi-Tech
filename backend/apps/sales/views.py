@@ -126,6 +126,33 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         return Response(rows)
 
 
+class TransportInput(serializers.ModelSerializer):
+    driver_mobile = serializers.CharField(required=False, allow_blank=True, max_length=20)
+
+    class Meta:
+        model = SalesInvoice
+        fields = list(services.TRANSPORT_FIELDS)
+        extra_kwargs = {f: {"required": False} for f in services.TRANSPORT_FIELDS}
+
+    def validate_distance_km(self, value):
+        if value > 4000:
+            raise serializers.ValidationError("Distance must be between 0 and 4000 km.")
+        return value
+
+    def validate_transporter_gstin(self, value):
+        return (value or "").strip().upper()
+
+    def validate_vehicle_no(self, value):
+        return "".join(ch for ch in (value or "").upper() if ch.isalnum())
+
+    def validate_lr_no(self, value):
+        return (value or "").strip()
+
+    def validate_driver_mobile(self, value):
+        digits = "".join(ch for ch in (value or "") if ch.isdigit())
+        return digits[-10:] if len(digits) > 10 and digits.startswith("91") else digits
+
+
 class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesInvoice.objects.select_related(
         "party", "series", "location", "place_of_supply", "order", "einvoice"
@@ -139,6 +166,15 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     def post_invoice(self, request, pk=None):
         require_perm(request, "sales.post_salesinvoice")
         invoice = services.post_invoice(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+
+    @action(detail=True, methods=["post"])
+    def transport(self, request, pk=None):
+        """Step 2 after posting: transport details, used by the e-way bill made with the IRN."""
+        require_perm(request, "sales.change_salesinvoice")
+        data = TransportInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        invoice = services.update_transport(self.get_object(), data.validated_data, user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
 
     @action(detail=True, methods=["post"])

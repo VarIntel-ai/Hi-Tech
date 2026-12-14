@@ -81,6 +81,34 @@
   .data-table.dense > thead > tr > th {
     @apply px-2;
   }
+  .lines-grid .data-table.dense > tbody > tr > td,
+  .lines-grid .data-table.dense > thead > tr > th,
+  .lines-grid .data-table.dense > tfoot > tr > td {
+    @apply px-1.5;
+  }
+  /* Editable item grid: columns keep fixed shares so every box fills its column and the row fits the card. */
+  /* Entry rows: no row lines or hover wash, just even spacing between rows of boxes. */
+  .lines-grid-edit > .data-table > tbody > tr > td {
+    @apply border-b-0 bg-transparent py-1;
+  }
+  .lines-grid-edit > .data-table > tbody > tr:first-child > td {
+    @apply pt-2;
+  }
+  /* A thin divider where the boxes you type end and the worked-out ones begin. */
+  .lines-grid-edit > .data-table > tbody > tr > td:nth-last-child(5),
+  .lines-grid-edit > .data-table > thead > tr > th.calc-start {
+    box-shadow: inset 1px 0 0 var(--stroke-soft-200);
+    @apply pl-2.5;
+  }
+  .lines-grid > .data-table > tfoot > tr.lines-total > td {
+    @apply border-t border-stroke-soft-200 bg-bg-weak-50 py-2.5;
+  }
+  .lines-grid > .data-table > tfoot > tr.lines-total > td:first-child { @apply rounded-l-lg; }
+  .lines-grid > .data-table > tfoot > tr.lines-total > td:last-child { @apply rounded-r-lg; }
+  .lines-grid-edit > .data-table {
+    table-layout: fixed;
+    min-width: 900px;
+  }
   .data-table > tbody:last-of-type > tr:last-child > td {
     @apply border-b-0;
   }
@@ -410,6 +438,181 @@
     background: var(--bg-weak-50);
     color: var(--text-sub-600);
   }
+
+  /* --- ERP landing page at "/": a hero, how work moves, and the modules */
+  .lp-hero {
+    position: relative;
+    overflow: hidden;
+    border-radius: 20px;
+    padding: 36px 36px 24px;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--dash-mark) 10%, var(--dash-paper)) 0%, var(--dash-paper) 60%);
+    box-shadow: var(--dash-lift);
+  }
+  .lp-hero-glow {
+    position: absolute;
+    right: -120px;
+    top: -160px;
+    width: 420px;
+    height: 420px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, color-mix(in srgb, var(--dash-mark) 22%, transparent), transparent 70%);
+    pointer-events: none;
+  }
+  .lp-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-sub-600);
+  }
+  .lp-logo {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: #2547d0;
+    color: #fff;
+  }
+  .lp-title {
+    margin-top: 16px;
+    font-size: 2.25rem;
+    line-height: 2.75rem;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: var(--text-strong-950);
+  }
+  .lp-lead {
+    margin-top: 12px;
+    font-size: 1.0625rem;
+    line-height: 1.65rem;
+    color: var(--text-sub-600);
+  }
+  .lp-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .lp-stats > div {
+    min-width: 120px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--dash-paper);
+    box-shadow: inset 0 0 0 1px var(--dash-line);
+  }
+  .lp-stats dt { font-size: 0.875rem; color: var(--text-sub-600); }
+  .lp-stats dd { margin-top: 4px; font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em; color: var(--text-strong-950); }
+  .lp-stats dd.lp-mono { font-size: 0.9375rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0; padding-top: 6px; }
+  .lp-tip {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid var(--dash-line);
+    font-size: 0.875rem;
+    color: var(--text-sub-600);
+  }
+  .lp-tip kbd {
+    padding: 1px 6px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 0.8125rem;
+    background: var(--dash-paper);
+    box-shadow: inset 0 0 0 1px var(--stroke-sub-300);
+  }
+  .lp-h2 { font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; color: var(--text-strong-950); }
+  .lp-sub { margin-top: 4px; font-size: 0.875rem; color: var(--text-sub-600); }
+  .lp-flow {
+    display: grid;
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  }
+  .lp-flow-step { position: relative; display: flex; }
+  .lp-flow-card {
+    position: relative;
+    display: block;
+    width: 100%;
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--dash-paper);
+    box-shadow: var(--dash-lift);
+    text-decoration: none !important;
+    color: inherit !important;
+    transition: transform 150ms ease, box-shadow 150ms ease;
+  }
+  a.lp-flow-card:hover { transform: translateY(-2px); box-shadow: var(--dash-lift), 0 8px 20px rgb(16 24 40 / 0.08); }
+  .lp-flow-card.is-locked { opacity: 0.55; }
+  .lp-flow-num { position: absolute; right: 14px; top: 12px; font-size: 0.8125rem; font-weight: 600; color: var(--text-soft-400); }
+  .lp-flow-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--dash-mark) 12%, var(--dash-paper));
+    color: var(--dash-mark);
+  }
+  .lp-flow-arrow { display: none; }
+  @media (min-width: 1100px) {
+    .lp-flow { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 20px; }
+    .lp-flow-arrow {
+      display: block;
+      position: absolute;
+      right: -18px;
+      top: 50%;
+      z-index: 1;
+      width: 16px;
+      height: 16px;
+      margin-top: -8px;
+      color: var(--text-soft-400);
+    }
+  }
+  .lp-mod-grid {
+    display: grid;
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+    gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  }
+  .lp-mod { border-radius: 14px; padding: 8px; background: var(--dash-paper); box-shadow: var(--dash-lift); }
+  .lp-mod a { text-decoration: none !important; color: inherit; }
+  .lp-mod-head { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; transition: background-color 150ms ease; }
+  .lp-mod-head:hover { background: var(--bg-weak-50); }
+  .lp-mod-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--dash-mark) 12%, var(--dash-paper));
+    color: var(--dash-mark);
+  }
+  .lp-mod-links { margin: 4px 0 0; padding: 6px 0 2px; list-style: none; border-top: 1px solid var(--dash-line); }
+  .lp-mod-link, .lp-mod-more {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 0.875rem;
+    color: var(--text-sub-600) !important;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+  .lp-mod-link:hover { background: var(--bg-weak-50); color: var(--text-strong-950) !important; }
+  .lp-mod-more { padding-left: 34px; color: var(--dash-mark) !important; }
+  .lp-mod-more:hover { text-decoration: underline !important; }
 
   /* --- the billing desk: the work waiting, as large tiles that each open the screen where it is done */
   .bill-tiles {

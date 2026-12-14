@@ -20,7 +20,7 @@ from apps.sales.models import SalesInvoice
 TODAY = date(2026, 6, 15)
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", EINVOICE_PROVIDER="mock")
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", EINVOICE_PROVIDER="mock", EINVOICE_HOLD_MINUTES=0)
 class BillingFlowTests(TestCase):
     @classmethod
     def setUpTestData(cls):

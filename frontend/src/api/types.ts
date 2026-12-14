@@ -110,6 +110,27 @@ export interface Location {
   code: string
   name: string
   is_active: boolean
+  address1?: string
+  city?: string
+  state?: number | null
+  pincode?: string
+}
+
+export interface EwayPlace { name: string; address: string; place: string; pincode: string; state: string }
+
+/** Part A of the e-way bill as the portal will see it. */
+export interface EwayRoute {
+  supply: string
+  document: string
+  transaction_type: number
+  transaction_label: string
+  from: EwayPlace
+  from_store: string
+  dispatch_from_store: boolean
+  to: EwayPlace
+  inter_state: boolean
+  goods_value: Decimal
+  all_services: boolean
 }
 
 export interface Item {
@@ -323,6 +344,10 @@ export interface SalesInvoice extends TaxDocument {
   emailed_at: string | null
   job_work: boolean
   driver_name: string
+  driver_mobile: string
+  vehicle_type: 'R' | 'O'
+  distance_auto: boolean
+  eway_route: EwayRoute | null
   annexure: JobWorkAnnexureRow[]
   job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
 }

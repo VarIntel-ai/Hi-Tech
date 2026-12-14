@@ -1,9 +1,11 @@
+from decimal import Decimal
+
 from django.db import transaction
 from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 from apps.core.models import DocType, FinancialYear, NumberSeries
-from apps.gst.models import EInvoice
+from apps.gst.models import EInvoice, EwayBill
 
 from . import services
 from .models import (
@@ -232,6 +234,7 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     location_code = serializers.CharField(source="location.code", read_only=True)
     order_number = serializers.CharField(source="order.number", read_only=True, default="")
     annexure = serializers.SerializerMethodField()
+    eway_route = serializers.SerializerMethodField()
     job_work_short = serializers.SerializerMethodField()
     line_model = SalesInvoiceLine
     parent_field = "invoice"
@@ -248,9 +251,35 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "distance_km", "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "remarks",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
-            "job_work", "driver_name", "annexure", "job_work_short", "einvoice", "lines",
+            "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
+            "annexure", "job_work_short", "einvoice", "lines",
         ]
         read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at"]
+
+    def get_eway_route(self, obj):
+        """Part A of the e-way bill as the portal will see it, for the transport screen."""
+        if not obj.pk or not obj.party_id or not obj.location_id:
+            return None
+        company = obj.company
+        disp = obj.dispatch_from()
+        origin = disp or {"name": (company.legal_name or company.name)[:100], "address": company.address1,
+                          "place": company.city, "pincode": company.pincode, "state": company.state}
+        dest = obj.destination()
+        place = lambda a: {"name": a["name"], "address": a["address"], "place": a["place"], "pincode": a["pincode"] or "",
+                           "state": a["state"].name if a["state"] else ""}
+        goods = sum((l.taxable_value for l in obj.lines.all() if not l.item.hsn.is_service), Decimal(0)) if obj.pk else 0
+        tt = obj.ewb_transaction_type()
+        return {
+            "supply": "Outward · Job work" if obj.job_work else "Outward · Supply",
+            "document": "Tax invoice",
+            "transaction_type": tt,
+            "transaction_label": dict(EwayBill.TRANSACTION_TYPES)[tt],
+            "from": place(origin), "from_store": obj.location.code, "dispatch_from_store": bool(disp),
+            "to": place(dest),
+            "inter_state": bool(origin["state"] and dest["state"] and origin["state"].pk != dest["state"].pk),
+            "goods_value": str(goods),
+            "all_services": goods == 0,
+        }
 
     def get_annexure(self, obj):
         if not obj.job_work:

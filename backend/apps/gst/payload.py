@@ -138,12 +138,24 @@ def build(doc):
             "Stcd": ship_to.state.code,
         }
 
+    disp = doc.dispatch_from() if isinstance(doc, SalesInvoice) else None
+    if disp is not None:
+        payload["DispDtls"] = {
+            "Nm": disp["name"],
+            "Addr1": disp["address"],
+            "Loc": disp["place"] or disp["address"][:50],
+            "Pin": _pin(disp["pincode"]),
+            "Stcd": disp["state"].code,
+        }
+
     goods = [i for i in items if i["IsServc"] == "N"]
     # The portal refuses an e-way bill with the IRN when every line is a service (e.g. job work charges, SAC 99...);
     # those invoices get a separate e-way bill.
     # Job work invoices too: their e-way bill must carry the value of the customer's parts (stand-alone e-way bill).
-    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and doc.distance_km and (doc.vehicle_no or doc.transporter_gstin):
-        ewb = {"Distance": doc.distance_km, "TransMode": doc.transport_mode}
+    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and (doc.distance_km or doc.distance_auto) \
+            and (doc.vehicle_no or doc.transporter_gstin or (doc.transport_mode != "1" and doc.lr_no)):
+        # Distance 0 asks the portal to work it out from the PIN codes.
+        ewb = {"Distance": 0 if doc.distance_auto else doc.distance_km, "TransMode": doc.transport_mode}
         if doc.transporter_gstin:
             ewb["TransId"] = doc.transporter_gstin
         if doc.transporter_name:
@@ -154,6 +166,6 @@ def build(doc):
             ewb["TransDocDt"] = doc.lr_date.strftime("%d/%m/%Y")
         if doc.vehicle_no:
             ewb["VehNo"] = doc.vehicle_no.replace(" ", "").upper()
-            ewb["VehType"] = "R"
+            ewb["VehType"] = doc.vehicle_type or "R"
         payload["EwbDtls"] = ewb
     return payload

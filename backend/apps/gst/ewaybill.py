@@ -81,11 +81,18 @@ def prefill_from_invoice(invoice):
         "distance_km": invoice.distance_km, "trans_mode": invoice.transport_mode or "1",
         "vehicle_no": invoice.vehicle_no, "transporter_id": invoice.transporter_gstin,
         "transporter_name": invoice.transporter_name, "trans_doc_no": invoice.lr_no, "trans_doc_date": invoice.lr_date,
+        "vehicle_type": invoice.vehicle_type or "R", "transaction_type": invoice.ewb_transaction_type(),
     })
+    if invoice.distance_auto:
+        data["distance_km"] = 0
+    disp = invoice.dispatch_from()
+    if disp is not None:
+        data.update({"from_address": disp["address"][:120], "from_place": (disp["place"] or "")[:50],
+                     "from_pincode": disp["pincode"]})  # same state: another state would be a separate GSTIN
     ship = invoice.ship_to
     if ship is not None:
         data.update({
-            "transaction_type": 2, "to_address": ", ".join(p for p in [ship.address1, getattr(ship, "address2", "")] if p)[:120],
+            "to_address": ", ".join(p for p in [ship.address1, getattr(ship, "address2", "")] if p)[:120],
             "to_place": ship.city[:50], "to_pincode": ship.pincode, "ship_to_state": ship.state_id,
         })
     taxes = {"cgst_value": invoice.cgst_amount, "sgst_value": invoice.sgst_amount,

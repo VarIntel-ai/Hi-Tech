@@ -178,6 +178,9 @@ ALERT_EMAILS = [e.strip() for e in env("ALERT_EMAILS", "").split(",") if e.strip
 # Automation (see apps/gst/management/commands/run_automation.py)
 EINVOICE_PROVIDER = env("EINVOICE_PROVIDER", "mock")
 EINVOICE_MAX_ATTEMPTS = int(env("EINVOICE_MAX_ATTEMPTS", "5"))
+# A posted sales invoice waits this long for its transport details (step 2 on the invoice page) before the
+# worker makes its IRN on its own. "Generate IRN" on the page does it at once. 0 = no wait.
+EINVOICE_HOLD_MINUTES = int(env("EINVOICE_HOLD_MINUTES", "30"))
 # Sandbox.co.in (EINVOICE_PROVIDER=sandbox). Keys stay in the server's .env only.
 SANDBOX_BASE_URL = env("SANDBOX_BASE_URL", "https://test-api.sandbox.co.in")
 SANDBOX_API_KEY = env("SANDBOX_API_KEY", "")

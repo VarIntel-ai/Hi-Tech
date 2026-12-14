@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Sum
@@ -252,11 +253,13 @@ def _check_einvoice_rates(doc):
             )
 
 
-def _maybe_queue_einvoice(doc, **link):
+def _maybe_queue_einvoice(doc, *, hold_minutes=0, **link):
+    """Queue the IRN. A sales invoice waits `hold_minutes` for its transport details first, so the e-way bill
+    can be made with the IRN; the person can generate it sooner from the invoice page."""
     from apps.gst.models import EInvoice
 
     if doc.company.einvoice_enabled and doc.invoice_type != InvoiceType.B2C and doc.company.gstin:
-        EInvoice.objects.create(company=doc.company, **link)
+        EInvoice.objects.create(company=doc.company, next_attempt_at=timezone.now() + timedelta(minutes=hold_minutes), **link)
 
 
 def _tax_lines(doc, *, sign):
@@ -384,8 +387,83 @@ def post_invoice(invoice, *, user=None, request=None):
     for order in orders:
         _close_order_if_complete(order)
     refresh_job_work_drafts(company, party.pk, exclude=invoice)
-    _maybe_queue_einvoice(invoice, invoice=invoice)
+    _maybe_queue_einvoice(invoice, hold_minutes=settings.EINVOICE_HOLD_MINUTES, invoice=invoice)
     audit.record("POST", invoice, user=user, request=request, changes={"number": invoice.number, "total": str(invoice.grand_total)})
+    return invoice
+
+
+TRANSPORT_FIELDS = (
+    "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no", "driver_name", "distance_km",
+    "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "vehicle_type", "driver_mobile", "distance_auto",
+)
+
+
+def transport_errors(invoice):
+    """What the e-way bill portal would refuse, field by field, so the clerk fixes it before the IRN is sent."""
+    import re
+
+    errors = {}
+    road = invoice.transport_mode in ("", SalesInvoice.TransportMode.ROAD)
+    if road:
+        if not (invoice.vehicle_no or invoice.transporter_gstin):
+            errors["vehicle_no"] = "Give the vehicle number, or the transporter's GSTIN / ID if they will add the vehicle."
+        elif invoice.vehicle_no and not re.fullmatch(r"[A-Z]{2}[0-9A-Z]{1,3}[A-Z]{0,3}[0-9]{4}|TM[0-9A-Z]{6,10}|[A-Z]{2}[0-9]{2}BH[0-9]{4}[A-Z]{1,2}", invoice.vehicle_no):
+            errors["vehicle_no"] = "This doesn't look like a vehicle number. Use the format HR55AB1234 (no spaces)."
+    else:
+        if invoice.vehicle_type == "O":
+            errors["vehicle_type"] = "Over dimensional cargo applies only to road transport."
+        if not invoice.lr_no:
+            errors["lr_no"] = f"Give the {dict(SalesInvoice.TransportMode.choices)[invoice.transport_mode].lower()} transport document number (RR, airway bill or bill of lading)."
+        if not invoice.lr_date:
+            errors["lr_date"] = "Give the transport document date."
+    if invoice.lr_no and len(invoice.lr_no) > 15:
+        errors["lr_no"] = "The transport document number can be at most 15 characters."
+    if invoice.transporter_gstin and not re.fullmatch(r"[0-9A-Z]{15}", invoice.transporter_gstin):
+        errors["transporter_gstin"] = "A transporter GSTIN / ID has 15 letters and digits."
+    if not invoice.distance_km and not invoice.distance_auto:
+        errors["distance_km"] = "Give the distance in km, or let the portal work it out from the PIN codes."
+    if invoice.driver_mobile and not re.fullmatch(r"[6-9][0-9]{9}", invoice.driver_mobile):
+        errors["driver_mobile"] = "Give a 10-digit mobile number."
+    # PIN codes: the portal works out distance and validity from them, so a missing one can't be sent as a dummy.
+    dest = invoice.destination()
+    if not re.fullmatch(r"[1-9][0-9]{5}", dest["pincode"] or ""):
+        errors["route"] = f"The delivery address ({dest['name']}) has no valid PIN code. Add it in the customer master."
+    company = invoice.company
+    if not re.fullmatch(r"[1-9][0-9]{5}", company.pincode or ""):
+        errors["route"] = "The company has no valid PIN code. Add it in company settings."
+    loc = invoice.location
+    if loc is not None and loc.address1 and not (loc.pincode and loc.state_id):
+        errors["route"] = f"Store {loc.code} has an address but no PIN code or state. Complete it in the locations master."
+    return errors
+
+
+@transaction.atomic
+def update_transport(invoice, data, *, user=None, request=None):
+    """Step 2 after posting: transport details for the e-way bill. Allowed until the IRN or an e-way bill is made,
+    because both carry these details to the government portal."""
+    from apps.gst.models import EInvoice, EwayBill
+
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    if invoice.status != DocStatus.POSTED:
+        raise ValidationError("Transport details are added after the invoice is posted; on a draft, save the bill first.")
+    # Lock the e-invoice so the worker can't send it while the details change.
+    einv = EInvoice.objects.select_for_update().filter(invoice=invoice).first()
+    if einv is not None and einv.status not in (EInvoice.Status.PENDING, EInvoice.Status.FAILED):
+        raise ValidationError("The IRN is already made, so transport details can't change here. "
+                              "Use the e-way bill panel to make or update the e-way bill.")
+    if EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED, cancelled_at__isnull=True).exists():
+        raise ValidationError("An e-way bill is already made for this invoice. Update its vehicle from the e-way bill panel.")
+    changes = {}
+    for field in TRANSPORT_FIELDS:
+        if field in data and getattr(invoice, field) != data[field]:
+            changes[field] = str(data[field])
+            setattr(invoice, field, data[field])
+    errors = transport_errors(invoice)
+    if errors:
+        raise ValidationError(errors)
+    invoice.save(update_fields=[*TRANSPORT_FIELDS, "updated_at"])
+    if changes:
+        audit.record("UPDATE", invoice, user=user, request=request, changes=changes)
     return invoice
 
 

@@ -111,6 +111,11 @@ class Location(CompanyModel):
     code = models.CharField(max_length=10)
     name = models.CharField(max_length=60)
     is_active = models.BooleanField(default=True)
+    # Where goods leave from, when that is not the company's registered address (e-way bill "dispatch from").
+    address1 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60, blank=True)
+    state = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    pincode = models.CharField(max_length=6, blank=True, validators=[validate_pincode])
 
     class Meta:
         ordering = ["code"]

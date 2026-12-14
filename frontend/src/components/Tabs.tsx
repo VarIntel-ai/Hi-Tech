@@ -122,11 +122,11 @@ export function TabBar({ onShowMenu }: { onShowMenu?: () => void }) {
           role="tab"
           aria-selected={onDashboard}
           onClick={() => navigate('/')}
-          title="Dashboard"
+          title="Home"
           className={cn('app-tab shrink-0 px-2.5', onDashboard && 'is-active')}
         >
           <RiHome5Line className="size-4" />
-          <span className="hidden sm:inline">Dashboard</span>
+          <span className="hidden sm:inline">Home</span>
         </button>
         {tabs.length > 0 && <span className="mx-1 h-5 w-px shrink-0 bg-stroke-soft-200" aria-hidden="true" />}
         {tabs.map((t) => {
@@ -275,7 +275,7 @@ function NoAccess({ label }: { label: string }) {
       </p>
       <button type="button" onClick={() => navigate('/')}
         className="mt-6 rounded-lg bg-primary-base px-4 py-2 text-label-sm text-static-white transition hover:bg-primary-darker">
-        Go to Dashboard
+        Go to Home
       </button>
     </div>
   )

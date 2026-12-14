@@ -124,7 +124,7 @@ def hsn_used_until(hsn):
 class LocationSerializer(CompanyScopedSerializer):
     class Meta:
         model = Location
-        fields = ["id", "code", "name", "is_active"]
+        fields = ["id", "code", "name", "is_active", "address1", "city", "state", "pincode"]
 
 
 class ItemSerializer(CompanyScopedSerializer):

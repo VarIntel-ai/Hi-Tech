@@ -192,6 +192,9 @@ class SalesInvoice(TaxDocument):
         default=False, help_text="Job work invoice: returns the customer's own parts and bills the process charge"
     )
     driver_name = models.CharField(max_length=60, blank=True)
+    driver_mobile = models.CharField(max_length=10, blank=True)
+    vehicle_type = models.CharField(max_length=1, default="R", choices=[("R", "Regular"), ("O", "Over dimensional cargo")])
+    distance_auto = models.BooleanField(default=False, help_text="Let the portal work out the distance from the PIN codes")
 
     class Meta(TaxDocument.Meta):
         constraints = [
@@ -203,6 +206,33 @@ class SalesInvoice(TaxDocument):
 
     def __str__(self):
         return f"Invoice {self.number or '(draft #%s)' % self.pk}"
+
+    # --- e-way bill route -------------------------------------------------------------------------------------------
+    def dispatch_from(self):
+        """The store's own address when goods leave from somewhere other than the registered office, else None."""
+        loc = self.location
+        if loc is None or not (loc.address1 and loc.pincode and loc.state_id):
+            return None
+        company = self.company
+        if loc.pincode == company.pincode and loc.address1.strip().lower() == (company.address1 or "").strip().lower():
+            return None
+        return {"name": f"{company.legal_name or company.name}"[:100], "address": loc.address1[:100], "place": loc.city[:50],
+                "pincode": loc.pincode, "state": loc.state}
+
+    def destination(self):
+        """Where the goods go: the ship-to address, or the buyer's own address."""
+        ship, party = self.ship_to, self.party
+        if ship is not None:
+            return {"name": ship.name[:100], "address": ship.address1[:100], "place": ship.city[:50],
+                    "pincode": ship.pincode, "state": ship.state}
+        return {"name": (self.bill_name or party.name)[:100], "address": (party.address1 or "")[:100],
+                "place": (party.city or "")[:50], "pincode": party.pincode or "", "state": party.state}
+
+    def ewb_transaction_type(self):
+        """1 regular, 2 bill-to ship-to, 3 bill-from dispatch-from, 4 both (NIC e-way bill transaction types)."""
+        ship = 2 if self.ship_to_id else 0
+        disp = 3 if self.dispatch_from() else 0
+        return {0: 1, 2: 2, 3: 3, 5: 4}[ship + disp]
 
 
 class SalesInvoiceLine(TaxLine):

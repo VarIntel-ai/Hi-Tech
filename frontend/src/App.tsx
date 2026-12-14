@@ -9,7 +9,8 @@ import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
-import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
+import { AuditLog, CompanySettings, Login } from './screens/Home'
+import { Landing } from './screens/home/Landing'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
@@ -62,7 +63,7 @@ export default function App() {
       <Route path="/apps/:key" element={<AppPreview />} />
       <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
-        <Route index element={<Dashboard />} />
+        <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
         <Route path="masters/items" element={<ItemsScreen />} />
         <Route path="masters/hsn" element={<HsnScreen />} />

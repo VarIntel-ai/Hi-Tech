@@ -272,7 +272,7 @@ export function Select({ options, value, onChange, placeholder, disabled, size =
   const current = value === null || value === undefined || value === '' ? (placeholder !== undefined ? NONE : '') : String(value)
   return (
     <ASelect.Root size={size} hasError={field.hasError} value={current} disabled={disabled} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
-      <ASelect.Trigger id={id ?? field.id} aria-label={rest['aria-label']} className={cn('min-w-0', className)}>
+      <ASelect.Trigger id={id ?? field.id} aria-label={rest['aria-label']} className={cn('min-w-0 overflow-hidden [&>span]:min-w-0 [&>span]:overflow-hidden', className)}>
         <ASelect.Value placeholder={placeholder ?? 'Select…'} />
       </ASelect.Trigger>
       <ASelect.Content className="max-h-80">

@@ -245,6 +245,10 @@ const locations: MasterConfig<Location> = {
     { name: 'code', label: 'Code', maxLength: 10 },
     { name: 'name', label: 'Name' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
+    { name: 'address1', label: 'Dispatch address (if goods leave from here and not the office)', maxLength: 100 },
+    { name: 'city', label: 'City', maxLength: 60 },
+    { name: 'state', label: 'State', type: 'state' },
+    { name: 'pincode', label: 'PIN code', maxLength: 6 },
   ],
   blank: { is_active: true },
 }

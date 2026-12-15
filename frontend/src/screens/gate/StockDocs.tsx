@@ -13,6 +13,7 @@ import {
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
+import { defaultSeriesId } from '../../series'
 
 const STATUS = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const REASONS = [
@@ -115,7 +116,7 @@ export function IssueEditor() {
   const set = (patch: Partial<Issue>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<IssueLine>) => set({ lines: lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
   const err = (name: string) => fieldError(d.save.error, name)
-  const seriesId = form.series ?? series.data?.[0]?.id ?? null
+  const seriesId = form.series ?? defaultSeriesId(series.data, form.date) ?? null
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
@@ -233,7 +234,7 @@ export function MergeEditor() {
   })
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? series.data?.[0]?.id ?? null, date: form.date, from_item: form.from_item, to_item: form.to_item, location: form.location,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, from_item: form.from_item, to_item: form.to_item, location: form.location,
     qty: form.qty || '0', retire_from_item: !!form.retire_from_item, remarks: form.remarks,
   })
   const available = stock.data?.[0]

@@ -17,6 +17,7 @@ import {
 import { date, dateTime, firstOfMonth, money, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 type Kind = 'C' | 'B' | 'J'
 
@@ -160,9 +161,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   useEffect(() => {
     if (voucher.data) setForm({ ...voucher.data, lines: voucher.data.lines.map((l) => ({ ...l, key: `s${l.id}` })) })
   }, [voucher.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   useEffect(() => {
     if (isNew && kind !== 'J' && !form.book && bookOptions.length) setForm((f) => ({ ...f, book: bookOptions[0].id }))
   }, [isNew, kind, form.book, bookOptions])
@@ -230,8 +229,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
           <Card title="Voucher" icon={RiFileTextLine} description="The number is given when the voucher is posted">
             <FormGrid>
               <Field label="Series" error={fieldError(err, 'series')}>
-                <Select value={form.series ?? ''} disabled={!isNew} onChange={(val) => set({ series: Number(val) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(val) => set({ date: val })} /></Field>

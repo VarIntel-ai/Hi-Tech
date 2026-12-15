@@ -20,6 +20,7 @@ import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
 import { ProcessChain } from '../../components/ProcessChain'
 import { cn } from '../../alignui/utils/cn'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 export const ENTRY_TYPES: { value: GateEntryType; label: string }[] = [
   { value: 'PUR', label: 'Purchase' },
@@ -284,9 +285,14 @@ export function GateEntryEditor() {
       setEntryAt(toLocalInput(entry.data.entry_at))
     }
   }, [entry.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  // CMC keeps purchase gate entries on their own series (PQ) and everything else on GE: the entry type decides it.
+  const typeSeries = useMemo(() => {
+    const all = series.data ?? []
+    const isPurchaseSeries = (s: NumberSeries) => s.code === 'PQ' || /purchase/i.test(s.name)
+    const match = all.filter((s) => isPurchaseSeries(s) === isPurchase)
+    return match.length ? match : all
+  }, [series.data, isPurchase])
+  const seriesList = useDocSeries(typeSeries, form.entry_at, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   // An order row and the entry line picked from it share a key: "p<id>" for a purchase-order line, "o<id>" for a customer order line.
@@ -443,8 +449,7 @@ export function GateEntryEditor() {
           <fieldset disabled={!editable} className={`${!editable && !isNew ? 'read-view ' : ''}m-0 flex min-w-0 flex-col gap-5 border-0 p-0`}>
             <FormGrid>
               <Field label="Series" error={fieldError(err, 'series')}>
-                <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} | ${s.name} — next ${s.preview}` }))} />
+                <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
               </Field>
               <Field label="Entry no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
               <Field label="Date & time" error={fieldError(err, 'entry_at')}>

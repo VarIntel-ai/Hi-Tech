@@ -18,11 +18,11 @@ import {
 import { date, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty } from './common'
 import { UnitTag } from '../../components/UnitTag'
+import { defaultSeriesId } from '../../series'
 
 function useSeries(docType: string) {
   return useQuery({ queryKey: ['/number-series', docType], queryFn: () => api<NumberSeries[]>(`/number-series/?doc_type=${docType}&is_active=true`) })
 }
-const defaultSeries = (s?: NumberSeries[]) => s?.find((x) => x.is_default)?.id ?? s?.[0]?.id ?? null
 
 /** Shared save / action / delete plumbing for a document with lines. */
 function useDoc<T extends { id: number; status: string }>(base: string, path: string, id: string | undefined, blank: Partial<T>) {
@@ -126,7 +126,7 @@ export function IndentEditor() {
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? defaultSeries(series.data), date: form.date, department: form.department, requested_by_name: form.requested_by_name,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, department: form.department, requested_by_name: form.requested_by_name,
     required_by: form.required_by || null, priority: form.priority, remarks: form.remarks,
     lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', required_by: l.required_by || null, purpose: l.purpose })),
   })
@@ -218,7 +218,7 @@ export function PendingIndents() {
   const make = useMutation({
     mutationFn: () => api<{ id: number }>('/purchase/indents/make-order/', {
       method: 'POST',
-      json: { party, series: defaultSeries(series.data), date: today(), lines: Object.entries(picked).map(([k, v]) => ({ indent_line: Number(k), qty: v })) },
+      json: { party, series: defaultSeriesId(series.data, today()), date: today(), lines: Object.entries(picked).map(([k, v]) => ({ indent_line: Number(k), qty: v })) },
     }),
     onSuccess: (po) => navigate(`/purchase/orders/${po.id}`),
   })
@@ -489,7 +489,7 @@ export function PurchaseReturnEditor() {
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? defaultSeries(series.data), date: form.date, party: form.party, bill: form.bill || null, reason: form.reason,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, party: form.party, bill: form.bill || null, reason: form.reason,
     transporter: form.transporter, vehicle_no: form.vehicle_no, remarks: form.remarks,
     lines: lines.map((l) => ({ mrn_line: l.mrn_line, item: l.item, location: l.location, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
   })

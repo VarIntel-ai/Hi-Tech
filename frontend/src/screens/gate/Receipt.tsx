@@ -17,6 +17,7 @@ import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../compo
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
 import { ProcessChain } from '../../components/ProcessChain'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const RECEIPT_STATUSES = [{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]
 
@@ -95,9 +96,7 @@ export function ReceiptEditor() {
   const gate = useQuery({ queryKey: ['/gate/entries', String(gateEntryId)], queryFn: () => api<GateEntry>(`/gate/entries/${gateEntryId}/`), enabled: Boolean(gateEntryId) })
 
   useEffect(() => { if (receipt.data) setForm({ ...receipt.data }) }, [receipt.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   // When a gate entry is picked on a new receipt, bring its lines and challan details across.
   useEffect(() => {
     const g = gate.data
@@ -224,8 +223,7 @@ export function ReceiptEditor() {
             </Field>
             <Field label="Date" required error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Series" error={fieldError(err, 'series')} hint={isNew ? `Receipt no. on saving: ${(series.data ?? []).find((x) => x.id === form.series)?.preview ?? '—'}` : `Receipt no. ${form.number}`}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                options={(series.data ?? []).map((x) => ({ value: x.id, label: `${x.code} · ${x.name}` }))} />
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} next={false} onChange={(id) => set({ series: id })} />
             </Field>
           </FormGrid>
           {gate.data && (

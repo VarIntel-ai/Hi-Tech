@@ -7,6 +7,7 @@ model permissions plus `CompanyMembership`.
 """
 
 import re
+import uuid
 from pathlib import Path
 
 from django.conf import settings
@@ -300,7 +301,8 @@ class AuditLog(models.Model):
 
 
 def _branding_path(instance, filename):
-    return f"branding/logo{Path(filename).suffix.lower()}"
+    # A new name for every picture: the logo's address (and so the browser's cached copy) changes with each upload.
+    return f"branding/logo-{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class Branding(models.Model):

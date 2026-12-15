@@ -111,3 +111,15 @@ class BrandingTests(TestCase):
         self.assertEqual(self.client_for().get(URL).data["name"], "Second")
         with self.assertRaises(IntegrityError), transaction.atomic():
             Branding.objects.create(pk=2, name="Another")
+
+    def test_every_new_logo_gets_a_new_address(self):
+        admin = self.client_for(self.admin)
+        seen = []
+        for step in ["a", "b", "c", "remove", "d"]:
+            with self.captureOnCommitCallbacks(execute=True):
+                if step == "remove":
+                    admin.put(URL, {"remove_logo": "1"}, format="multipart")
+                    continue
+                url = admin.put(URL, {"logo": SimpleUploadedFile(f"{step}.png", png())}, format="multipart").data["logo"]
+            self.assertNotIn(url, seen)
+            seen.append(url)

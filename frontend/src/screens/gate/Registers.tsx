@@ -1,5 +1,6 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import { useQuery } from '@tanstack/react-query'
-import { RiArchiveStackLine, RiBookOpenLine, RiCalendarLine, RiFileExcel2Line, RiPrinterLine } from '@remixicon/react'
+import { RiArchiveStackLine, RiBookOpenLine, RiCalendarLine, RiFileExcel2Line } from '@remixicon/react'
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
@@ -72,8 +73,7 @@ export function JobWorkRegister() {
   return (
     <div>
       <PageHeader title="Job work register" code="S3016" icon={RiBookOpenLine} description="Each customer challan received, the invoices that sent its parts back, and what is still with us.">
-        <Button icon={RiFileExcel2Line} onClick={exportRows} disabled={!rows.length}>Export CSV</Button>
-        <Button icon={RiPrinterLine} onClick={() => window.print()} disabled={!rows.length}>Print</Button>
+        <ShareMenu onPrint={() => window.print()} disabled={!rows.length} extra={[{ label: 'Export CSV', hint: 'opens in Excel', icon: RiFileExcel2Line, onSelect: exportRows }]} />
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
@@ -153,7 +153,7 @@ export function JobWorkStockRegister() {
         <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => csv('job-work-stock',
           ['Party', 'Item', 'Item name', 'Unit', 'Opening', 'Received', 'Rejected', 'Despatched', 'Closing', 'Closing value'],
           rows.map((r) => [r.party_name, r.item_code, r.item_name, r.uom, r.opening, r.received, r.rejected, r.despatched, r.closing, r.closing_value]))}>Export CSV</Button>
-        <Button icon={RiPrinterLine} onClick={() => window.print()} disabled={!rows.length}>Print</Button>
+        <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
@@ -214,7 +214,7 @@ export function DailyStockRegister() {
           ['Item', 'Item name', 'Unit', 'Store', 'Date', 'Opening', 'In', 'Out', 'Closing'],
           rows.flatMap((r) => r.days.length ? r.days.map((d) => [r.item_code, r.item_name, r.uom, r.location_code, d.date, d.opening, d.qty_in, d.qty_out, d.closing])
             : [[r.item_code, r.item_name, r.uom, r.location_code, '', r.opening, '0', '0', r.closing]]))}>Export CSV</Button>
-        <Button icon={RiPrinterLine} onClick={() => window.print()} disabled={!rows.length}>Print</Button>
+        <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>

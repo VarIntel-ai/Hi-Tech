@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from apps.core.seller import seller_of
 from apps.sales.models import InvoiceType, SalesInvoice
 
 FREIGHT_SAC = "996511"  # road transport of goods
@@ -44,17 +45,19 @@ def build(doc):
     if party.email:
         buyer["Em"] = party.email
 
+    # The plant's own GSTIN and address when it is registered separately, else the company's.
+    s = seller_of(doc)
     seller = {
-        "Gstin": company.gstin,
-        "LglNm": company.legal_name or company.name,
-        "TrdNm": company.name,
-        "Addr1": company.address1[:100],
-        "Loc": company.city[:50],
-        "Pin": _pin(company.pincode),
-        "Stcd": company.state.code,
+        "Gstin": doc.seller_gstin or s.gstin,
+        "LglNm": s.legal_name,
+        "TrdNm": s.trade_name,
+        "Addr1": s.address1[:100],
+        "Loc": s.city[:50],
+        "Pin": _pin(s.pincode),
+        "Stcd": s.state.code,
     }
-    if company.address2:
-        seller["Addr2"] = company.address2[:100]
+    if s.address2:
+        seller["Addr2"] = s.address2[:100]
 
     items = []
     for line in doc.lines.select_related("item__hsn"):
@@ -127,6 +130,11 @@ def build(doc):
         },
     }
 
+    # Rule 53(1A): a credit or debit note names the invoice it corrects (number and date) as the preceding document.
+    original = getattr(doc, "against_invoice", None)
+    if original is not None and original.number:
+        payload["RefDtls"] = {"PrecDocDtls": [{"InvNo": original.number[:16], "InvDt": original.date.strftime("%d/%m/%Y")}]}
+
     ship_to = getattr(doc, "ship_to", None)
     if ship_to is not None:
         payload["ShipDtls"] = {
@@ -138,22 +146,37 @@ def build(doc):
             "Stcd": ship_to.state.code,
         }
 
+    disp = doc.dispatch_from() if isinstance(doc, SalesInvoice) else None
+    if disp is not None:
+        payload["DispDtls"] = {
+            "Nm": disp["name"],
+            "Addr1": disp["address"],
+            "Loc": disp["place"] or disp["address"][:50],
+            "Pin": _pin(disp["pincode"]),
+            "Stcd": disp["state"].code,
+        }
+
     goods = [i for i in items if i["IsServc"] == "N"]
     # The portal refuses an e-way bill with the IRN when every line is a service (e.g. job work charges, SAC 99...);
     # those invoices get a separate e-way bill.
     # Job work invoices too: their e-way bill must carry the value of the customer's parts (stand-alone e-way bill).
-    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and doc.distance_km and (doc.vehicle_no or doc.transporter_gstin):
-        ewb = {"Distance": doc.distance_km, "TransMode": doc.transport_mode}
+    from apps.gst.models import EwayBill
+
+    has_own_ewb = isinstance(doc, SalesInvoice) and EwayBill.objects.filter(invoice=doc, status=EwayBill.Status.GENERATED).exists()
+    if isinstance(doc, SalesInvoice) and goods and not doc.job_work and not has_own_ewb and (doc.distance_km or doc.distance_auto) \
+            and (doc.vehicle_no or doc.transporter_gstin or (doc.transport_mode != "1" and doc.lr_no)):
+        # Distance 0 asks the portal to work it out from the PIN codes.
+        ewb = {"Distance": 0 if doc.distance_auto else doc.distance_km, "TransMode": doc.transport_mode}
         if doc.transporter_gstin:
             ewb["TransId"] = doc.transporter_gstin
         if doc.transporter_name:
             ewb["TransName"] = doc.transporter_name
         if doc.lr_no:
             ewb["TransDocNo"] = doc.lr_no
-        if doc.lr_date:
+        if doc.lr_no and doc.lr_date:  # the date belongs to a transport document; alone it means nothing
             ewb["TransDocDt"] = doc.lr_date.strftime("%d/%m/%Y")
         if doc.vehicle_no:
             ewb["VehNo"] = doc.vehicle_no.replace(" ", "").upper()
-            ewb["VehType"] = "R"
+            ewb["VehType"] = doc.vehicle_type or "R"
         payload["EwbDtls"] = ewb
     return payload

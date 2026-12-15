@@ -21,7 +21,7 @@ from apps.masters.models import Item, Location, Party
 TODAY = date(2026, 6, 15)
 
 
-@override_settings(EINVOICE_PROVIDER="mock")
+@override_settings(EINVOICE_PROVIDER="mock", EINVOICE_HOLD_MINUTES=0)
 class EwayBillFlowTests(TestCase):
     @classmethod
     def setUpTestData(cls):

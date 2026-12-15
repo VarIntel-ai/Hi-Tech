@@ -13,32 +13,53 @@ class EInvoiceSerializer(serializers.ModelSerializer):
     document_date = serializers.SerializerMethodField()
     party_name = serializers.SerializerMethodField()
     amount = serializers.SerializerMethodField()
+    other_ewb = serializers.SerializerMethodField()
 
     class Meta:
         model = EInvoice
         fields = [
             "id", "status", "document_type", "document_id", "document_number", "document_date", "party_name",
             "amount", "irn", "ack_no", "ack_date", "ewb_no", "ewb_date", "ewb_valid_until", "ewb_vehicle_no", "ewb_cancelled_at", "ewb_active", "error", "attempts",
-            "next_attempt_at", "created_at", "request_payload",
+            "next_attempt_at", "created_at", "request_payload", "cancelled_at", "other_ewb", "manual", "recorded",
         ]
 
+    def get_other_ewb(self, obj):
+        # A stand-alone e-way bill made for this invoice (not with the IRN), so the list shows it too.
+        if not obj.invoice_id or obj.ewb_no:
+            return None
+        # Read from the prefetched list (the view prefetches invoice__eway_bills): no query per row.
+        e = max((b for b in obj.invoice.eway_bills.all() if b.ewb_no), key=lambda b: b.id, default=None)
+        return e and {"id": e.id, "no": e.ewb_no, "valid_until": e.valid_until, "status": e.status, "vehicle_no": e.vehicle_no}
+
+    @staticmethod
+    def _typed(obj, key, sub=None):
+        part = (obj.request_payload or {}).get(key) or {}
+        return part.get(sub) if sub else part
+
     def get_document_type(self, obj):
-        return "invoice" if obj.invoice_id else "note"
+        return "invoice" if obj.invoice_id else "note" if obj.note_id else "manual"
 
     def get_document_id(self, obj):
         return obj.invoice_id or obj.note_id
 
     def get_document_number(self, obj):
-        return obj.document.number
+        return obj.document.number if obj.document else self._typed(obj, "DocDtls", "No") or ""
 
     def get_document_date(self, obj):
-        return obj.document.date
+        if obj.document:
+            return obj.document.date
+        from datetime import datetime
+
+        try:
+            return datetime.strptime(self._typed(obj, "DocDtls", "Dt"), "%d/%m/%Y").date()
+        except (TypeError, ValueError):
+            return None
 
     def get_party_name(self, obj):
-        return obj.document.bill_name
+        return obj.document.bill_name if obj.document else self._typed(obj, "BuyerDtls", "LglNm") or ""
 
     def get_amount(self, obj):
-        return str(obj.document.grand_total)
+        return str(obj.document.grand_total) if obj.document else str(self._typed(obj, "ValDtls", "TotInvVal") or 0)
 
 
 class EwayBillLineSerializer(serializers.ModelSerializer):

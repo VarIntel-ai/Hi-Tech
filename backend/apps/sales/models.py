@@ -105,6 +105,8 @@ class TaxDocument(models.Model):
     bill_gstin = models.CharField(max_length=15, blank=True)
     bill_address = models.CharField(max_length=300, blank=True)
     bill_state = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    # The GSTIN the document is issued under (the plant's own, or the company's), frozen at posting time.
+    seller_gstin = models.CharField(max_length=15, blank=True)
     place_of_supply = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     invoice_type = models.CharField(max_length=6, choices=InvoiceType.choices, default=InvoiceType.B2B)
     reverse_charge = models.BooleanField(default=False)
@@ -167,6 +169,10 @@ class SalesInvoice(TaxDocument):
 
     ship_to = models.ForeignKey("masters.PartyAddress", null=True, blank=True, on_delete=models.PROTECT)
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, help_text="Dispatch from")
+    dispatch_plant = models.ForeignKey(
+        "masters.Plant", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Goods physically leave from this plant's address (same GSTIN); empty = the store's own address",
+    )
     order = models.ForeignKey(CustomerOrder, null=True, blank=True, on_delete=models.PROTECT, related_name="invoices")
     customer_po_no = models.CharField(max_length=40, blank=True)
     customer_po_date = models.DateField(null=True, blank=True)
@@ -192,6 +198,9 @@ class SalesInvoice(TaxDocument):
         default=False, help_text="Job work invoice: returns the customer's own parts and bills the process charge"
     )
     driver_name = models.CharField(max_length=60, blank=True)
+    driver_mobile = models.CharField(max_length=10, blank=True)
+    vehicle_type = models.CharField(max_length=1, default="R", choices=[("R", "Regular"), ("O", "Over dimensional cargo")])
+    distance_auto = models.BooleanField(default=False, help_text="Let the portal work out the distance from the PIN codes")
 
     class Meta(TaxDocument.Meta):
         constraints = [
@@ -203,6 +212,49 @@ class SalesInvoice(TaxDocument):
 
     def __str__(self):
         return f"Invoice {self.number or '(draft #%s)' % self.pk}"
+
+    # --- e-way bill route -------------------------------------------------------------------------------------------
+    def dispatch_from(self):
+        """Where the goods physically leave from, when that is not the seller's own address: the store's address,
+        else its plant's (a plant under the company's GSTIN). None when they leave from the seller's address."""
+        from apps.core.seller import seller_of
+
+        loc = self.location
+        if loc is None:
+            return None
+        plant = loc.plant
+        chosen = getattr(self, "dispatch_plant", None)
+        if chosen is not None and chosen.address1 and chosen.pincode and chosen.state_id:
+            # Picked on the transport page: another address of ours under the same GSTIN.
+            place = {"address": ", ".join(p for p in [chosen.address1, chosen.address2] if p), "place": chosen.city,
+                     "pincode": chosen.pincode, "state": chosen.state}
+        elif loc.address1 and loc.pincode and loc.state_id:
+            place = {"address": loc.address1, "place": loc.city, "pincode": loc.pincode, "state": loc.state}
+        elif plant is not None and plant.address1 and plant.pincode and plant.state_id:
+            place = {"address": ", ".join(p for p in [plant.address1, plant.address2] if p), "place": plant.city,
+                     "pincode": plant.pincode, "state": plant.state}
+        else:
+            return None
+        seller = seller_of(self)
+        if place["pincode"] == seller.pincode and place["address"].strip().lower() == seller.address.strip().lower():
+            return None
+        return {"name": seller.legal_name[:100], "address": place["address"][:100], "place": (place["place"] or "")[:50],
+                "pincode": place["pincode"], "state": place["state"]}
+
+    def destination(self):
+        """Where the goods go: the ship-to address, or the buyer's own address."""
+        ship, party = self.ship_to, self.party
+        if ship is not None:
+            return {"name": ship.name[:100], "address": ship.address1[:100], "place": ship.city[:50],
+                    "pincode": ship.pincode, "state": ship.state}
+        return {"name": (self.bill_name or party.name)[:100], "address": (party.address1 or "")[:100],
+                "place": (party.city or "")[:50], "pincode": party.pincode or "", "state": party.state}
+
+    def ewb_transaction_type(self):
+        """1 regular, 2 bill-to ship-to, 3 bill-from dispatch-from, 4 both (NIC e-way bill transaction types)."""
+        ship = 2 if self.ship_to_id else 0
+        disp = 3 if self.dispatch_from() else 0
+        return {0: 1, 2: 2, 3: 3, 5: 4}[ship + disp]
 
 
 class SalesInvoiceLine(TaxLine):

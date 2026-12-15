@@ -1,249 +1,459 @@
 /**
- * Hanger Watch preview, written for the plant owner, not for engineers. It answers two questions first: how did each
- * shift do today, and which workers are doing well or need a word. Then the line as it runs now and where the mistakes
- * happen. Behind it (later): cameras over the tanks and a server that counts the hangers on each row and times each dip.
- * The rule on the line: every row carries 6 hangers and stays 5 minutes in each tank. All numbers here are sample data.
+ * Hanger Watch preview, laid out like a control-room screen for the plant owner. Read top to bottom:
+ *  1. one status bar: is the line running, which shift is on, and the four figures that matter;
+ *  2. the plating line itself, live: the loading bay and each tank with the row in it, its hangers and its clock;
+ *  3. the shifts and one list of alerts (what needs a word or a check today);
+ *  4. the workers and the loading time over the last 24 hours.
+ * Behind it (later): cameras over the loading bay and the tanks, and a server that counts the hangers on each row,
+ * times the loading and times each dip. The shifts and the rules come from the Shifts page. All numbers are sample data.
  */
 import {
-  RiCheckboxCircleLine, RiErrorWarningLine, RiGroupLine, RiMapPinLine, RiThumbDownLine, RiThumbUpLine, RiTimeLine, RiWebcamLine,
+  RiAlarmWarningLine, RiArrowRightSLine, RiCameraLensLine, RiErrorWarningLine, RiSettings3Line, RiTimeLine, RiTimerLine,
+  RiUserLine,
 } from '@remixicon/react'
-import { type CSSProperties } from 'react'
-import { cn } from '../../../components/ui'
-import { Avatar, Panel, Pill, useTicker } from './kit'
+import { useState, type CSSProperties, type ReactNode } from 'react'
+import { Button, cn } from '../../../components/ui'
+import type { App } from '../apps'
+import { HangerShifts } from './HangerShifts'
+import {
+  clock, duration, intoShift, lengthOf, loadSetup, mmss, saveSetup, span, tintOf, type HangerSetup, type LineRules, type Shift,
+} from './hangerSetup'
+import { Panel, useTicker } from './kit'
 
-const PER_ROW = 6
-const DIP = 300 // 5 minutes in each tank
-const LATE = 15 // seconds over or under before it counts as a mistake
 const ROWS = 8
-
-const TANKS = ['Degreasing', 'Rinse', 'Plating', 'Final rinse']
-const LOAD = [6, 6, 5, 6, 6, 4, 6, 6] // hangers on each row this round
-const STAY = [300, 302, 296, 248, 301, 355, 299, 303] // how long each row stays in a tank this round
-
-/** A score out of 100: how often the row was fully loaded and the time in the tank was right. */
-const score = (full: number, onTime: number) => Math.round((full * onTime) / 100)
-type Grade = { word: string; tone: 'good' | 'warn' | 'bad' }
-const grade = (s: number): Grade => (s >= 85 ? { word: 'Good', tone: 'good' } : s >= 75 ? { word: 'Average', tone: 'warn' } : { word: 'Poor', tone: 'bad' })
-const toneText = { good: 'text-success-base', warn: 'text-warning-base', bad: 'text-error-base' }
-
-const SHIFTS = [
-  { name: 'Morning shift', short: 'A', hours: '6 am – 2 pm', lead: 'Ramesh K.', rows: 92, half: 3, time: 5, full: 97, onTime: 94 },
-  { name: 'Evening shift', short: 'B', hours: '2 pm – 10 pm', lead: 'Suresh P.', rows: 88, half: 7, time: 9, full: 92, onTime: 89 },
-  { name: 'Night shift', short: 'C', hours: '10 pm – 6 am', lead: 'Imran S.', rows: 71, half: 11, time: 16, full: 84, onTime: 78 },
+/** The tanks in line order, each with the colour of what is in it (r g b). */
+const TANKS = [
+  { name: 'Degreasing', short: 'DEGREASE', liquid: '150 132 84' },
+  { name: 'Rinse', short: 'RINSE', liquid: '96 140 150' },
+  { name: 'Plating', short: 'ZINC PLATE', liquid: '112 128 150' },
+  { name: 'Final rinse', short: 'FINAL RINSE', liquid: '96 140 150' },
 ]
+const SHORT = [0, 0, 1, 0, 0, 2, 0, 0] // hangers missing on each row this round
+const STAY_OFF = [0, 2, -4, -52, 1, 55, -1, 3] // seconds over (+) or under (-) the dip time, each row this round
+const LOAD_TIME = [78, 92, 84, 131, 88, 102, 76, 95] // seconds to load each row this round
+
+/** How each shift tends to run, in order: share of rows fully loaded, on time, seconds to load a row, rows an hour. */
+const PROFILES = [
+  { full: 97, onTime: 94, load: 82, rate: 11.5 },
+  { full: 92, onTime: 89, load: 86, rate: 11 },
+  { full: 84, onTime: 78, load: 118, rate: 9 },
+  { full: 95, onTime: 92, load: 88, rate: 11.2 },
+  { full: 90, onTime: 86, load: 101, rate: 10.4 },
+  { full: 94, onTime: 90, load: 92, rate: 10.8 },
+]
+/** Workers; `slot` puts them on a shift (slot mod the number of shifts). */
 const PEOPLE = [
-  { name: 'Anil Kumar', shift: 'Morning', rows: 47, full: 98, onTime: 96, note: 'Every row full, right time' },
-  { name: 'Deepak Yadav', shift: 'Morning', rows: 45, full: 96, onTime: 92, note: 'Steady all shift' },
-  { name: 'Vikas Sharma', shift: 'Evening', rows: 44, full: 95, onTime: 91, note: 'Steady all shift' },
-  { name: 'Manoj Singh', shift: 'Evening', rows: 44, full: 89, onTime: 87, note: 'Loaded 5 hangers in place of 6, 5 times' },
-  { name: 'Rakesh Verma', shift: 'Night', rows: 36, full: 86, onTime: 80, note: 'Took rows out of the rinse tank too early, 7 times' },
-  { name: 'Sanjay Gupta', shift: 'Night', rows: 35, full: 82, onTime: 76, note: 'Loaded 4 or 5 hangers in place of 6, 6 times' },
+  { name: 'Anil Kumar', slot: 0, rows: 47, full: 98, onTime: 96, load: 76 },
+  { name: 'Deepak Yadav', slot: 0, rows: 45, full: 96, onTime: 92, load: 84 },
+  { name: 'Arjun Mehta', slot: 1, rows: 46, full: 96, onTime: 95, load: 80 },
+  { name: 'Vikas Sharma', slot: 1, rows: 44, full: 95, onTime: 91, load: 86 },
+  { name: 'Manoj Singh', slot: 1, rows: 44, full: 89, onTime: 87, load: 95 },
+  { name: 'Prakash Rao', slot: 0, rows: 40, full: 97, onTime: 94, load: 128 },
+  { name: 'Rakesh Verma', slot: 2, rows: 36, full: 94, onTime: 80, load: 100 },
+  { name: 'Sanjay Gupta', slot: 2, rows: 35, full: 82, onTime: 76, load: 112 },
 ]
 const BY_ROW = [2, 2, 10, 2, 1, 15, 1, 4] // mistakes today on each row
-const BY_TANK = [
-  { early: 1, late: 3 },
-  { early: 9, late: 2 },
-  { early: 2, late: 8 },
-  { early: 3, late: 1 },
-]
-const RECENT = [
-  { time: '11:42', who: 'Sanjay Gupta', what: 'Row 6 went into Plating with only 4 hangers' },
-  { time: '11:31', who: 'Rakesh Verma', what: 'Row 3 taken out of Rinse after 4 minutes' },
-  { time: '11:05', who: 'Rakesh Verma', what: 'Row 6 left in Plating for 6 minutes' },
-  { time: '10:47', who: 'Sanjay Gupta', what: 'Row 3 went into Degreasing with only 5 hangers' },
-]
+const BY_TANK = [{ early: 1, late: 3 }, { early: 9, late: 2 }, { early: 2, late: 8 }, { early: 3, late: 1 }]
 
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+/** Share of rows loaded within the target time, from the average time a row takes. */
+const paceOf = (load: number, target: number) => Math.max(40, Math.min(99, Math.round(100 - (Math.max(0, load - target * 0.8) / target) * 70)))
+/** The score out of 100 is the average of the three things the camera checks. */
+const scoreOf = (full: number, onTime: number, pace: number) => Math.round((full + onTime + pace) / 3)
+type Tone = 'good' | 'warn' | 'bad'
+const grade = (s: number): { word: string; tone: Tone } => (s >= 90 ? { word: 'Good', tone: 'good' } : s >= 80 ? { word: 'Average', tone: 'warn' } : { word: 'Poor', tone: 'bad' })
+const times = (n: number) => `${n} time${n === 1 ? '' : 's'}`
+const first = (name: string) => name.split(' ')[0]
 
-export function HangerPreview() {
+function shiftRuns(shifts: Shift[], rules: LineRules, now: number) {
+  return shifts.map((s, i) => {
+    const p = PROFILES[i % PROFILES.length]!
+    const len = lengthOf(s)
+    const into = intoShift(s, now)
+    const running = into !== null && shifts.length > 1
+    const rows = Math.round((len / 60) * p.rate * (running ? into / len : 1))
+    const pace = paceOf(p.load, rules.loadTargetSec)
+    return {
+      shift: s, i, running, left: running ? len - into : 0, rows, load: p.load, full: p.full, onTime: p.onTime, pace,
+      score: scoreOf(p.full, p.onTime, pace),
+      half: Math.round((rows * (100 - p.full)) / 100),
+      wrongTime: Math.round((rows * (100 - p.onTime)) / 100),
+      slow: Math.round((rows * (100 - pace)) / 100),
+    }
+  })
+}
+type ShiftRun = ReturnType<typeof shiftRuns>[number]
+
+function workers(shifts: Shift[], rules: LineRules) {
+  return PEOPLE.map((p) => {
+    const pace = paceOf(p.load, rules.loadTargetSec)
+    const score = scoreOf(p.full, p.onTime, pace)
+    const half = Math.round((p.rows * (100 - p.full)) / 100)
+    const wrong = Math.round((p.rows * (100 - p.onTime)) / 100)
+    const slow = Math.round((p.rows * (100 - pace)) / 100)
+    let note: string
+    if (score >= 90) note = p.load <= rules.loadTargetSec * 0.9 ? `Quick to load: ${mmss(p.load)} a row` : p.full >= 97 ? 'Every row full, right time' : 'Steady all shift'
+    else if (slow >= half && slow >= wrong) note = `Slow to load: ${mmss(p.load)} a row, target ${mmss(rules.loadTargetSec)}`
+    else if (half >= wrong) note = `Loaded fewer than ${rules.perRow} hangers, ${times(half)}`
+    else note = `Wrong time in a tank, ${times(wrong)}`
+    return { ...p, shift: shifts[p.slot % shifts.length]!, pace, score, note }
+  })
+}
+
+export function HangerPreview({ page = 0, go }: { app: App; page?: number; go?: (page: number) => void }) {
+  const [setup, setSetup] = useState<HangerSetup>(loadSetup)
+  if (page === 1) {
+    return <HangerShifts setup={setup} onSave={(s) => { saveSetup(s); setSetup(s) }} onBack={() => go?.(0)} />
+  }
+  return <Today setup={setup} onSetShifts={() => go?.(1)} />
+}
+
+function Today({ setup, onSetShifts }: { setup: HangerSetup; onSetShifts: () => void }) {
   const tick = useTicker(1000)
-  const people = PEOPLE.map((p) => ({ ...p, score: score(p.full, p.onTime) }))
-  const well = people.filter((p) => p.score >= 85)
-  const help = people.filter((p) => p.score < 85)
-  const worstShift = SHIFTS.reduce((w, s) => (score(s.full, s.onTime) < score(w.full, w.onTime) ? s : w))
-  const worstRow = BY_ROW.indexOf(Math.max(...BY_ROW))
-  const maxRow = Math.max(...BY_ROW)
+  const { shifts, rules } = setup
+  const d = new Date()
+  const now = d.getHours() * 60 + d.getMinutes()
+  const runs = shiftRuns(shifts, rules, now)
+  const people = workers(shifts, rules)
+  const on = runs.find((r) => r.running) ?? (shifts.length === 1 ? runs[0] : undefined)
+
+  const total = runs.reduce((a, r) => a + r.rows, 0) || 1
+  const avg = (k: 'full' | 'onTime' | 'load') => runs.reduce((a, r) => a + r[k] * r.rows, 0) / total
+  const alerts = buildAlerts(runs, people, rules)
+  const bad = alerts.filter((a) => a.tone === 'bad').length
+  const loader = people.find((p) => on && p.shift.id === on.shift.id) ?? people[0]!
 
   return (
     <div className="space-y-4">
-      {/* The answer in one line */}
-      <div className="pv-rise flex items-start gap-3 rounded-2xl bg-warning-lighter/60 px-4 py-3 ring-1 ring-inset ring-warning-base/30">
-        <RiErrorWarningLine className="mt-0.5 size-5 shrink-0 text-warning-base" />
-        <p className="text-paragraph-md text-text-strong-950">
-          <b className="font-medium">Today: the line is mostly fine.</b> The {worstShift.name.toLowerCase()} is falling behind,
-          and {help.length} workers need a word: {help.map((p) => p.name.split(' ')[0]).join(', ')}.
-        </p>
-      </div>
-
-      {/* 1. Shifts */}
-      <Panel title="How each shift did today" icon={RiTimeLine}>
-        <div className="grid gap-3 md:grid-cols-3">
-          {SHIFTS.map((s, i) => {
-            const sc = score(s.full, s.onTime)
-            const g = grade(sc)
-            return (
-              <div key={s.name} className="pv-rise rounded-xl p-4 ring-1 ring-inset ring-stroke-soft-200" style={{ '--delay': `${i * 60}ms` } as CSSProperties}>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-label-md text-text-strong-950">{s.name}</div>
-                    <div className="text-paragraph-xs text-text-sub-600">{s.hours} · in charge: {s.lead}</div>
-                  </div>
-                  <Pill tone={g.tone}>{g.word}</Pill>
-                </div>
-                <div className="mt-3 flex items-baseline gap-1.5">
-                  <span className={cn('text-title-h4 tabular-nums', toneText[g.tone])}>{sc}</span>
-                  <span className="text-paragraph-sm text-text-sub-600">out of 100</span>
-                </div>
-                <div className="mt-2 h-2 rounded-full bg-bg-weak-50">
-                  <div className={cn('pv-hbar h-2 rounded-full', g.tone !== 'good' && 'pv-hbar-warn')} style={{ width: `${sc}%`, '--delay': `${i * 80}ms` } as CSSProperties} />
-                </div>
-                <ul className="m-0 mt-3 list-none space-y-1 p-0 text-paragraph-sm text-text-sub-600">
-                  <li>{s.rows} rows done</li>
-                  <li className={s.half > 5 ? 'text-warning-base' : undefined}>{s.half} rows not fully loaded</li>
-                  <li className={s.time > 8 ? 'text-warning-base' : undefined}>{s.time} times wrong time in a tank</li>
-                </ul>
-              </div>
-            )
-          })}
-        </div>
-        <p className="mt-3 text-paragraph-xs text-text-sub-600">
-          The score goes down each time a row goes in with fewer than {PER_ROW} hangers, or stays in a tank more or less than 5 minutes.
-        </p>
-      </Panel>
-
-      {/* 2. People */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title={`Working well (${well.length})`} icon={RiThumbUpLine} bodyClassName="p-2">
-          <PeopleList rows={well} />
-        </Panel>
-        <Panel title={`Need a word (${help.length})`} icon={RiThumbDownLine} bodyClassName="p-2">
-          <PeopleList rows={help} />
-        </Panel>
-      </div>
-
-      {/* 3. The line now */}
-      <Panel title="On the line right now" icon={RiWebcamLine} action={<span className="pv-live">Live</span>}>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {TANKS.map((tank, t) => {
-            const clock = tick * 12 + t * 90
-            const row = ((Math.floor(clock / DIP) + t * 2) % ROWS + ROWS) % ROWS
-            const stay = STAY[row]!
-            const elapsed = ((clock % DIP) / DIP) * stay
-            const hangers = LOAD[row]!
-            const short = hangers < PER_ROW
-            const over = elapsed > DIP + LATE
-            const early = stay < DIP - LATE && elapsed >= stay - 12
-            const ok = !short && !over && !early
-            return (
-              <div key={tank} className={cn('rounded-xl p-3 ring-1 ring-inset', ok ? 'ring-stroke-soft-200' : 'pv-hanger-low')}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-label-sm text-text-strong-950">{tank} tank</span>
-                  <span className="text-paragraph-xs text-text-sub-600">Row {row + 1}</span>
-                </div>
-                <div className="pv-tank relative mt-2 flex h-16 items-start justify-center gap-1.5 overflow-hidden rounded-lg pt-1.5 ring-1 ring-inset ring-stroke-soft-200"
-                  aria-label={`${hangers} of ${PER_ROW} hangers`}>
-                  <span className="pv-water absolute inset-x-0 bottom-0 h-[55%] opacity-60" aria-hidden />
-                  {Array.from({ length: PER_ROW }, (_, k) => (
-                    <span key={k} className="relative flex flex-col items-center">
-                      <span className="pv-hook !h-1.5 !w-2.5 !border-[1.5px]" />
-                      <span className={cn('h-8 w-2.5 rounded-sm', k < hangers ? (short ? 'pv-slot-low' : 'pv-slot-on') : 'pv-slot-off')} />
-                    </span>
-                  ))}
-                </div>
-                <div className="mt-2 flex items-center justify-between text-paragraph-xs">
-                  <span className={short ? 'text-warning-base' : 'text-text-sub-600'}>{hangers} of {PER_ROW} hangers</span>
-                  <span className={cn('tabular-nums', over || early ? 'text-error-base' : 'text-text-strong-950')}>{mmss(elapsed)} of 5 min</span>
-                </div>
-                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-bg-weak-50">
-                  <div className={cn('h-1.5 rounded-full transition-[width] duration-1000 ease-linear', over || early ? 'bg-error-base' : 'pv-hbar')}
-                    style={{ width: `${Math.min(100, (elapsed / DIP) * 100)}%`, animation: 'none' }} />
-                </div>
-                <div className="mt-2">
-                  {ok && <Pill tone="good"><RiCheckboxCircleLine className="size-3" />All fine</Pill>}
-                  {short && <Pill tone="warn">{PER_ROW - hangers} hanger{PER_ROW - hangers > 1 ? 's' : ''} missing</Pill>}{' '}
-                  {over && <Pill tone="bad">Left in too long</Pill>}
-                  {early && <Pill tone="bad">Taken out too early</Pill>}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </Panel>
-
-      {/* 4. Where it goes wrong */}
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Which row has the most mistakes" icon={RiMapPinLine}>
-          <div className="flex h-36 items-end gap-3">
-            {BY_ROW.map((n, i) => (
-              <div key={i} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`Row ${i + 1}: ${n} mistakes today`}>
-                <span className="text-label-xs tabular-nums text-text-strong-950">{n}</span>
-                <span className="pv-bar w-full max-w-9 rounded-t-md"
-                  style={{ height: `${(n / maxRow) * 100}%`, '--delay': `${i * 50}ms`, ...(i === worstRow ? { background: 'var(--error-base)' } : {}) } as CSSProperties} />
-                <span className={cn('text-label-xs', i === worstRow ? 'text-error-base' : 'text-text-sub-600')}>Row {i + 1}</span>
-              </div>
-            ))}
+      {/* 1. Status bar */}
+      <section className="pv-rise flex flex-wrap items-stretch gap-x-6 gap-y-3 rounded-2xl bg-bg-white-0 px-5 py-4 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
+        <div className="flex min-w-[220px] flex-1 items-center gap-3">
+          <span className={cn('hw-lamp', bad ? 'is-warn' : 'is-ok')} aria-hidden />
+          <div className="min-w-0">
+            <div className="text-label-md text-text-strong-950">
+              Line running{alerts.length ? <span className="text-text-sub-600"> · {alerts.length} to look at</span> : ' · all fine'}
+            </div>
+            <div className="truncate text-paragraph-xs text-text-sub-600">
+              {on ? <>{on.shift.name} · {span(on.shift)}{on.left > 0 && <> · {duration(on.left)} left</>}{on.shift.lead && <> · {on.shift.lead}</>}</> : 'No shift on now'}
+            </div>
           </div>
-          <p className="mt-3 text-paragraph-sm text-text-strong-950">
-            <b className="font-medium">Row {worstRow + 1}</b> often goes in with 4 or 5 hangers. Its hooks may be bent: worth a check.
-          </p>
+        </div>
+        <Readout label="Rows today" value={String(total)} />
+        <Readout label="Fully loaded" value={`${Math.round(avg('full'))}%`} warn={avg('full') < 95} />
+        <Readout label="On time in tanks" value={`${Math.round(avg('onTime'))}%`} warn={avg('onTime') < 92} />
+        <Readout label="Load a row" value={mmss(avg('load'))} sub={`target ${mmss(rules.loadTargetSec)}`} warn={avg('load') > rules.loadTargetSec} />
+        <div className="flex items-center">
+          <Button size="xsmall" icon={RiSettings3Line} onClick={onSetShifts}>Shifts and rules</Button>
+        </div>
+      </section>
+
+      {/* 2. The line, live */}
+      <LineView tick={tick} rules={rules} loader={loader.name} shiftName={on?.shift.name} />
+
+      {/* 3. Shifts and alerts */}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <Panel title="Shifts, last 24 hours" icon={RiTimeLine} bodyClassName="p-0">
+          <ShiftTable runs={runs} rules={rules} />
         </Panel>
-        <Panel title="Which tank gets the timing wrong" icon={RiTimeLine}>
-          <ul className="m-0 flex list-none flex-col gap-3 p-0">
-            {TANKS.map((tank, i) => {
-              const b = BY_TANK[i]!
-              const total = b.early + b.late
-              return (
-                <li key={tank} className="flex items-center gap-3">
-                  <span className="w-28 shrink-0 text-label-sm text-text-strong-950">{tank}</span>
-                  <span className="flex-1 text-paragraph-sm text-text-sub-600">
-                    {total === 0 ? 'Always on time' : [b.early && `taken out early ${b.early}×`, b.late && `left in too long ${b.late}×`].filter(Boolean).join(', ')}
-                  </span>
-                  {total >= 8 ? <Pill tone="warn">Check</Pill> : <Pill tone="good">Fine</Pill>}
-                </li>
-              )
-            })}
-          </ul>
+        <Panel title="Look at today" icon={RiAlarmWarningLine} bodyClassName="p-0"
+          action={<span className="text-paragraph-xs text-text-sub-600">{alerts.length}</span>}>
+          <AlertList alerts={alerts} />
         </Panel>
       </div>
 
-      {/* 5. Latest mistakes */}
-      <Panel title="Latest mistakes caught by the camera" icon={RiGroupLine} bodyClassName="p-2"
-        action={<span className="text-paragraph-xs text-text-sub-600">The shift in-charge gets a photo of each one</span>}>
-        <ul className="m-0 grid list-none gap-1 p-0 md:grid-cols-2">
-          {RECENT.map((e) => (
-            <li key={e.time} className="flex items-center gap-3 rounded-xl px-2 py-2">
-              <span className="w-10 text-label-xs tabular-nums text-text-sub-600">{e.time}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-label-sm text-text-strong-950">{e.what}</span>
-                <span className="block text-paragraph-xs text-text-sub-600">{e.who}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Panel>
+      {/* 4. Workers and loading time */}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <Panel title="Workers today" icon={RiUserLine} bodyClassName="p-0">
+          <WorkerTable people={people} shifts={shifts} rules={rules} />
+        </Panel>
+        <Panel title="Time to load a row" icon={RiTimerLine}
+          action={<span className="text-paragraph-xs text-text-sub-600">last 24 h</span>}>
+          <LoadChart shifts={shifts} rules={rules} now={now} />
+        </Panel>
+      </div>
     </div>
   )
 }
 
-function PeopleList({ rows }: { rows: { name: string; shift: string; rows: number; score: number; note: string }[] }) {
+function Readout({ label, value, sub, warn }: { label: string; value: string; sub?: string; warn?: boolean }) {
   return (
-    <ul className="m-0 list-none p-0">
-      {rows.map((p) => {
-        const g = grade(p.score)
-        return (
-          <li key={p.name} className="flex items-center gap-3 rounded-xl px-2 py-2.5">
-            <Avatar name={p.name} size={32} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-label-sm text-text-strong-950">{p.name} <span className="font-normal text-text-sub-600">· {p.shift} shift</span></span>
-              <span className="block truncate text-paragraph-xs text-text-sub-600">{p.note}</span>
-            </span>
-            <span className="text-right">
-              <span className={cn('block text-label-md tabular-nums', toneText[g.tone])}>{p.score}</span>
-              <span className="block text-paragraph-xs text-text-soft-400">{p.rows} rows</span>
-            </span>
-          </li>
-        )
-      })}
+    <div className="hw-readout min-w-[92px] border-l border-stroke-soft-200 pl-5">
+      <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-text-soft-400">{label}</div>
+      <div className={cn('hw-mono text-title-h5', warn ? 'text-warning-base' : 'text-text-strong-950')}>{value}</div>
+      {sub && <div className="text-paragraph-xs text-text-sub-600">{sub}</div>}
+    </div>
+  )
+}
+
+/* ---------- The line ---------- */
+
+type Station = {
+  key: string; name: string; row: number; liquid?: string
+  hangers: number; placed: number; elapsed: number; limit: number; of: string
+  state: { word: string; tone: 'ok' | 'warn' | 'bad' | 'run' }
+}
+
+function stations(tick: number, rules: LineRules, ): Station[] {
+  // Loading bay: a row every 160 s of line time, shown 4× faster.
+  const bayClock = tick * 4
+  const bayRow = Math.floor(bayClock / 160) % ROWS
+  const t = bayClock % 160
+  const need = LOAD_TIME[bayRow]!
+  const bayHangers = rules.perRow - SHORT[bayRow]!
+  const done = t >= need
+  const elapsed = Math.min(t, need)
+  const bay: Station = {
+    key: 'bay', name: 'LOADING', row: bayRow, hangers: bayHangers,
+    placed: done ? bayHangers : Math.floor((t / need) * bayHangers), elapsed, limit: rules.loadTargetSec, of: mmss(rules.loadTargetSec),
+    state: !done ? (elapsed > rules.loadTargetSec ? { word: 'SLOW', tone: 'warn' } : { word: 'LOADING', tone: 'run' })
+      : bayHangers < rules.perRow ? { word: `${rules.perRow - bayHangers} SHORT`, tone: 'warn' }
+      : need > rules.loadTargetSec ? { word: `DONE ${mmss(need)}`, tone: 'warn' } : { word: `DONE ${mmss(need)}`, tone: 'ok' },
+  }
+  const dip = rules.dipMin * 60
+  const tanks = TANKS.map((tank, i): Station => {
+    const c = tick * 12 + i * 90
+    const row = ((Math.floor(c / dip) + i * 2) % ROWS + ROWS) % ROWS
+    const stay = dip + STAY_OFF[row]! * (dip / 300)
+    const el = ((c % dip) / dip) * stay
+    const hangers = rules.perRow - SHORT[row]!
+    const over = el > dip + rules.graceSec
+    const early = stay < dip - rules.graceSec && el >= stay - 12
+    return {
+      key: tank.name, name: tank.short, row, liquid: tank.liquid, hangers, placed: hangers, elapsed: el, limit: dip, of: mmss(dip),
+      state: over ? { word: 'TOO LONG', tone: 'bad' } : early ? { word: 'OUT EARLY', tone: 'bad' }
+        : hangers < rules.perRow ? { word: `${rules.perRow - hangers} SHORT`, tone: 'warn' } : { word: 'OK', tone: 'ok' },
+    }
+  })
+  return [bay, ...tanks]
+}
+
+function LineView({ tick, rules, loader, shiftName }: { tick: number; rules: LineRules; loader: string; shiftName?: string }) {
+  const list = stations(tick, rules)
+  const d = new Date()
+  const hhmmss = d.toLocaleTimeString('en-GB', { hour12: false })
+  return (
+    <section className="hw-scada pv-rise" aria-label="The plating line, live">
+      <header className="hw-scada-head">
+        <span className="hw-scada-title"><RiCameraLensLine className="size-4" /> LINE 1 · ZINC PLATING</span>
+        <span className="hw-scada-meta">{shiftName ? shiftName.toUpperCase() : 'NO SHIFT'} · {first(loader).toUpperCase()} LOADING</span>
+        <span className="hw-scada-live"><i />LIVE <span className="hw-mono">{hhmmss}</span></span>
+      </header>
+      <div className="hw-scroll">
+        <div className="hw-line">
+          <div className="hw-rail" aria-hidden><span className="hw-hoist" /></div>
+          {list.map((s, i) => (
+            <div key={s.key} className="contents">
+              {i > 0 && <span className="hw-flow" aria-hidden><RiArrowRightSLine className="size-4" /></span>}
+              <StationView s={s} perRow={rules.perRow} />
+            </div>
+          ))}
+        </div>
+      </div>
+      <footer className="hw-scada-foot">
+        <span><b>{rules.perRow}</b> hangers a row</span>
+        <span><b>{duration(rules.dipMin)}</b> in each tank, ±{rules.graceSec} s</span>
+        <span>load a row in <b>{mmss(rules.loadTargetSec)}</b></span>
+      </footer>
+    </section>
+  )
+}
+
+function StationView({ s, perRow }: { s: Station; perRow: number }) {
+  const pct = Math.min(100, (s.elapsed / s.limit) * 100)
+  const label = s.liquid
+    ? `${s.name}: row ${s.row + 1}, ${s.hangers} of ${perRow} hangers, ${mmss(s.elapsed)} of ${s.of}, ${s.state.word.toLowerCase()}`
+    : `Loading bay: row ${s.row + 1}, ${s.placed} of ${perRow} hangers on, ${mmss(s.elapsed)}, ${s.state.word.toLowerCase()}`
+  return (
+    <div className={cn('hw-st', `is-${s.state.tone}`)} role="group" aria-label={label}>
+      <div className="hw-st-head">
+        <span>{s.name}</span>
+        <span className="hw-st-row">R{s.row + 1}</span>
+      </div>
+      <div className={cn('hw-tank', !s.liquid && 'is-bay')} style={s.liquid ? ({ '--liq': s.liquid } as CSSProperties) : undefined}>
+        <span className="hw-flight" />
+        <div className="hw-hangers">
+          {Array.from({ length: perRow }, (_, k) => (
+            <span key={k} className={cn('hw-hang', k >= s.hangers ? 'is-missing' : k >= s.placed ? 'is-empty' : 'is-on')} />
+          ))}
+        </div>
+        {s.liquid && <span className="hw-liquid" />}
+      </div>
+      <div className="hw-st-time">
+        <span className="hw-mono hw-big">{mmss(s.elapsed)}</span>
+        <span className="hw-mono hw-of">/ {s.of}</span>
+      </div>
+      <div className="hw-prog"><i style={{ width: `${pct}%` }} /></div>
+      <div className="hw-st-state">{s.state.word}</div>
+    </div>
+  )
+}
+
+/* ---------- Shifts ---------- */
+
+function ShiftTable({ runs, rules }: { runs: ShiftRun[]; rules: LineRules }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="hw-table">
+        <thead>
+          <tr><th>Shift</th><th className="r">Score</th><th className="r">Rows</th><th className="r">Full</th><th className="r">On time</th><th className="r">Load a row</th></tr>
+        </thead>
+        <tbody>
+          {runs.map((r) => {
+            const g = grade(r.score)
+            return (
+              <tr key={r.shift.id} className={r.running ? 'is-on' : undefined}>
+                <td>
+                  <div className="flex items-center gap-2">
+                    <span className="size-2 shrink-0 rounded-full" style={{ background: `rgb(${tintOf(r.i)})` }} aria-hidden />
+                    <span className="text-label-sm text-text-strong-950">{r.shift.name}</span>
+                    {r.running && <span className="hw-tag">On now</span>}
+                  </div>
+                  <div className="truncate pl-4 text-paragraph-xs text-text-sub-600">{span(r.shift)}{r.shift.lead && <> · {r.shift.lead}</>}</div>
+                </td>
+                <td className="r">
+                  <div className="flex items-center justify-end gap-2">
+                    <span className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-bg-weak-50 sm:block">
+                      <span className={cn('block h-full rounded-full', `hw-fill-${g.tone}`)} style={{ width: `${r.score}%` }} />
+                    </span>
+                    <span className={cn('hw-mono text-label-md', `hw-text-${g.tone}`)}>{r.score}</span>
+                  </div>
+                </td>
+                <td className="r hw-mono">{r.rows}{r.running && <span className="text-text-soft-400">*</span>}</td>
+                <td className={cn('r hw-mono', r.full < 95 && 'text-warning-base')}>{r.full}%</td>
+                <td className={cn('r hw-mono', r.onTime < 90 && 'text-warning-base')}>{r.onTime}%</td>
+                <td className={cn('r hw-mono', r.load > rules.loadTargetSec && 'text-warning-base')}>{mmss(r.load)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <p className="px-4 py-2.5 text-paragraph-xs text-text-soft-400">
+        Score: the average of rows fully loaded, rows on time in every tank, and rows loaded within {mmss(rules.loadTargetSec)}.
+        {runs.some((r) => r.running) && ' * so far.'}
+      </p>
+    </div>
+  )
+}
+
+/* ---------- Alerts ---------- */
+
+type Alert = { tone: 'bad' | 'warn' | 'info'; what: ReactNode; detail: string; when?: string }
+
+function buildAlerts(runs: ShiftRun[], people: ReturnType<typeof workers>, rules: LineRules): Alert[] {
+  const out: Alert[] = []
+  const worst = runs.reduce((w, r) => (r.score < w.score ? r : w))
+  if (worst.score < 80) out.push({ tone: 'bad', what: <>{worst.shift.name} is behind</>, detail: `Score ${worst.score}: ${worst.half} rows short, ${times(worst.wrongTime)} wrong time` })
+  const slowest = runs.reduce((w, r) => (r.load > w.load ? r : w))
+  if (slowest.load > rules.loadTargetSec) out.push({ tone: 'warn', what: <>{slowest.shift.name} loads slowly</>, detail: `${mmss(slowest.load)} a row against ${mmss(rules.loadTargetSec)}` })
+  const row = BY_ROW.indexOf(Math.max(...BY_ROW))
+  out.push({ tone: 'bad', what: <>Check the hooks on row {row + 1}</>, detail: `${BY_ROW[row]} mistakes today, often short of hangers` })
+  TANKS.forEach((t, i) => {
+    const b = BY_TANK[i]!
+    if (b.early >= 8) out.push({ tone: 'warn', what: <>{t.name}: rows taken out early</>, detail: `${times(b.early)} today` })
+    if (b.late >= 8) out.push({ tone: 'warn', what: <>{t.name}: rows left in too long</>, detail: `${times(b.late)} today` })
+  })
+  const talk = people.filter((p) => p.score < 90).sort((a, b) => a.score - b.score)
+  if (talk.length === 1) out.push({ tone: 'info', what: <>Have a word with {talk[0]!.name}</>, detail: talk[0]!.note })
+  else if (talk.length) out.push({ tone: 'info', what: <>{talk.length} workers need a word</>, detail: talk.map((p) => first(p.name)).join(', ') + ': see Workers below' })
+  return out
+}
+
+function AlertList({ alerts }: { alerts: Alert[] }) {
+  if (!alerts.length) return <p className="p-4 text-paragraph-sm text-text-sub-600">Nothing to look at today.</p>
+  return (
+    <ul className="m-0 list-none divide-y divide-stroke-soft-200 p-0">
+      {alerts.map((a, i) => (
+        <li key={i} className="flex items-start gap-3 px-4 py-2.5">
+          <span className={cn('hw-sev mt-1.5', `is-${a.tone}`)} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-label-sm text-text-strong-950">{a.what}</span>
+            <span className="block truncate text-paragraph-xs text-text-sub-600">{a.detail}</span>
+          </span>
+          {a.tone !== 'info' && <RiErrorWarningLine className={cn('mt-0.5 size-4 shrink-0', a.tone === 'bad' ? 'text-error-base' : 'text-warning-base')} aria-label={a.tone === 'bad' ? 'Serious' : 'Watch'} />}
+        </li>
+      ))}
     </ul>
+  )
+}
+
+/* ---------- Workers ---------- */
+
+function WorkerTable({ people, shifts, rules }: { people: ReturnType<typeof workers>; shifts: Shift[]; rules: LineRules }) {
+  const sorted = [...people].sort((a, b) => b.score - a.score)
+  return (
+    <div className="overflow-x-auto">
+      <table className="hw-table">
+        <thead>
+          <tr><th>Worker</th><th className="r">Rows</th><th className="r">Full</th><th className="r">On time</th><th className="r">Load a row</th><th className="r">Score</th></tr>
+        </thead>
+        <tbody>
+          {sorted.map((p) => {
+            const g = grade(p.score)
+            const si = shifts.findIndex((s) => s.id === p.shift.id)
+            return (
+              <tr key={p.name} className={p.score < 90 ? 'is-flag' : undefined}>
+                <td>
+                  <div className="truncate text-label-sm text-text-strong-950">{p.name}</div>
+                  <div className="flex min-w-0 items-center gap-1.5 text-paragraph-xs text-text-sub-600">
+                    <span className="size-1.5 shrink-0 rounded-full" style={{ background: `rgb(${tintOf(si)})` }} aria-hidden />
+                    <span className="truncate">{p.shift.name} · {p.note}</span>
+                  </div>
+                </td>
+                <td className="r hw-mono">{p.rows}</td>
+                <td className={cn('r hw-mono', p.full < 95 && 'text-warning-base')}>{p.full}%</td>
+                <td className={cn('r hw-mono', p.onTime < 90 && 'text-warning-base')}>{p.onTime}%</td>
+                <td className={cn('r hw-mono', p.load > rules.loadTargetSec && 'text-warning-base')}>{mmss(p.load)}</td>
+                <td className={cn('r hw-mono text-label-md', `hw-text-${g.tone}`)}>{p.score}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/* ---------- Loading time ---------- */
+
+function LoadChart({ shifts, rules, now }: { shifts: Shift[]; rules: LineRules; now: number }) {
+  const target = rules.loadTargetSec
+  const hourNow = Math.floor(now / 60)
+  const bars = Array.from({ length: 24 }, (_, k) => {
+    const hour = (hourNow - 23 + k + 24) % 24
+    const mid = hour * 60 + 30
+    // Where two shifts overlap, the hour counts for the one that started last.
+    const o = shifts.map((s, i) => ({ i, into: intoShift(s, mid), len: lengthOf(s) })).filter((x) => x.into !== null)
+      .sort((a, b) => a.into! - b.into!)[0]
+    if (!o) return { hour, load: null as number | null, i: -1 }
+    const p = PROFILES[o.i % PROFILES.length]!
+    // Loading slows down as the shift wears on; a little noise so no two hours look the same.
+    return { hour, load: Math.round(p.load - 8 + (o.into! / o.len) * 18 + Math.sin(hour * 1.7 + o.i) * 6), i: o.i }
+  })
+  const top = Math.max(target * 1.5, ...bars.map((b) => b.load ?? 0))
+  const over = bars.filter((b) => b.load !== null && b.load > target).length
+  return (
+    <div>
+      <div className="relative flex h-36 items-end gap-[3px]" role="img"
+        aria-label={`Time to load a row, each hour of the last 24. ${over} hours over the ${mmss(target)} target.`}>
+        <span className="hw-target absolute inset-x-0" style={{ bottom: `${(target / top) * 100}%` }} aria-hidden>
+          <span className="hw-mono absolute -top-[17px] right-0 text-[11px] text-text-sub-600">{mmss(target)}</span>
+        </span>
+        {bars.map((b, k) => (
+          <span key={k} className="flex h-full min-w-0 flex-1 items-end"
+            title={b.load === null ? `${clock(b.hour * 60)}: no shift` : `${clock(b.hour * 60)}, ${shifts[b.i]?.name}: ${mmss(b.load)} a row`}>
+            {b.load === null ? <span className="h-0.5 w-full bg-stroke-soft-200" /> : (
+              <span className={cn('pv-bar w-full rounded-t-[2px]', b.load > target ? 'hw-bar-over' : 'hw-bar-ok')}
+                style={{ height: `${(b.load / top) * 100}%`, '--delay': `${k * 12}ms` } as CSSProperties} />
+            )}
+          </span>
+        ))}
+      </div>
+      <div className="hw-mono mt-1 flex justify-between text-[11px] text-text-soft-400" aria-hidden>
+        {bars.filter((_, k) => k % 6 === 0).map((b) => <span key={b.hour}>{String(b.hour).padStart(2, '0')}:00</span>)}
+        <span>now</span>
+      </div>
+      <p className="mt-3 text-paragraph-sm text-text-strong-950">
+        {over === 0 ? <>Every hour within {mmss(target)} a row.</> : <><b className="font-medium">{over} of 24 hours</b> over the target. Loading slows in the last hours of each shift.</>}
+      </p>
+    </div>
   )
 }

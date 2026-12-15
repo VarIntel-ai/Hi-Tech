@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core import audit
+from apps.core.seller import seller_of
 
 from . import payload as payload_builder
 from .models import EInvoice
@@ -14,6 +15,20 @@ from .providers import ProviderError, get_provider
 
 CANCEL_WINDOW = timedelta(hours=24)
 logger = logging.getLogger(__name__)
+
+
+def _gstin(einv):
+    """The GSTIN the document was issued under: its plant's own, or the company's."""
+    doc = einv.document
+    if doc is None:  # typed by hand: the seller is in the request itself
+        return (einv.request_payload.get("SellerDtls") or {}).get("Gstin", "")
+    return getattr(doc, "seller_gstin", "") or seller_of(doc).gstin
+
+
+def financial_year_of(day):
+    """'2026-27' for any date from 1 April 2026 to 31 March 2027."""
+    start = day.year if day.month >= 4 else day.year - 1
+    return f"{start}-{str(start + 1)[2:]}"
 
 
 def check_cancellable(einv):
@@ -27,16 +42,23 @@ def generate(einv: EInvoice, *, user=None):
     doc = einv.document
     einv.attempts += 1
     try:
-        body = payload_builder.build(doc)
-        einv.request_payload = body
-        result = get_provider().generate_irn(body, doc.financial_year.name)
+        if doc is None:  # typed by hand: send the request as it was typed
+            from datetime import datetime
+
+            body = einv.request_payload
+            year = financial_year_of(datetime.strptime(body["DocDtls"]["Dt"], "%d/%m/%Y").date())
+        else:
+            body = payload_builder.build(doc)
+            einv.request_payload = body
+            year = doc.financial_year.name
+        result = get_provider().generate_irn(body, year)
     except (ProviderError, ValidationError, KeyError, ValueError) as exc:
         einv.error = str(exc)[:2000]
         if einv.attempts >= settings.EINVOICE_MAX_ATTEMPTS:
             einv.status = EInvoice.Status.FAILED
         einv.next_attempt_at = timezone.now() + timedelta(minutes=2 ** einv.attempts)
         einv.save()
-        audit.record("EINVOICE", doc, user=user, changes={"result": "error", "error": einv.error})
+        audit.record("EINVOICE", doc or einv, user=user, changes={"result": "error", "error": einv.error})
         return einv
 
     einv.status = EInvoice.Status.GENERATED
@@ -47,7 +69,7 @@ def generate(einv: EInvoice, *, user=None):
     einv.response = result.raw
     einv.error = ""
     einv.save()
-    audit.record("EINVOICE", doc, user=user, changes={"result": "generated", "irn": einv.irn, "ewb_no": einv.ewb_no})
+    audit.record("EINVOICE", doc or einv, user=user, changes={"result": "generated", "irn": einv.irn, "ewb_no": einv.ewb_no})
     return einv
 
 
@@ -85,6 +107,7 @@ def retry(einv: EInvoice, *, user=None):
     return generate(einv, user=user)
 
 
+@transaction.atomic
 def cancel_irn(einv: EInvoice, reason_code="2", remarks="Cancelled", *, user=None):
     """Cancel an IRN. The government portal only allows this within 24 hours of generation.
     An active e-way bill is cancelled first, as the portal requires."""
@@ -94,7 +117,7 @@ def cancel_irn(einv: EInvoice, reason_code="2", remarks="Cancelled", *, user=Non
         check_cancellable(einv)
         if einv.ewb_active:
             cancel_ewb(einv, reason_code=2, remarks=remarks, user=user)
-        gstin = einv.company.gstin
+        gstin = _gstin(einv)
         provider = get_provider()
         try:
             result = provider.cancel_irn(gstin, einv.irn, reason_code, remarks)
@@ -139,6 +162,12 @@ def generate_ewb(einv: EInvoice, *, distance, trans_mode="1", vehicle_no="", tra
     _need_irn(einv)
     if einv.ewb_active:
         raise ValidationError(f"E-way bill {einv.ewb_no} is already active for this invoice.")
+    if einv.invoice_id:
+        from apps.gst.ewaybill import live_ewb_no
+
+        live = live_ewb_no(einv.invoice)
+        if live:
+            raise ValidationError(f"E-way bill {live} is already live for this invoice. Change its vehicle, or cancel it first.")
     vehicle_no = _clean_vehicle(vehicle_no)
     if trans_mode == "1" and not vehicle_no and not transporter_gstin:
         raise ValidationError({"vehicle_no": "Give the vehicle number, or the transporter's GSTIN to let them fill it in."})
@@ -154,12 +183,12 @@ def generate_ewb(einv: EInvoice, *, distance, trans_mode="1", vehicle_no="", tra
     }
     provider = get_provider()
     try:
-        result = provider.generate_ewb(einv.company.gstin, einv.irn, details)
+        result = provider.generate_ewb(_gstin(einv), einv.irn, details)
     except ProviderError as exc:
         from .ewaybill import _recover
 
         # A lost reply or a retry: the portal may already hold an e-way bill for this IRN. Use it, never make a second.
-        result = _recover(provider.find_ewb_by_irn, einv.company.gstin, einv.irn)
+        result = _recover(provider.find_ewb_by_irn, _gstin(einv), einv.irn)
         if result is None:
             audit.record("EWAYBILL", einv.document, user=user, changes={"result": "error", "error": str(exc)})
             raise ValidationError(f"E-way bill not generated: {exc}")
@@ -179,11 +208,11 @@ def cancel_ewb(einv: EInvoice, *, reason_code=2, remarks="", user=None):
         raise ValidationError("The e-way bill is more than 24 hours old and cannot be cancelled on the portal.")
     provider = get_provider()
     try:
-        result = provider.cancel_ewb(einv.company.gstin, einv.ewb_no, int(reason_code), remarks or EWB_CANCEL_REASONS.get(int(reason_code), ""))
+        result = provider.cancel_ewb(_gstin(einv), einv.ewb_no, int(reason_code), remarks or EWB_CANCEL_REASONS.get(int(reason_code), ""))
     except ProviderError as exc:
         # A lost reply: if the portal no longer has an active e-way bill for this IRN, it was cancelled.
         try:
-            still_active = provider.find_ewb_by_irn(einv.company.gstin, einv.irn)
+            still_active = provider.find_ewb_by_irn(_gstin(einv), einv.irn)
         except ProviderError:
             still_active = True
         if still_active:
@@ -207,13 +236,13 @@ def update_vehicle(einv: EInvoice, *, vehicle_no, from_place, reason_code="1", r
     if not from_place:
         raise ValidationError({"from_place": "Give the place the goods are moving from now."})
     details = {
-        "vehicleNo": vehicle_no, "fromPlace": from_place[:50], "fromState": int(einv.company.state.code),
+        "vehicleNo": vehicle_no, "fromPlace": from_place[:50], "fromState": int(seller_of(einv.document).state.code),
         "reasonCode": str(reason_code), "reasonRem": (reason_remarks or VEHICLE_REASONS.get(str(reason_code), ""))[:50],
         "transMode": trans_mode, "transDocNo": trans_doc_no,
         "transDocDate": trans_doc_date.strftime("%d/%m/%Y") if trans_doc_date else "", "vehicleType": "R",
     }
     try:
-        result = get_provider().update_vehicle(einv.company.gstin, einv.ewb_no, details)
+        result = get_provider().update_vehicle(_gstin(einv), einv.ewb_no, details)
     except ProviderError as exc:
         raise ValidationError(f"Vehicle not updated: {exc}")
     old = einv.ewb_vehicle_no

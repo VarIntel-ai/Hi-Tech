@@ -50,6 +50,22 @@ def parse_datetime(value):
     return None
 
 
+def _registered_total(d):
+    """The total the IRP has on record for an IRN, from the reply or its signed invoice (a JWT); None if not given."""
+    import base64
+
+    if d.get("TotInvVal") is not None:
+        return d["TotInvVal"]
+    signed = d.get("SignedInvoice") or ""
+    try:
+        body = signed.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        data = json.loads(data["data"]) if isinstance(data.get("data"), str) else data.get("data", data)
+        return (data.get("ValDtls") or {}).get("TotInvVal")
+    except (IndexError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _errors(data):
     """Turn any of Sandbox's error shapes into one readable message."""
     details = data.get("ErrorDetails") or []
@@ -142,11 +158,14 @@ class SandboxProvider(Provider):
         token = None if force else cache.get(key)
         if token:
             return token
-        username, password = settings.SANDBOX_IRP_USERNAME, settings.SANDBOX_IRP_PASSWORD
+        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
+        username = own.get("username") or settings.SANDBOX_IRP_USERNAME
+        password = own.get("password") or settings.SANDBOX_IRP_PASSWORD
         if not username or not password:
             raise ProviderError(
-                "The e-invoice portal API login is not set up. Create an API user for this GSTIN on the "
-                "e-invoice portal (linked to Quicko/Sandbox as GSP) and set SANDBOX_IRP_USERNAME / SANDBOX_IRP_PASSWORD."
+                f"The e-invoice portal API login is not set up for {gstin}. Create an API user for this GSTIN on the "
+                "e-invoice portal (linked to Quicko/Sandbox as GSP) and set SANDBOX_IRP_USERNAME / SANDBOX_IRP_PASSWORD, "
+                "or add it to SANDBOX_IRP_CREDENTIALS for a plant with its own GSTIN."
             )
         body = {"username": username, "password": password, "gstin": gstin}
         path = f"/gst/compliance/e-invoice/tax-payer/authenticate?force={'true' if force else 'false'}"
@@ -206,6 +225,15 @@ class SandboxProvider(Provider):
             )
             if irn:
                 d, _ = self._einv_data(self._call(gstin, "GET", f"/gst/compliance/e-invoice/tax-payer/invoice/{irn}"))
+                # The IRP already holds this number. Take its IRN only if it was made for these same values: a
+                # bill corrected after a lost reply must not carry the old bill's IRN and QR.
+                theirs = _registered_total(d)
+                ours = (payload.get("ValDtls") or {}).get("TotInvVal")
+                if theirs is not None and ours is not None and abs(float(theirs) - float(ours)) > 0.5:
+                    raise ProviderError(
+                        f"2150: The IRP already holds an IRN for {payload['DocDtls']['No']} with a total of {theirs}, "
+                        f"but this bill totals {ours}. Cancel that IRN on the e-invoice portal, or bring the bill "
+                        f"back to what was sent.")
                 return self._irn_result(d, {"duplicate": True, "Irn": irn})
             raise ProviderError(_errors(data))
         d = data["Data"]
@@ -263,6 +291,9 @@ class SandboxProvider(Provider):
     def cancel_ewb(self, gstin, ewb_no, reason_code, remarks):
         body = {"ewbNo": int(ewb_no), "cancelRsnCode": int(reason_code), "cancelRmrk": (remarks or "Cancelled")[:50]}
         return self._ewb_data(self._call(gstin, "POST", f"/gst/compliance/e-way-bill/consignor/bill/{ewb_no}/cancel", body))
+
+    def get_bill(self, gstin, ewb_no):
+        return self._ewb_data(self._call(gstin, "GET", f"/gst/compliance/e-way-bill/consignor/bill/{ewb_no}"))
 
     def update_vehicle(self, gstin, ewb_no, details):
         body = {"ewbNo": int(ewb_no), **{k: v for k, v in details.items() if v not in (None, "")}}

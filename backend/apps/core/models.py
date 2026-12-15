@@ -204,6 +204,8 @@ class NumberSeries(models.Model):
     padding = models.PositiveSmallIntegerField(default=4)
     is_default = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    # GST wants a separate, continuous run of invoice numbers per GSTIN: a series can be kept for one of them.
+    gstin = models.CharField(max_length=15, blank=True, help_text="Only for documents under this GSTIN; empty = any")
 
     class Meta:
         ordering = ["doc_type", "code"]

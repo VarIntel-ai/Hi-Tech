@@ -1,9 +1,11 @@
+from decimal import Decimal
+
 from django.db import transaction
 from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 from apps.core.models import DocType, FinancialYear, NumberSeries
-from apps.gst.models import EInvoice
+from apps.gst.models import EInvoice, EwayBill
 
 from . import services
 from .models import (
@@ -21,6 +23,25 @@ LINE_COMPUTED = [
     "igst_amount", "cess_rate", "cess_amount", "line_total",
 ]
 
+
+
+def stage_of(obj):
+    """How far a posted bill or note has got: for the e-way bill (invoices only) and the IRN,
+    "done", "waiting" or "none" (not needed). Drafts and cancelled documents have no stage."""
+    if not obj.pk or obj.status != "P":
+        return None
+    from apps.sales import services
+
+    notes = not hasattr(obj, "eway_bills")
+    if not hasattr(obj, "irn_needed"):
+        obj = services.with_stage(type(obj).objects.filter(pk=obj.pk), notes=notes).get()
+
+    def one(need, done):
+        return "done" if done else "waiting" if need else "none"
+    out = {"irn": one(obj.irn_needed, obj.irn_done)}
+    if not notes:
+        out["ewb"] = one(obj.ewb_needed, obj.ewb_done)
+    return out
 
 class EInvoiceBriefSerializer(serializers.ModelSerializer):
     class Meta:
@@ -172,6 +193,7 @@ class TaxDocumentSerializer(CompanyScopedSerializer):
     def get_fields(self):
         fields = super().get_fields()
         fields["invoice_type"].required = False
+        fields["invoice_type"].allow_blank = True
         return fields
 
     def validate(self, attrs):
@@ -184,9 +206,37 @@ class TaxDocumentSerializer(CompanyScopedSerializer):
         for field, label in (("freight_amount", "Freight"), ("tcs_rate", "TCS rate")):
             if attrs.get(field) is not None and attrs[field] < 0:
                 raise serializers.ValidationError({field: f"{label} cannot be negative."})
+        if attrs.get("invoice_type") == "":
+            # "Auto": the kind of invoice follows the customer's registration.
+            party = attrs.get("party") or (self.instance and self.instance.party)
+            attrs["invoice_type"] = services.default_invoice_type(party)
+        if self.instance is not None and getattr(self.instance, "number", ""):
+            # A bill opened again for correction keeps its number, and the number belongs to one series, one
+            # financial year and one GSTIN: none of those may change, or the run of numbers breaks.
+            from apps.core.models import FinancialYear
+            from apps.core.seller import seller_for
+
+            inst = self.instance
+            keep = f"{inst.number} keeps its number, so"
+            if "series" in attrs and attrs["series"].code != inst.series.code:
+                raise serializers.ValidationError({"series": f"{keep} its series can't change."})
+            if "date" in attrs and FinancialYear.for_date(inst.company, attrs["date"]).pk != inst.financial_year_id:
+                raise serializers.ValidationError({"date": f"{keep} its date must stay in {inst.financial_year.name}."})
+            if "location" in attrs and inst.seller_gstin and seller_for(inst.company, attrs["location"]).gstin != inst.seller_gstin:
+                raise serializers.ValidationError({"location": f"{keep} it must stay under GSTIN {inst.seller_gstin}: choose a store of that plant."})
         series = attrs.get("series") or (self.instance and self.instance.series)
         if series and series.doc_type != self.get_doc_type(attrs):
             raise serializers.ValidationError({"series": f"Choose a {DocType(self.get_doc_type(attrs)).label.lower()} series."})
+        if series and series.gstin:
+            # GST wants one continuous run of numbers per GSTIN: a series kept for one GSTIN only serves it.
+            from apps.core.seller import seller_for
+
+            company = (self.instance and self.instance.company) or self.context["company"]
+            against = attrs.get("against_invoice") or (self.instance and getattr(self.instance, "against_invoice", None))
+            location = attrs.get("location", self.instance.location if self.instance else None) if "location" in self.fields else None
+            gstin = against.seller_gstin if against is not None and against.seller_gstin else seller_for(company, location).gstin
+            if gstin != series.gstin:
+                raise serializers.ValidationError({"series": f"Series {series.code} is for GSTIN {series.gstin}; this bill is issued under {gstin or 'no GSTIN'}."})
         return attrs
 
     def get_doc_type(self, attrs):
@@ -232,7 +282,14 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     location_code = serializers.CharField(source="location.code", read_only=True)
     order_number = serializers.CharField(source="order.number", read_only=True, default="")
     annexure = serializers.SerializerMethodField()
+    eway_route = serializers.SerializerMethodField()
     job_work_short = serializers.SerializerMethodField()
+    irn_info = serializers.SerializerMethodField()
+    ewb_numbers = serializers.SerializerMethodField()
+    stage = serializers.SerializerMethodField()
+    cancel_info = serializers.SerializerMethodField()
+    edit_info = serializers.SerializerMethodField()
+    place_of_supply_auto = serializers.SerializerMethodField()
     line_model = SalesInvoiceLine
     parent_field = "invoice"
     doc_type = DocType.SALES_INVOICE
@@ -248,9 +305,105 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "distance_km", "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "remarks",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
-            "job_work", "driver_name", "annexure", "job_work_short", "einvoice", "lines",
+            "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
+            "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
-        read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at"]
+        read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
+
+    def get_eway_route(self, obj):
+        """Part A of the e-way bill as the portal will see it, for the transport screen."""
+        if not obj.pk or not obj.party_id or not obj.location_id or self._listing():
+            return None
+        from apps.core.seller import seller_of
+
+        seller = seller_of(obj)
+        disp = obj.dispatch_from()
+        origin = disp or {"name": seller.legal_name[:100], "address": seller.address,
+                          "place": seller.city, "pincode": seller.pincode, "state": seller.state}
+        dest = obj.destination()
+        place = lambda a: {"name": a["name"], "address": a["address"], "place": a["place"], "pincode": a["pincode"] or "",
+                           "state": a["state"].name if a["state"] else ""}
+        goods = sum((l.taxable_value for l in obj.lines.all() if not l.item.hsn.is_service), Decimal(0)) if obj.pk else 0
+        tt = obj.ewb_transaction_type()
+        return {
+            "supply": "Outward · Job work" if obj.job_work else "Outward · Supply",
+            "document": "Tax invoice",
+            "transaction_type": tt,
+            "transaction_label": dict(EwayBill.TRANSACTION_TYPES)[tt],
+            "from": place(origin), "from_store": obj.location.code, "dispatch_from_store": bool(disp),
+            "to": place(dest),
+            "dispatch_plant": obj.dispatch_plant_id, "ship_to": obj.ship_to_id,
+            # Other addresses the goods may leave from or go to without changing the bill's tax.
+            "from_choices": self._from_choices(obj, place),
+            "to_choices": self._to_choices(obj, place),
+            "inter_state": bool(origin["state"] and dest["state"] and origin["state"].pk != dest["state"].pk),
+            "goods_value": str(goods),
+            "all_services": goods == 0,
+        }
+
+    def _listing(self):
+        view = self.context.get("view")
+        return getattr(view, "action", None) == "list"
+
+    def get_stage(self, obj):
+        return stage_of(obj)
+
+    def get_ewb_numbers(self, obj):
+        """Live e-way bill numbers of this bill: the one made with the IRN and any made without it."""
+        if not obj.pk:
+            return []
+        einv = getattr(obj, "einvoice", None) if hasattr(obj, "einvoice") else None
+        # id None = made with the IRN (shown on the bill's IRN page); else the stand-alone e-way bill's own page.
+        nos = [{"no": einv.ewb_no, "id": None, "date": einv.ewb_date, "valid_until": einv.ewb_valid_until,
+                "vehicle_no": einv.ewb_vehicle_no, "value": obj.grand_total}] if einv is not None and einv.ewb_no and einv.ewb_active else []
+        nos += [{"no": e.ewb_no, "id": e.pk, "date": e.ewb_date, "valid_until": e.valid_until, "vehicle_no": e.vehicle_no,
+                 "value": e.total_inv_value}
+                for e in obj.eway_bills.all() if e.ewb_no and e.status == "GENERATED"]
+        return nos
+
+    def get_edit_info(self, obj):
+        if not obj.pk or self._listing():
+            return None
+        from apps.sales import services
+
+        return services.edit_preview(obj)
+
+    def get_cancel_info(self, obj):
+        if not obj.pk or self._listing():
+            return None
+        from apps.sales import services
+
+        return services.cancel_preview(obj)
+
+    def get_irn_info(self, obj):
+        if not obj.pk or self._listing():
+            return None
+        from apps.sales import services
+
+        return services.irn_readiness(obj)
+
+    def _from_choices(self, obj, place):
+        from apps.masters.models import Plant
+        from apps.sales import services
+
+        out = []
+        for p in Plant.objects.filter(company=obj.company, is_active=True).select_related("state").order_by("code"):
+            out.append({"id": p.pk, "label": f"{p.code} - {p.name}", "why_not": services.dispatch_plant_error(obj, p),
+                        "place": place({"name": p.name, "address": ", ".join(x for x in [p.address1, p.address2] if x),
+                                        "place": p.city, "pincode": p.pincode, "state": p.state})})
+        return out
+
+    def _to_choices(self, obj, place):
+        from apps.sales import services
+
+        party = obj.party
+        out = [{"id": None, "label": f"{party.name} (billing address)", "why_not": services.ship_to_error(obj, None),
+                "place": place({"name": party.name, "address": party.address1 or "", "place": party.city or "",
+                                "pincode": party.pincode or "", "state": party.state})}]
+        for a in party.addresses.select_related("state").order_by("pk"):
+            out.append({"id": a.pk, "label": f"{a.name}, {a.city}", "why_not": services.ship_to_error(obj, a),
+                        "place": place({"name": a.name, "address": a.address1, "place": a.city, "pincode": a.pincode, "state": a.state})})
+        return out
 
     def get_annexure(self, obj):
         if not obj.job_work:
@@ -261,12 +414,19 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             for r in services.job_work_annexure(obj)
         ]
 
+    def get_place_of_supply_auto(self, obj):
+        """The place of supply the rules would pick; differs from place_of_supply when one was chosen by hand."""
+        state = services.auto_place_of_supply(obj.party, obj.ship_to, obj.invoice_type, obj.job_work)
+        return state.pk if state else None
+
     def get_job_work_short(self, obj):
         """Lines whose quantity is not fully covered by the customer's challans."""
         if not obj.job_work or obj.status != "D":
             return []
         out = []
-        for line in obj.lines.all():
+        for line in obj.lines.select_related("item"):
+            if not line.item.is_stocked:
+                continue  # a charge such as tooling or packing has no parts to send back
             covered = sum((r.qty for r in line.job_work_returns.all()), start=0)
             if covered < line.qty:
                 out.append({"line_no": line.line_no, "item_code": line.item.code, "missing_qty": str(line.qty - covered)})
@@ -291,6 +451,11 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
 
 class SalesNoteSerializer(TaxDocumentSerializer):
     lines = NoteLineSerializer(many=True)
+    stage = serializers.SerializerMethodField()
+
+    def get_stage(self, obj):
+        return stage_of(obj)
+
     note_type_display = serializers.CharField(source="get_note_type_display", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
     against_invoice_number = serializers.CharField(source="against_invoice.number", read_only=True, default="")
@@ -305,7 +470,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
             "against_invoice", "against_invoice_number", "reason", "reason_display", "location", "remarks",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
-            "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "lines",
+            "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]
         read_only_fields = DOC_READ_ONLY
 

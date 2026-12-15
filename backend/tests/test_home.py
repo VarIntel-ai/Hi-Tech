@@ -101,6 +101,31 @@ class HomeFeedTests(TestCase):
         self.assertEqual([r["key"] for r in ours["attention"]], [r["key"] for r in theirs["attention"]])
         self.assertNotIn("preview", theirs)
 
+    def test_billing_desk_is_for_those_who_make_bills(self):
+        from apps.sales.models import DocStatus, SalesInvoice
+
+        user = get_user_model().objects.get(username="billing")
+        client = APIClient()
+        client.force_authenticate(user)
+        client.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        desk = client.get("/api/home/").data["billing"]
+        self.assertEqual(len(desk["daily"]), 14)
+        self.assertEqual(desk["drafts"]["count"], SalesInvoice.objects.filter(company=self.company, status=DocStatus.DRAFT).count())
+        posted = SalesInvoice.objects.filter(company=self.company, status=DocStatus.POSTED)
+        self.assertEqual(desk["month"]["count"], posted.filter(date__gte=timezone.localdate().replace(day=1), date__lte=timezone.localdate()).count())
+        self.assertLessEqual(len(desk["recent"]), 6)
+        for key in ("failed", "waiting", "late", "done_today"):
+            self.assertIn(key, desk["einvoice"])
+        self.assertIn("ewb_missing", desk)
+        # Someone who may not make bills never receives the desk.
+        nobody = get_user_model().objects.create_user("viewer", password="x")
+        from apps.core.models import CompanyMembership
+        CompanyMembership.objects.create(user=nobody, company=self.company, is_default=True)
+        other = APIClient()
+        other.force_authenticate(nobody)
+        other.credentials(HTTP_X_COMPANY=str(self.company.pk))
+        self.assertNotIn("billing", other.get("/api/home/").data)
+
     def test_preview_as_a_role_is_only_for_those_who_see_roles(self):
         from django.contrib.auth.models import Group
 

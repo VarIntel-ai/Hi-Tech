@@ -6,6 +6,7 @@ CONSMAS -> PartyAddress (consignees), CORMAS/NITEM_CI -> PartyItem (customer
 rate list and customer part codes), LOC -> Location.
 """
 
+import re
 from decimal import Decimal
 
 from django.conf import settings
@@ -107,10 +108,58 @@ class HsnRate(models.Model):
             raise ValidationError({"gst_rate": f"GST rate must be one of {', '.join(str(r) for r in GST_RATES)}."})
 
 
+class Plant(CompanyModel):
+    """A works, factory or branch of the company: where goods are made and leave from.
+
+    A plant under the company's own GST registration leaves GSTIN empty. A plant registered separately (another
+    GSTIN of the same PAN, e.g. in another state or a separate registration) gives its own GSTIN: its bills then
+    carry that GSTIN and its address, and are filed under it."""
+
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=100)
+    gstin = models.CharField(max_length=15, blank=True, validators=[validate_gstin],
+                             help_text="Only if this plant has its own GST registration; empty = the company's GSTIN")
+    legal_name = models.CharField(max_length=200, blank=True, help_text="Empty = the company's legal name")
+    address1 = models.CharField(max_length=100)
+    address2 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60)
+    state = models.ForeignKey(State, on_delete=models.PROTECT, related_name="+")
+    pincode = models.CharField(max_length=6, validators=[validate_pincode])
+    phone = models.CharField(max_length=20, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        errors = {}
+        if self.gstin:
+            if self.state_id and self.gstin[:2] != self.state.code:
+                errors["gstin"] = "The GSTIN's state code (first 2 digits) does not match the plant's state."
+            elif self.company_id and self.company.pan and self.gstin[2:12] != self.company.pan:
+                errors["gstin"] = ("This GSTIN belongs to another PAN, so it is another business: set it up as a separate company, "
+                                   "not as a plant.")
+        elif self.company_id and self.state_id and self.company.state_id != self.state_id:
+            errors["gstin"] = ("A plant in another state needs its own GSTIN: one registration covers places in one state only.")
+        if errors:
+            raise ValidationError(errors)
+
+
 class Location(CompanyModel):
     code = models.CharField(max_length=10)
     name = models.CharField(max_length=60)
     is_active = models.BooleanField(default=True)
+    plant = models.ForeignKey(Plant, null=True, blank=True, on_delete=models.PROTECT, related_name="locations",
+                              help_text="The plant this store is in; empty = the registered office")
+    # Where goods leave from, when that is not the company's registered address (e-way bill "dispatch from").
+    address1 = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=60, blank=True)
+    state = models.ForeignKey(State, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    pincode = models.CharField(max_length=6, blank=True, validators=[validate_pincode])
 
     class Meta:
         ordering = ["code"]
@@ -381,3 +430,57 @@ class PartyItem(CompanyModel):
     @classmethod
     def current(cls, party, item, date):
         return cls.objects.filter(party=party, item=item, valid_from__lte=date).order_by("-valid_from").first()
+
+
+def clean_vehicle_no(value):
+    """HR 55 AB 1234 / hr55ab-1234 -> HR55AB1234."""
+    return "".join(ch for ch in (value or "").upper() if ch.isalnum())
+
+
+class Transporter(CompanyModel):
+    """A transport company that carries our goods. Its GSTIN, or its transporter ID (TRANSIN) when it is not
+    registered for GST, goes on the e-way bill so it can add or change the vehicle itself."""
+
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=100)
+    transporter_id = models.CharField(max_length=15, blank=True, help_text="GSTIN or TRANSIN, 15 letters and digits")
+    phone = models.CharField(max_length=20, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        self.transporter_id = (self.transporter_id or "").strip().upper()
+        if self.transporter_id and not re.fullmatch(r"[0-9A-Z]{15}", self.transporter_id):
+            raise ValidationError({"transporter_id": "A transporter GSTIN / ID has 15 letters and digits."})
+
+
+class Vehicle(CompanyModel):
+    """A truck we use: typing its last digits on a bill fills in the number, its transporter and driver."""
+
+    TYPES = [("R", "Regular"), ("O", "Over dimensional cargo")]
+
+    vehicle_no = models.CharField(max_length=15)
+    vehicle_type = models.CharField(max_length=1, choices=TYPES, default="R")
+    transporter = models.ForeignKey(Transporter, null=True, blank=True, on_delete=models.PROTECT, related_name="vehicles",
+                                    help_text="Empty for our own vehicle")
+    driver_name = models.CharField(max_length=100, blank=True)
+    driver_mobile = models.CharField(max_length=20, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["vehicle_no"]
+        unique_together = [("company", "vehicle_no")]
+
+    def __str__(self):
+        return self.vehicle_no
+
+    def clean(self):
+        self.vehicle_no = clean_vehicle_no(self.vehicle_no)
+        if not re.fullmatch(r"[A-Z]{2}[0-9A-Z]{5,13}", self.vehicle_no):
+            raise ValidationError({"vehicle_no": "Give the full vehicle number, e.g. HR55AB1234."})

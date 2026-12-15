@@ -16,7 +16,8 @@ import { StpPreview } from './previews/StpPreview'
 import { WebsiteFull } from './previews/WebsitePreview'
 import { MobilePreview } from './previews/MobilePreview'
 
-const BODIES: Record<string, ComponentType<{ app: App }>> = {
+/** Each body gets the menu item that is open; items marked `open` in the app's menu work in the preview too. */
+const BODIES: Record<string, ComponentType<{ app: App; page?: number; go?: (page: number) => void }>> = {
   hr: HrPreview, email: MailPreview, dmeet: MeetPreview, office: OfficePreview, hangers: HangerPreview, stp: StpPreview, mobile: MobilePreview,
 }
 
@@ -35,9 +36,10 @@ export function AppPreview() {
   const admin = Boolean(user?.is_superuser || can('auth.change_user'))
   const unlockLabel = app.comingSoon ? 'Ask for early access' : admin ? `Unlock ${app.name}` : 'Ask administrator to unlock'
   const dark = resolved === 'dark'
+  const go = (i: number) => { setActive(i); window.scrollTo({ top: 0 }) }
 
   return (
-    <div className={`pv-page pv-${app.key} min-h-screen bg-bg-weak-50`} style={{ '--tint': app.tint } as CSSProperties}>
+    <div className={`pv-page pv-${app.key} min-h-screen bg-bg-weak-50`} style={{ '--tint': (dark && app.tintDark) || app.tint } as CSSProperties}>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 lg:flex">
         <div className="flex items-center gap-3 px-4 pb-3 pt-4">
           <span className="pv-app-icon flex size-10 items-center justify-center rounded-xl"><Icon className="size-6" /></span>
@@ -48,12 +50,12 @@ export function AppPreview() {
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label={`${app.name} menu`}>
           {(app.menu ?? []).map((m, i) => (
-            <button key={m.label} type="button" onClick={() => (i === 0 ? setActive(0) : setAsked(true))}
+            <button key={m.label} type="button" onClick={() => (i === 0 || m.open ? go(i) : setAsked(true))}
               className={cn('flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-left text-label-sm transition',
                 i === active ? 'pv-nav-on' : 'text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950')}>
               <m.icon className="size-[18px] shrink-0" />
               <span className="flex-1 truncate">{m.label}</span>
-              {i > 0 && <RiLockLine className="size-3.5 text-text-soft-400" />}
+              {i > 0 && !m.open && <RiLockLine className="size-3.5 text-text-soft-400" />}
             </button>
           ))}
         </nav>
@@ -97,7 +99,7 @@ export function AppPreview() {
             </div>
             <Button tone="primary" icon={RiLockUnlockLine} onClick={() => setAsked(true)} className="w-full sm:hidden">{unlockLabel}</Button>
           </div>
-          <Body app={app} />
+          <Body app={app} page={active} go={go} />
         </main>
       </div>
 

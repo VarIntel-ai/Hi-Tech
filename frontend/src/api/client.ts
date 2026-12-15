@@ -30,22 +30,35 @@ export class ApiError extends Error {
     this.fields = {}
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
-        if (key !== 'detail') this.fields[key] = ([] as unknown[]).concat(value).map(flatten)
+        if (key !== 'detail') this.fields[key] = messages(value)
       }
     }
   }
 
   static describe(body: unknown): string {
     if (!body) return ''
-    if (typeof body === 'string') return body
+    // A server page (HTML) is no message for people.
+    if (typeof body === 'string') return /^\s*</.test(body) ? '' : body
     if (Array.isArray(body)) return body.map(flatten).join(' ')
     const obj = body as Record<string, unknown>
     if (typeof obj.detail === 'string') return obj.detail
     return Object.entries(obj)
-      .map(([k, v]) => (k === 'non_field_errors' || k === 'detail' ? '' : `${k}: `) + ([] as unknown[]).concat(v).map(flatten).join(' '))
+      .map(([k, v]) => (k === 'non_field_errors' || k === 'detail' ? '' : `${k}: `) + messages(v).join(' '))
       .join(' · ')
   }
 }
+
+/** Messages for one field. Errors for a list of rows (e.g. invoice lines) keep their row number:
+ * the server sends one entry per row, empty for rows without a problem. */
+function messages(value: unknown): string[] {
+  const list = ([] as unknown[]).concat(value)
+  if (list.some((v) => v && typeof v === 'object' && !Array.isArray(v))) {
+    return list.map((v, i) => [i, flatten(v)] as const).filter(([, m]) => m).map(([i, m]) => `Line ${i + 1}: ${m}`)
+  }
+  return list.map(flatten)
+}
+
+const LABELS: Record<string, string> = { qty: 'quantity', discount_pct: 'discount', item: 'item', rate: 'rate', customer_item_code: 'part no.' }
 
 function flatten(value: unknown): string {
   if (value == null) return ''
@@ -53,7 +66,8 @@ function flatten(value: unknown): string {
   if (Array.isArray(value)) return value.map(flatten).join(' ')
   if (typeof value === 'object') {
     return Object.entries(value as Record<string, unknown>)
-      .map(([k, v]) => `${k}: ${flatten(v)}`)
+      .filter(([, v]) => flatten(v))
+      .map(([k, v]) => `${LABELS[k] ?? k.replaceAll('_', ' ')}: ${flatten(v)}`)
       .join(' ')
   }
   return String(value)
@@ -86,6 +100,16 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 }
 
 /** Open a PDF (or other file) that needs the auth headers. */
+/** Fetch a file with the session headers, as a blob. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const headers = new Headers()
+  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
+  if (storage.company) headers.set('X-Company', String(storage.company))
+  const res = await fetch(`/api${path}`, { headers })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.blob()
+}
+
 export async function openFile(path: string) {
   const headers = new Headers()
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)

@@ -45,11 +45,20 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
         model = NumberSeries
         fields = [
             "id", "financial_year", "financial_year_name", "doc_type", "doc_type_display", "code", "name",
-            "prefix", "next_number", "padding", "is_default", "is_active", "preview",
+            "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "preview",
         ]
 
     def get_preview(self, obj):
         return obj.format(obj.next_number)
+
+    def validate_gstin(self, value):
+        from apps.core.seller import gstins_of
+
+        value = (value or "").strip().upper()
+        company = self.context.get("company")
+        if value and company is not None and value not in gstins_of(company):
+            raise serializers.ValidationError("Not a GSTIN of this company or its plants.")
+        return value
 
 
 class AuditLogSerializer(serializers.ModelSerializer):

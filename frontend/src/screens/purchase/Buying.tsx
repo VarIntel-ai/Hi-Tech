@@ -1,11 +1,12 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import {
-  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiPrinterLine, RiSaveLine, RiSearchLine,
+  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiSearchLine,
   RiShieldCheckLine, RiShoppingBag3Line, RiStopCircleLine, RiTruckLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, openFile, qs, type Page } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import type { Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -507,7 +508,7 @@ export function PurchaseReturnEditor() {
           </Button>
         )}
         {!d.isNew && status === 'D' && can('purchase.delete_purchasereturn') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
-        {!d.isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/returns/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {!d.isNew && <ShareMenu pdf={`/purchase/returns/${id}/pdf/`} fileName={`Purchase return ${id}`} onError={setFileError} />}
         {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={`/gst/eway-bills/new?purchase_return=${id}`}>E-way bill</ButtonLink>}
         {status === 'P' && can('purchase.cancel_purchasereturn') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
       </PageHeader>

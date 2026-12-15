@@ -1,11 +1,12 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArchive2Line, RiArrowLeftLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiMagicLine,
-  RiPrinterLine, RiSaveLine, RiSearchLine, RiTruckLine, RiUser3Line,
+  RiSaveLine, RiSearchLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, openFile, qs, type Page } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import type { Location, Party, PackingLineT, PackingList, PackPendingLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -202,7 +203,7 @@ export function PackingListEditor() {
         description="Pack finished goods against the customer's open orders. Quantity cannot exceed the order balance (or DI balance) or the free stock."
         badge={p ? (p.status === 'X' ? <StatusBadge status="X" label="Cancelled" /> : <StatusBadge status={p.billing === 'B' ? 'P' : 'D'} label={BILLING[p.billing][1]} />) : undefined}>
         <ButtonLink icon={RiArrowLeftLine} to="/despatch/packing-lists">List</ButtonLink>
-        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/despatch/packing-lists/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {!isNew && <ShareMenu pdf={`/despatch/packing-lists/${id}/pdf/`} fileName={`Packing list ${p?.number ?? id}`} onError={setFileError} />}
         {!isNew && p?.status === 'A' && p.billing === 'N' && can('despatch.cancel_packinglist') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
         {!isNew && p?.status === 'A' && p.billing === 'N' && can('sales.add_salesinvoice') && <ButtonLink icon={RiMagicLine} to={`/despatch/autopack?party=${p.party}`}>Autopack</ButtonLink>}
         {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}

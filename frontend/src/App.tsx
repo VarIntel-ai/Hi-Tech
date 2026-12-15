@@ -1,15 +1,17 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { EInvoiceNew } from './screens/EInvoiceNew'
+import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useSession } from './auth/session'
 import { Card, Loading } from './components/ui'
 import { Shell } from './components/Shell'
-import { EInvoiceQueue } from './screens/EInvoiceQueue'
+import { EInvoiceDetail, EInvoiceQueue } from './screens/EInvoiceQueue'
 import { EwayBillEditor, EwayBillList } from './screens/EwayBills'
 import { GateEntryEditor, GateEntryList } from './screens/gate/GateEntry'
 import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
-import { AuditLog, CompanySettings, Dashboard, Login } from './screens/Home'
+import { AuditLog, CompanySettings, Login } from './screens/Home'
+import { Landing } from './screens/home/Landing'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
@@ -18,7 +20,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -62,13 +64,16 @@ export default function App() {
       <Route path="/apps/:key" element={<AppPreview />} />
       <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
-        <Route index element={<Dashboard />} />
+        <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
         <Route path="masters/items" element={<ItemsScreen />} />
         <Route path="masters/hsn" element={<HsnScreen />} />
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />
         <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/plants" element={<PlantScreen />} />
+        <Route path="masters/transporters" element={<TransporterScreen />} />
+        <Route path="masters/vehicles" element={<VehicleScreen />} />
         <Route path="masters/ledgers" element={<LedgerScreen />} />
         <Route path="gate/entries" element={<GateEntryList />} />
         <Route path="gate/entries/:id" element={<GateEntryEditor />} />
@@ -99,7 +104,8 @@ export default function App() {
         <Route path="sales/orders" element={<OrderList />} />
         <Route path="sales/orders/:id" element={<OrderEditor />} />
         <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
-        <Route path="sales/invoices/:id" element={<InvoiceEditor />} />
+        {/* The stage (bill / transport / irn) and the transport page are part of the address, so a refresh stays there. */}
+        <Route path="sales/invoices/:id/:stage?/:page?" element={<InvoiceEditorFor />} />
         <Route path="sales/notes" element={<DocumentList kind="notes" />} />
         <Route path="sales/notes/:id" element={<NoteEditor />} />
         <Route path="despatch/schedules" element={<ScheduleList />} />
@@ -148,6 +154,8 @@ export default function App() {
         <Route path="accounts/profit-loss" element={<ProfitLoss />} />
         <Route path="accounts/balance-sheet" element={<BalanceSheet />} />
         <Route path="gst/einvoices" element={<EInvoiceQueue />} />
+        <Route path="gst/einvoices/new" element={<EInvoiceNew />} />
+        <Route path="gst/einvoices/:id" element={<EInvoiceDetail />} />
         <Route path="gst/eway-bills" element={<EwayBillList />} />
         <Route path="purchase/suppliers" element={<SupplierList />} />
         <Route path="purchase/suppliers/:id" element={<SupplierEditor />} />
@@ -165,4 +173,10 @@ export default function App() {
       </Route>
     </Routes>
   )
+}
+
+/** A fresh editor for each bill: opening "New" from another bill starts empty instead of keeping that bill. */
+function InvoiceEditorFor() {
+  const { id } = useParams()
+  return <InvoiceEditor key={id} />
 }

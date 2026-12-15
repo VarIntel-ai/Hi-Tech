@@ -115,7 +115,7 @@ export function Shell() {
 }
 
 /** The old program's modules, keeping only the screens this user may open; empty modules are hidden. */
-function useModules() {
+export function useModules() {
   const { can } = useSession()
   return useMemo(
     () =>
@@ -212,7 +212,7 @@ function Navigation() {
   return (
     <>
       <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
-        <NavItem to="/" end icon={RiHome5Line} label="Dashboard" />
+        <NavItem to="/" end icon={RiHome5Line} label="Home" />
         {current && (
           <div key={current.label} className="nav-tree mt-5">
             <div className="side-heading">
@@ -393,15 +393,15 @@ function MenuSearch({ open, onOpenChange }: { open: boolean; onOpenChange: (open
       </div>
       <Command.List className="max-h-[60vh]">
         <Command.Group heading="General">
-          <Command.Item value="dashboard home" onSelect={() => go('/')}>
+          <Command.Item value="home landing dashboard" onSelect={() => go('/')}>
             <Command.ItemIcon as={RiHome5Line} />
-            Dashboard
+            Home
           </Command.Item>
         </Command.Group>
         {groups.map((g) => (
           <Command.Group key={g.label} heading={g.label}>
             {g.items.map((i) => (
-              <Command.Item key={i.code} value={`${i.code} ${i.label}`} onSelect={() => go(i.path)}>
+              <Command.Item key={i.code} value={`${i.code} ${i.label} ${i.keywords ?? ''}`} onSelect={() => go(i.path)}>
                 <Command.ItemIcon as={i.icon} />
                 <span className="flex-1">{i.label}</span>
                 <span className="font-mono text-paragraph-xs text-text-soft-400">{i.code}</span>

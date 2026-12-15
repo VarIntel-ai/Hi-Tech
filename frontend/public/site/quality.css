@@ -406,3 +406,11 @@
 .qx-cta-actions .button{width:100%}
 .qx-rotor{flex-basis:100%}
 }
+
+/* One control pauses every animation on the page. */
+.qx-motion{display:inline-flex;align-items:center;gap:8px;background:none;border:1px solid #ffffff40;color:#dfeee5;border-radius:30px;padding:8px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.qx-motion:hover{border-color:#ffffffa0}
+.qx-motion:focus-visible{outline:3px solid #7fd1a5;outline-offset:2px}
+.qx-motion span{font-size:11px;letter-spacing:-1px}
+body.motion-paused main *,body.motion-paused main *::before,body.motion-paused main *::after{animation-play-state:paused!important}
+@media(prefers-reduced-motion:reduce){.qx-motion{display:none}}

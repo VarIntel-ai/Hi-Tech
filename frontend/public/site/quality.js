@@ -233,3 +233,16 @@
     select(0, false);
   }
 })();
+
+/* "Pause animations" in the hero: pauses every animation on the page and the instrument tour. */
+(function () {
+  var btn = document.querySelector('.qx-motion');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    var paused = document.body.classList.toggle('motion-paused');
+    btn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    btn.innerHTML = paused ? '<span aria-hidden="true">▶</span> Play animations' : '<span aria-hidden="true">❚❚</span> Pause animations';
+    var tour = document.querySelector('.qx-pause');
+    if (tour && (tour.getAttribute('aria-pressed') === 'true') !== paused) tour.click();
+  });
+})();

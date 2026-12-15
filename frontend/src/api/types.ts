@@ -78,6 +78,8 @@ export interface NumberSeries {
   padding: number
   is_default: boolean
   is_active: boolean
+  /** Only for documents under this GSTIN; empty = any. */
+  gstin?: string
   preview: string
 }
 
@@ -105,12 +107,85 @@ export interface Hsn {
   current_rate: string | null
 }
 
+export interface Plant {
+  id: number
+  code: string
+  name: string
+  gstin: string
+  legal_name: string
+  address1: string
+  address2: string
+  city: string
+  state: number | null
+  state_name?: string
+  pincode: string
+  phone: string
+  is_active: boolean
+  /** The GSTIN bills from this plant go out under: its own, or the company's. */
+  seller_gstin?: string
+}
+
+export interface Transporter {
+  id: number
+  code: string
+  name: string
+  /** GSTIN or TRANSIN, for the e-way bill. */
+  transporter_id: string
+  phone: string
+  is_active: boolean
+}
+
+export interface Vehicle {
+  id: number
+  vehicle_no: string
+  vehicle_type: 'R' | 'O'
+  transporter: number | null
+  transporter_name?: string
+  transporter_gstin?: string
+  driver_name: string
+  driver_mobile: string
+  is_active: boolean
+}
+
 export interface Location {
   id: number
   code: string
   name: string
   is_active: boolean
+  plant?: number | null
+  plant_code?: string
+  /** The GSTIN bills sent from this store go out under. */
+  seller_gstin?: string
+  address1?: string
+  city?: string
+  state?: number | null
+  pincode?: string
 }
+
+export interface EwayPlace { name: string; address: string; place: string; pincode: string; state: string }
+
+/** Part A of the e-way bill as the portal will see it. */
+export interface EwayRoute {
+  supply: string
+  document: string
+  transaction_type: number
+  transaction_label: string
+  from: EwayPlace
+  from_store: string
+  dispatch_from_store: boolean
+  to: EwayPlace
+  inter_state: boolean
+  goods_value: Decimal
+  all_services: boolean
+  /** Our plant the goods leave from when not the store's own address. */
+  dispatch_plant?: number | null
+  ship_to?: number | null
+  /** Other addresses the goods may leave from / go to; why_not is set when that would change the bill's tax. */
+  from_choices?: RouteChoice[]
+  to_choices?: RouteChoice[]
+}
+
+export interface RouteChoice { id: number | null; label: string; why_not: string; place: EwayPlace }
 
 export interface Item {
   id: number
@@ -223,6 +298,19 @@ export interface NamedRow {
   is_active: boolean
 }
 
+export interface IrnCheck { key: string; label: string; ok: boolean; detail: string; fix: 'bill' | 'transport' | 'customer' | 'company' | null; optional?: boolean }
+export interface IrnInfo {
+  needed: boolean
+  reason: string
+  /** Posted, needs an IRN, and none was asked for yet (e.g. e-invoicing switched on later). */
+  can_start: boolean
+  seller_gstin: string
+  mode: 'practice' | 'test' | 'live'
+  checks: IrnCheck[]
+  ready: boolean
+  cancel_until: string | null
+}
+
 export interface EInvoiceBrief {
   id: number
   status: 'PENDING' | 'GENERATED' | 'FAILED' | 'CANCELLED'
@@ -241,6 +329,8 @@ export interface EInvoiceBrief {
 
 export interface DocLine {
   id?: number
+  /** Client-only row key for lines not saved yet; never sent to the server. */
+  _k?: string
   line_no?: number
   item: number | null
   item_code?: string
@@ -294,6 +384,19 @@ interface TaxDocument {
   cancelled_at: string | null
   cancel_reason: string
   einvoice: EInvoiceBrief | null
+  /** Whether this bill needs an IRN and why, and what the portal will check. */
+  irn_info?: IrnInfo | null
+  /** Live e-way bill numbers: the one made with the IRN and any made without it. */
+  stage?: { ewb?: 'done' | 'waiting' | 'none'; irn: 'done' | 'waiting' | 'none' } | null
+  ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string
+    /** Value of goods on the e-way bill: for job work it includes the customer's parts. */
+    value?: Decimal }[]
+  /** Posted bills: whether it can be opened again to correct it (no IRN yet), and what that would cancel. */
+  edit_info?: { allowed: boolean; why: string; ewbs: { no: string; until: string | null }[]; irn_queued: boolean } | null
+  /** Posted bills: whether cancelling is allowed now, and what the portals will be asked to cancel with it. */
+  cancel_info?: { allowed: boolean; why: string; until: string | null; also: { kind: string; no: string; until: string | null; url: string | null }[]
+    /** Cancelled bills: the IRN and e-way bills that were cancelled with it. */
+    cancelled?: { kind: string; no: string; at: string | null }[] } | null
   lines: DocLine[]
 }
 
@@ -323,8 +426,14 @@ export interface SalesInvoice extends TaxDocument {
   emailed_at: string | null
   job_work: boolean
   driver_name: string
+  driver_mobile: string
+  vehicle_type: 'R' | 'O'
+  distance_auto: boolean
+  eway_route: EwayRoute | null
   annexure: JobWorkAnnexureRow[]
   job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
+  /** The place of supply the rules would choose; differs from place_of_supply when one was picked by hand. */
+  place_of_supply_auto?: number | null
 }
 
 /** One challan line returned on a job work invoice ("Job work only" annexure). */
@@ -369,6 +478,7 @@ export interface JobWorkChallanOption {
 }
 
 export interface SalesNote extends TaxDocument {
+  stage?: { irn: 'done' | 'waiting' | 'none' } | null
   note_type: 'CN' | 'DN'
   note_type_display: string
   against_invoice: number | null
@@ -446,8 +556,12 @@ export interface Preview {
 export interface EInvoiceRow {
   id: number
   status: EInvoiceBrief['status']
-  document_type: 'invoice' | 'note'
-  document_id: number
+  document_type: 'invoice' | 'note' | 'manual'
+  document_id: number | null
+  /** Typed in by hand on the New e-invoice page (no ERP document). */
+  manual?: boolean
+  /** The IRN was made on the IRP portal and entered here. */
+  recorded?: boolean
   document_number: string
   document_date: string
   party_name: string
@@ -463,6 +577,11 @@ export interface EInvoiceRow {
   next_attempt_at: string
   created_at: string
   request_payload: unknown
+  ewb_date?: string | null
+  ewb_vehicle_no?: string
+  cancelled_at?: string | null
+  /** A stand-alone e-way bill for this invoice, made apart from the IRN. */
+  other_ewb?: { id: number; no: string; valid_until: string | null; status: string; vehicle_no: string } | null
 }
 
 export interface AuditEntry {

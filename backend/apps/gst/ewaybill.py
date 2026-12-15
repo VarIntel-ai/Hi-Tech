@@ -15,6 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core import audit
+from apps.core.seller import is_own_gstin, seller_for, seller_of
 
 from .models import EwayBill, EwayBillLine
 from .providers import ProviderError, get_provider
@@ -46,12 +47,20 @@ def _rates(invoice, gst_rate):
     return {"cgst_rate": half, "sgst_rate": half, "igst_rate": ZERO}
 
 
-def _from_company(company):
+def _from_company(company, seller=None):
+    """Part A "from": the seller (a plant with its own GSTIN, or the company)."""
+    s = seller or seller_for(company)
     return {
-        "from_gstin": company.gstin, "from_name": (company.legal_name or company.name)[:100],
-        "from_address": ", ".join(p for p in [company.address1, company.address2] if p)[:120],
-        "from_place": company.city[:50], "from_pincode": company.pincode, "from_state": company.state_id,
+        "from_gstin": s.gstin, "from_name": s.legal_name[:100], "from_address": s.address[:120],
+        "from_place": s.city[:50], "from_pincode": s.pincode, "from_state": s.state.pk,
     }
+
+
+def own_gstin(ewb):
+    """Our GSTIN on this e-way bill, the one the portal login is for: "from" when we send, "to" when we receive."""
+    g = ewb.from_gstin if ewb.supply_type == "O" else ewb.to_gstin
+    # Same PAN = one of our registrations, even if the plant master has moved on since.
+    return g if g == ewb.company.gstin or is_own_gstin(ewb.company, g) else ewb.company.gstin
 
 
 def prefill_from_party(company, party):
@@ -75,17 +84,25 @@ def prefill_from_invoice(invoice):
     """Part A and B from a posted invoice. Job work: the customer's parts (value from their
     challans) are the goods; the invoice total is added on top."""
     data = prefill_from_party(invoice.company, invoice.party)
+    data.update(_from_company(invoice.company, seller_of(invoice)))  # a plant with its own GSTIN sends under it
     data.update({
         "invoice": invoice.pk, "doc_type": "INV", "doc_no": invoice.number, "doc_date": invoice.date,
         "to_gstin": invoice.bill_gstin or "URP", "to_name": (invoice.bill_name or invoice.party.name)[:100],
         "distance_km": invoice.distance_km, "trans_mode": invoice.transport_mode or "1",
         "vehicle_no": invoice.vehicle_no, "transporter_id": invoice.transporter_gstin,
         "transporter_name": invoice.transporter_name, "trans_doc_no": invoice.lr_no, "trans_doc_date": invoice.lr_date,
+        "vehicle_type": invoice.vehicle_type or "R", "transaction_type": invoice.ewb_transaction_type(),
     })
+    if invoice.distance_auto:
+        data["distance_km"] = 0
+    disp = invoice.dispatch_from()
+    if disp is not None:
+        data.update({"from_address": disp["address"][:120], "from_place": (disp["place"] or "")[:50],
+                     "from_pincode": disp["pincode"]})  # same state: another state would be a separate GSTIN
     ship = invoice.ship_to
     if ship is not None:
         data.update({
-            "transaction_type": 2, "to_address": ", ".join(p for p in [ship.address1, getattr(ship, "address2", "")] if p)[:120],
+            "to_address": ", ".join(p for p in [ship.address1, getattr(ship, "address2", "")] if p)[:120],
             "to_place": ship.city[:50], "to_pincode": ship.pincode, "ship_to_state": ship.state_id,
         })
     taxes = {"cgst_value": invoice.cgst_amount, "sgst_value": invoice.sgst_amount,
@@ -220,7 +237,7 @@ def build(ewb):
         "otherValue": _num(ewb.other_value), "totInvValue": _num(ewb.total_inv_value),
         "transMode": ewb.trans_mode, "transDistance": str(ewb.distance_km),
         "transporterId": ewb.transporter_id.upper(), "transporterName": ewb.transporter_name,
-        "transDocNo": ewb.trans_doc_no, "transDocDate": ewb.trans_doc_date.strftime("%d/%m/%Y") if ewb.trans_doc_date else "",
+        "transDocNo": ewb.trans_doc_no, "transDocDate": ewb.trans_doc_date.strftime("%d/%m/%Y") if ewb.trans_doc_date and ewb.trans_doc_no else "",
         "vehicleNo": _clean_vehicle(ewb.vehicle_no), "vehicleType": ewb.vehicle_type if ewb.vehicle_no else "",
         "itemList": [
             {
@@ -235,21 +252,37 @@ def build(ewb):
     return {k: v for k, v in body.items() if v not in ("", None)}
 
 
+def live_ewb_no(invoice):
+    """The live e-way bill number of an invoice, made with its IRN or on its own; "" when none.
+    One bill moves on one e-way bill at a time."""
+    from apps.gst.models import EInvoice
+
+    einv = EInvoice.objects.filter(invoice=invoice).first()
+    if einv is not None and einv.ewb_no and einv.ewb_active:
+        return einv.ewb_no
+    other = EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED).first()
+    return other.ewb_no if other else ""
+
+
 @transaction.atomic
 def generate(ewb, *, user=None):
     ewb = EwayBill.objects.select_for_update(of=("self",)).select_related("company", "from_state", "to_state", "ship_to_state", "invoice").get(pk=ewb.pk)
     if ewb.status != EwayBill.Status.DRAFT:
         raise ValidationError("This e-way bill has already been generated.")
+    live = live_ewb_no(ewb.invoice) if ewb.invoice_id else ""
+    if live:
+        raise ValidationError(f"E-way bill {live} is already live for invoice {ewb.invoice.number}. "
+                              "Change its vehicle, or cancel it first.")
     check(ewb)
     body = build(ewb)
     ewb.request_payload = body
     provider = get_provider()
     try:
-        result = provider.generate_bill(ewb.company.gstin, body)
+        result = provider.generate_bill(own_gstin(ewb), body)
     except ProviderError as exc:
         # The portal may have made it and the reply got lost (timeout), or this is a retry of such a case:
         # ask the portal before giving up, so a second e-way bill is never made for the same document.
-        result = _recover(provider.find_bill, ewb.company.gstin, body.get("docType", ""), body.get("docNo", ""))
+        result = _recover(provider.find_bill, own_gstin(ewb), body.get("docType", ""), body.get("docNo", ""))
         if result is None:
             raise ValidationError(f"E-way bill not generated: {exc}")
         audit.record("EWAYBILL", ewb, user=user, changes={"result": "recovered", "ewb_no": result.ewb_no, "error": str(exc)})
@@ -286,7 +319,7 @@ def cancel(ewb, *, reason_code=2, remarks="", user=None):
     check_cancellable(ewb)
     reason = EWB_CANCEL_REASONS.get(int(reason_code), "")
     try:
-        result = get_provider().cancel_ewb(ewb.company.gstin, ewb.ewb_no, int(reason_code), remarks or reason)
+        result = get_provider().cancel_ewb(own_gstin(ewb), ewb.ewb_no, int(reason_code), remarks or reason)
     except ProviderError as exc:
         raise ValidationError(f"E-way bill not cancelled: {exc}")
     ewb.status, ewb.cancelled_at = EwayBill.Status.CANCELLED, timezone.now()
@@ -311,7 +344,7 @@ def update_vehicle(ewb, *, vehicle_no, from_place, reason_code="1", reason_remar
         "transDocDate": trans_doc_date.strftime("%d/%m/%Y") if trans_doc_date else "", "vehicleType": "R",
     }
     try:
-        result = get_provider().update_vehicle(ewb.company.gstin, ewb.ewb_no, details)
+        result = get_provider().update_vehicle(own_gstin(ewb), ewb.ewb_no, details)
     except ProviderError as exc:
         raise ValidationError(f"Vehicle not updated: {exc}")
     old = ewb.vehicle_no

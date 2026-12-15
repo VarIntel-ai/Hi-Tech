@@ -4,6 +4,7 @@ All environment-specific values come from environment variables so the same
 image runs in development, Docker Compose and production.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -178,6 +179,9 @@ ALERT_EMAILS = [e.strip() for e in env("ALERT_EMAILS", "").split(",") if e.strip
 # Automation (see apps/gst/management/commands/run_automation.py)
 EINVOICE_PROVIDER = env("EINVOICE_PROVIDER", "mock")
 EINVOICE_MAX_ATTEMPTS = int(env("EINVOICE_MAX_ATTEMPTS", "5"))
+# A posted sales invoice waits this long for its transport details (step 2 on the invoice page) before the
+# worker makes its IRN on its own. "Generate IRN" on the page does it at once. 0 = no wait.
+EINVOICE_HOLD_MINUTES = int(env("EINVOICE_HOLD_MINUTES", "30"))
 # Sandbox.co.in (EINVOICE_PROVIDER=sandbox). Keys stay in the server's .env only.
 SANDBOX_BASE_URL = env("SANDBOX_BASE_URL", "https://test-api.sandbox.co.in")
 SANDBOX_API_KEY = env("SANDBOX_API_KEY", "")
@@ -185,6 +189,9 @@ SANDBOX_API_SECRET = env("SANDBOX_API_SECRET", "")
 SANDBOX_AUTH_VERSION = env("SANDBOX_AUTH_VERSION", "1.0")
 SANDBOX_IRP_USERNAME = env("SANDBOX_IRP_USERNAME", "")  # the taxpayer's e-invoice portal API user
 SANDBOX_IRP_PASSWORD = env("SANDBOX_IRP_PASSWORD", "")
+# One portal API user per GSTIN when a plant is registered separately:
+# {"06AAAAA0000A1Z5": {"username": "...", "password": "..."}}. A GSTIN not listed uses the pair above.
+SANDBOX_IRP_CREDENTIALS = json.loads(env("SANDBOX_IRP_CREDENTIALS", "") or "{}")
 SANDBOX_TIMEOUT = int(env("SANDBOX_TIMEOUT", "30"))
 AUTO_EMAIL_INVOICES = env_bool("AUTO_EMAIL_INVOICES", True)
 

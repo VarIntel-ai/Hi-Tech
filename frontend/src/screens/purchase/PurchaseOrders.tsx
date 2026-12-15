@@ -1,12 +1,13 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiEditLine,
-  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiPrinterLine, RiSaveLine, RiSearchLine, RiShoppingBag3Line,
+  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiSaveLine, RiSearchLine, RiShoppingBag3Line,
   RiStickyNoteLine, RiTimeLine, RiUploadCloud2Line, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, openFile, qs, type Page } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import type { Item, Party, PurchaseCalc, PurchaseOrder, PurchaseOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -265,7 +266,7 @@ export function PurchaseOrderEditor() {
         description="Purchase / job / service order with GST. Stores receive material only against authorised orders."
         badge={!isNew ? <StatusBadge status={status} label={o?.status_display} /> : undefined}>
         <ButtonLink icon={RiArrowLeftLine} to="/purchase/orders">List</ButtonLink>
-        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/orders/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {!isNew && <ShareMenu pdf={`/purchase/orders/${id}/pdf/`} fileName={`Purchase order ${o?.number || id}`} onError={setFileError} />}
         {editable && <Button icon={RiFileExcel2Line} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>Upload Excel</Button>}
         {(status === 'A' || status === 'C') && can('purchase.change_purchaseorder') && <Button icon={RiEditLine} onClick={() => action.mutate({ verb: 'amend' })} disabled={action.isPending}>Amend</Button>}
         {status === 'A' && can('purchase.cancel_purchaseorder') && <Button icon={RiCloseCircleLine} onClick={() => setDialog('close')}>Close short</Button>}

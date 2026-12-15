@@ -1,20 +1,20 @@
 import {
-  RiApps2Line,
-  RiLockPasswordLine, RiUserSettingsLine,
+  RiApps2Line, RiBuilding2Line, RiSubtractLine, RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine, RiArrowRightDoubleLine, RiContrastDrop2Line,
+  RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line,
 } from '@remixicon/react'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
-import * as Command from '../alignui/command-menu'
 import * as Dropdown from '../alignui/dropdown'
-import * as Kbd from '../alignui/kbd'
+import { api } from '../api/client'
 import { useSession } from '../auth/session'
 import { findMenuItem, MODULES, type MenuItem } from '../menu'
-import { KeepAliveOutlet, TabBar, TabsProvider } from './Tabs'
 import { useTheme, type ThemeMode } from '../theme'
 import { FactoryBackdrop } from '../screens/auth/Backdrop'
 import { ChangePasswordForm } from '../screens/auth/Login'
+import { HeaderSearch } from '../screens/home/search'
+import { ScreenOutlet } from './ScreenOutlet'
 import { Card, cn, Modal, Notice } from './ui'
 
 function initials(text: string) {
@@ -26,16 +26,42 @@ function initials(text: string) {
     .join('')
 }
 
+/** The group's name and logo (Administration → Group Branding); without them, the unit's own name and initials. */
+export interface Branding { name: string; logo: string | null }
+export function useBranding() {
+  return useQuery({ queryKey: ['/branding'], queryFn: () => api<Branding>('/branding/'), staleTime: 5 * 60_000 })
+}
+
+function GroupMark() {
+  const { company } = useSession()
+  const branding = useBranding().data
+  const name = branding?.name || company?.name || 'ERP'
+  // A logo that fails to load (file gone) falls back to the initials.
+  const [broken, setBroken] = useState<string | null>(null)
+  return (
+    <NavLink to="/" title="Home" className="flex min-w-0 items-center gap-2.5 rounded-xl p-1 no-underline hover:no-underline">
+      {branding?.logo && broken !== branding.logo
+        ? <img src={branding.logo} alt="" onError={() => setBroken(branding.logo)} className="size-9 shrink-0 rounded-[10px] bg-bg-white-0 object-contain ring-1 ring-inset ring-stroke-soft-200" />
+        : <div className="side-logo">{initials(name)}</div>}
+      <span className="hidden truncate text-label-md text-text-strong-950 sm:block">{name}</span>
+    </NavLink>
+  )
+}
+
+/**
+ * The frame round every screen. The header (group logo, the one search, the unit picker, your profile) and the menu
+ * below it are one surface with no line between them; the screen sits inside as a single card. Hiding the menu shrinks
+ * it to a strip of icons: the header stays as it is. There are no screen tabs: use the browser's back and forward, the
+ * search, or open a screen in a new browser tab.
+ */
 export function Shell() {
-  const { company, user } = useSession()
+  const { company, units, user } = useSession()
   const location = useLocation()
-  const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
-  // ◀ hides the sidebar for more room (like the old program); remembered on this computer.
+  // Hiding the menu is remembered on this computer.
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('erp.sidebar.hidden') === '1')
   useEffect(() => { localStorage.setItem('erp.sidebar.hidden', collapsed ? '1' : '0') }, [collapsed])
-  // See-through (glass) menu: the theme shows through the menu and tab bar. Each person's own choice on this computer.
+  // See-through (glass) look: the theme shows through the header and menu. Each person's own choice on this computer.
   const glassKey = `erp.nav.glass.${user?.username ?? ''}`
   const [glass, setGlass] = useState(() => localStorage.getItem(glassKey) === '1')
   useEffect(() => { setGlass(localStorage.getItem(glassKey) === '1') }, [glassKey])
@@ -45,111 +71,105 @@ export function Shell() {
   }, [glass])
   const toggleGlass = () => setGlass((g) => { localStorage.setItem(glassKey, g ? '0' : '1'); return !g })
 
-  // Close the mobile menu after navigating.
+  // Close the phone menu after navigating.
   useEffect(() => { setMenuOpen(false) }, [location.pathname])
 
-  // Ctrl/⌘+K opens the menu search, like the old "type a menu code" box.
+  // The module the menu shows. It follows the open screen when the address changes, and the person's own pick
+  // (a module button, or a module icon while the menu is hidden) otherwise. Kept here so hiding and showing the
+  // menu does not lose it.
+  const [picked, setPicked] = useState(() => localStorage.getItem('erp.module') ?? '')
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setSearchOpen((o) => !o)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+    const hit = findMenuItem(location.pathname)
+    if (hit) setPicked(hit.module.label)
+  }, [location.pathname])
+  useEffect(() => { localStorage.setItem('erp.module', picked) }, [picked])
 
   return (
-    <TabsProvider>
-    <div className={cn('shell-themed min-h-screen transition-[padding] duration-200', collapsed ? 'lg:pl-14' : 'lg:pl-[272px]')}>
-      {/* Mobile top bar */}
-      <header className="app-sidebar no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
-        <button
-          type="button"
-          className="flex size-9 items-center justify-center rounded-lg text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200"
-          onClick={() => setMenuOpen(true)}
-          aria-label="Open menu"
-        >
+    <div className="shell-themed app-frame min-h-screen">
+      <header className="app-chrome app-header no-print fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 px-3 lg:gap-3">
+        <button type="button" onClick={() => setMenuOpen(true)} aria-label="Open menu"
+          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 hover:bg-bg-weak-50 lg:hidden">
           <RiMenuLine className="size-5" />
         </button>
-        <span className="truncate text-label-md">{company?.name ?? 'ERP'}</span>
+        <div className={cn('flex min-w-0 shrink-0 items-center gap-1 lg:transition-[width] lg:duration-200', collapsed ? 'lg:w-auto' : 'lg:w-[248px]')}>
+          <div className="min-w-0 flex-1"><GroupMark /></div>
+          <button type="button" onClick={() => setCollapsed((c) => !c)}
+            title={collapsed ? 'Show menu' : 'Hide menu'} aria-label={collapsed ? 'Show menu' : 'Hide menu'} aria-pressed={collapsed}
+            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
+            {collapsed ? <RiMenuUnfoldLine className="size-5" /> : <RiMenuFoldLine className="size-5" />}
+          </button>
+        </div>
+        <HeaderSearch className="mx-auto min-w-0 max-w-[560px] flex-1" />
+        <CompanySwitcher />
+        <button type="button" onClick={toggleGlass} aria-pressed={glass}
+          title={glass ? 'Solid look' : 'See-through look'} aria-label={glass ? 'Make the header and menu solid' : 'Make the header and menu see-through'}
+          className={cn('glass-btn', glass && 'is-on')}>
+          <RiContrastDrop2Line className="size-[18px]" />
+        </button>
+        <NavLink to="/apps" title="All apps" aria-label="All apps"
+          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
+          <RiApps2Line className="size-5" />
+        </NavLink>
       </header>
 
       {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
 
-      {/* With the menu hidden, a slim strip stays on the left: bring the menu back, go home, search. */}
-      {collapsed && (
-        <nav aria-label="Menu hidden" className="app-sidebar no-print fixed inset-y-0 left-0 z-40 hidden w-14 flex-col items-center gap-1 border-r border-stroke-soft-200 bg-bg-white-0 py-3 lg:flex">
-          <button type="button" onClick={() => setCollapsed(false)} title="Show menu" aria-label="Show menu" className="rail-btn is-main">
-            <RiArrowRightDoubleLine className="size-5" />
-          </button>
-          <div className="my-1 h-px w-8 bg-stroke-soft-200" />
-          <NavLink to="/" end title="Home" aria-label="Home" className={({ isActive }) => cn('rail-btn', isActive && 'is-on')}>
-            <RiHome5Line className="size-5" />
-          </NavLink>
-          <button type="button" onClick={() => setSearchOpen(true)} title="Search menu or code" aria-label="Search menu or code" className="rail-btn">
-            <RiSearchLine className="size-5" />
-          </button>
-          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps" className="rail-btn">
-            <RiApps2Line className="size-5" />
-          </button>
-        </nav>
-      )}
-
       <aside
         className={cn(
-          'app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200',
-          collapsed ? 'lg:-translate-x-full' : 'lg:translate-x-0',
+          'app-chrome app-sidebar no-print fixed bottom-0 left-0 z-50 flex flex-col transition-[transform,width] duration-200',
+          'top-0 w-[272px] lg:top-14 lg:z-30 lg:translate-x-0',
+          collapsed ? 'lg:w-[60px]' : 'lg:w-[260px]',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
         )}
         aria-label="Main menu"
       >
-        <div className="flex items-center gap-1 p-3">
-          <CompanySwitcher />
-          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
-            <RiApps2Line className="size-5" />
-          </button>
-          <button type="button" onClick={() => setCollapsed(true)} title="Hide menu" aria-label="Hide menu"
-            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
-            <RiArrowLeftDoubleLine className="size-5" />
-          </button>
-          <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600 lg:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+        <div className="flex items-center justify-between p-3 lg:hidden">
+          <GroupMark />
+          <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600" onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <RiCloseLine className="size-5" />
           </button>
         </div>
-        <div className="px-3">
-          <button type="button" onClick={() => setSearchOpen(true)} className="side-search">
-            <RiSearchLine className="size-[18px] shrink-0" />
-            <span className="flex-1 truncate">Search menu or code</span>
-            <Kbd.Root className="side-kbd">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>
-          </button>
-        </div>
-        <Navigation />
-        <div className="flex items-center gap-1 border-t border-stroke-soft-200 p-2">
-          <div className="min-w-0 flex-1"><UserMenu /></div>
-          <button type="button" onClick={toggleGlass} aria-pressed={glass}
-            title={glass ? 'Solid menu' : 'See-through menu'} aria-label={glass ? 'Make the menu solid' : 'Make the menu see-through'}
-            className={cn('glass-btn', glass && 'is-on')}>
-            <RiContrastDrop2Line className="size-[18px]" />
-          </button>
+        {collapsed
+          ? <><div className="hidden min-h-0 flex-1 lg:flex"><Rail onPick={(m) => { setPicked(m); setCollapsed(false) }} /></div><div className="flex min-h-0 flex-1 flex-col lg:hidden"><Navigation picked={picked} onPick={setPicked} /></div></>
+          : <Navigation picked={picked} onPick={setPicked} />}
+        {/* who is signed in: at the foot of the menu, under a line */}
+        <div className={cn('shrink-0 border-t border-stroke-soft-200 p-2', collapsed && 'lg:flex lg:justify-center lg:px-0')}>
+          <UserMenu compact={collapsed} />
         </div>
       </aside>
 
-      <TabBar />
-      {/* the work area: below the tab bar, beside the sidebar. Every screen sits on the Hi-Tech backdrop of the sign-in page
-          and the launcher (colour clouds and faint plant drawings), in this area only. */}
-      <div className="shell-work relative">
-        <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
-        <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          {company ? <KeepAliveOutlet key={company.id} /> : <NoCompany />}
-        </main>
+      {/* the screen: one card on the same surface as the header and menu */}
+      <div className={cn('app-chrome app-work-gap pt-14 transition-[padding] duration-200', collapsed ? 'lg:pl-[60px]' : 'lg:pl-[260px]')}>
+        <div className="shell-work relative mx-2 mb-2 lg:ml-0">
+          <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
+          <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            {company ? <ScreenOutlet key={`${company.id}:${units.map((u) => u.id).join(',')}`} /> : <NoCompany />}
+          </main>
+        </div>
       </div>
-
-      <MenuSearch open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
-    </TabsProvider>
+  )
+}
+
+/** The menu shrunk to icons: Home, then one icon per module. Picking a module opens the menu on it. */
+function Rail({ onPick }: { onPick: (module: string) => void }) {
+  const modules = useModules()
+  const location = useLocation()
+  const active = findMenuItem(location.pathname)?.module.label
+  return (
+    <nav aria-label="Modules" className="flex w-full flex-col items-center gap-1 overflow-y-auto py-2">
+      <NavLink to="/" end title="Home" aria-label="Home" className={({ isActive }) => cn('rail-btn', isActive && 'is-on')}>
+        <RiHome5Line className="size-5" />
+      </NavLink>
+      <div className="my-1 h-px w-8 bg-stroke-soft-200" />
+      {modules.map((m) => (
+        <button key={m.label} type="button" title={m.label} aria-label={m.label}
+          onClick={() => onPick(m.label)}
+          className={cn('rail-btn', m.label === active && 'is-on')}>
+          <m.icon className="size-5" />
+        </button>
+      ))}
+    </nav>
   )
 }
 
@@ -164,12 +184,6 @@ export function useModules() {
       })).filter((m) => m.sections.length),
     [can],
   )
-}
-
-/** Flat list per module, for the menu search. */
-function useMenu() {
-  const modules = useModules()
-  return useMemo(() => modules.map((m) => ({ label: m.label, items: m.sections.flatMap((s) => s.items) })), [modules])
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -224,24 +238,21 @@ function TreeItem({ item }: { item: MenuItem }) {
 /**
  * Sidebar laid out like the old CMC ERP V5: the module buttons sit at the bottom;
  * the module you pick shows its screens above them as a tree with sections that open
- * and close (+ / –). Opening a screen from search or a tab switches to its module.
+ * and close (+ / –). Opening a screen from the search switches to its module.
  */
-function Navigation() {
+function Navigation({ picked, onPick }: { picked: string; onPick: (module: string) => void }) {
   const modules = useModules()
   const location = useLocation()
-  const [picked, setPicked] = useState(() => localStorage.getItem('erp.module') ?? '')
   // Sections start closed (+), like the old program; the one holding the open screen unfolds by itself.
   const [opened, setOpened] = useState<string[]>(() => readJson<string[]>('erp.openSections', []))
 
   useEffect(() => {
     const hit = findMenuItem(location.pathname)
     if (!hit) return
-    setPicked(hit.module.label)
     const sec = hit.module.sections.find((x) => x.items.includes(hit.item))
     const id = sec && `${hit.module.label}/${sec.label}`
     if (id) setOpened((o) => (o.includes(id) ? o : [...o, id]))
   }, [location.pathname])
-  useEffect(() => { localStorage.setItem('erp.module', picked) }, [picked])
   useEffect(() => { localStorage.setItem('erp.openSections', JSON.stringify(opened)) }, [opened])
 
   const current = modules.find((m) => m.label === picked) ?? modules[0]
@@ -294,7 +305,7 @@ function Navigation() {
             <button
               key={m.label}
               type="button"
-              onClick={() => setPicked(m.label)}
+              onClick={() => onPick(m.label)}
               aria-pressed={selected}
               className={cn('side-module', selected && 'is-selected')}
             >
@@ -309,49 +320,89 @@ function Navigation() {
   )
 }
 
+/** Tick one, several or all units. Lists and reports show the ticked units together; new entries are made in one. */
 function CompanySwitcher() {
-  const { company, companies, switchCompany } = useSession()
+  const { company, companies, units, pickUnits, switchCompany } = useSession()
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<number[]>([])
+  // The button always names the unit the screens work in; "+1" says how many more are ticked.
+  const label = company?.name ?? 'No unit'
+  const more = units.length > 1 ? units.length - 1 : 0
+  const title = units.length > 1
+    ? `Ticked: ${units.map((u) => u.name).join(', ')}. Screens work in ${company?.name}.`
+    : company ? `${company.name} · GSTIN ${company.gstin || '—'}` : undefined
   const trigger = (
-    <button
-      type="button"
-      className="flex w-full min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50 disabled:hover:bg-transparent"
-      disabled={companies.length < 2}
-    >
-      <div className="side-logo">
-        {initials(company?.code ?? 'ERP')}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-label-sm text-text-strong-950">{company?.name ?? 'No company'}</div>
-        <div className="truncate text-paragraph-xs text-text-sub-600">
-          {company ? `GSTIN ${company.gstin || '—'} · FY ${company.financial_years[0]?.name ?? '—'}` : 'ERP'}
-        </div>
-      </div>
-      {companies.length > 1 && <RiExpandUpDownLine className="size-5 shrink-0 text-text-sub-600" />}
+    <button type="button" disabled={companies.length < 2} title={title}
+      className="flex h-9 min-w-0 max-w-[240px] items-center gap-2 rounded-xl bg-bg-white-0 px-2.5 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 disabled:hover:bg-bg-white-0">
+      <RiBuilding2Line className="size-4 shrink-0 text-text-sub-600" />
+      <span className="hidden min-w-0 flex-1 truncate text-label-sm text-text-strong-950 sm:block">{label}</span>
+      {more > 0 && <span className="shrink-0 rounded-full bg-primary-alpha-10 px-1.5 text-label-xs text-primary-base">+{more}</span>}
+      {companies.length > 1 && <RiExpandUpDownLine className="size-4 shrink-0 text-text-sub-600" />}
     </button>
   )
-  if (companies.length < 2) return <div className="min-w-0 flex-1">{trigger}</div>
+  if (companies.length < 2) return <div className="min-w-0 shrink">{trigger}</div>
+  const toggle = (id: number) => setDraft((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]))
+  const draftAll = draft.length === companies.length
+  const apply = () => {
+    setOpen(false)
+    if (draft.length === 1) switchCompany(draft[0]!)
+    else pickUnits(draft)
+  }
   return (
-    <div className="min-w-0 flex-1">
-      <Dropdown.Root>
+    <div className="min-w-0 shrink">
+      <Dropdown.Root open={open} onOpenChange={(o) => { setOpen(o); if (o) setDraft(units.map((u) => u.id)) }}>
         <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
-        <Dropdown.Content align="start" className="w-[248px]">
-          <Dropdown.Label>Switch company</Dropdown.Label>
+        <Dropdown.Content align="end" className="w-[300px]">
+          <Dropdown.Label>Units to show</Dropdown.Label>
+          <Dropdown.Item onSelect={(e) => { e.preventDefault(); setDraft(draftAll ? [company?.id ?? companies[0]!.id] : companies.map((c) => c.id)) }}>
+            <Tick on={draftAll} partly={draft.length > 0 && !draftAll} />
+            <span className="flex-1">All units</span>
+            <span className="text-paragraph-xs text-text-soft-400">{companies.length}</span>
+          </Dropdown.Item>
+          <Dropdown.Separator />
           {companies.map((c) => (
-            <Dropdown.Item key={c.id} onSelect={() => switchCompany(c.id)}>
-              <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-bg-weak-50 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
-                {initials(c.code)}
-              </div>
-              <span className="flex-1 truncate">{c.name}</span>
-              {c.id === company?.id && <Dropdown.ItemIcon as={RiCheckLine} className="text-primary-base" />}
+            <Dropdown.Item key={c.id} onSelect={(e) => { e.preventDefault(); toggle(c.id) }}>
+              <Tick on={draft.includes(c.id)} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{c.name}</span>
+                <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {c.gstin || '—'}</span>
+              </span>
+              <button type="button" title={`Show only ${c.name}`}
+                onClick={(e) => { e.stopPropagation(); setOpen(false); switchCompany(c.id) }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="rounded-md px-1.5 py-0.5 text-paragraph-xs text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950">
+                Only
+              </button>
             </Dropdown.Item>
           ))}
+          <Dropdown.Separator />
+          <div className="flex items-center gap-2 px-2 pb-1 pt-1.5">
+            <p className="flex-1 text-paragraph-xs text-text-sub-600">
+              {!draft.length ? 'Tick at least one unit.'
+                : draft.length > 1 ? `Lists, reports and home will show ${draft.length === companies.length ? 'all units' : `these ${draft.length} units`} together. Account books and GST returns stay in ${company && draft.includes(company.id) ? company.code : 'one unit'}.`
+                : 'Every screen will show this unit only.'}
+            </p>
+            <button type="button" disabled={!draft.length} onClick={apply}
+              className="shrink-0 rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white transition hover:bg-primary-darker disabled:opacity-40">
+              Apply
+            </button>
+          </div>
         </Dropdown.Content>
       </Dropdown.Root>
     </div>
   )
 }
 
-function UserMenu() {
+function Tick({ on, partly }: { on: boolean; partly?: boolean }) {
+  return (
+    <span aria-hidden className={cn('flex size-4 shrink-0 items-center justify-center rounded ring-1 ring-inset',
+      on || partly ? 'bg-primary-base text-static-white ring-primary-base' : 'bg-bg-white-0 ring-stroke-sub-300')}>
+      {on ? <RiCheckLine className="size-3.5" /> : partly ? <RiSubtractLine className="size-3.5" /> : null}
+    </span>
+  )
+}
+
+function UserMenu({ compact = false }: { compact?: boolean }) {
   const { user, logout, can } = useSession()
   const { mode, setMode } = useTheme()
   const navigate = useNavigate()
@@ -373,18 +424,22 @@ function UserMenu() {
     )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
-        <button type="button" className="flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50">
-          <div className="side-avatar">
-            {initials(name || '?')}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-label-sm text-text-strong-950">{name}</div>
-            <div className="truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</div>
-          </div>
-          <RiExpandUpDownLine className="size-5 shrink-0 text-text-sub-600" />
+        <button type="button" title={name} aria-label={`Your profile: ${name}`}
+          className={cn('flex min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50', compact ? 'lg:w-auto' : 'w-full')}>
+          <div className="side-avatar shrink-0">{initials(name || '?')}</div>
+          <span className={cn('min-w-0 flex-1', compact && 'lg:hidden')}>
+            <span className="block truncate text-label-sm text-text-strong-950">{name}</span>
+            <span className="block truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</span>
+          </span>
+          <RiExpandUpDownLine className={cn('size-4 shrink-0 text-text-soft-400', compact && 'lg:hidden')} />
         </button>
       </Dropdown.Trigger>
-      <Dropdown.Content align="start" side="top" className="w-[248px]">
+      <Dropdown.Content side="top" align="start" className="w-[260px]">
+        <div className="px-2 pb-2 pt-1">
+          <div className="truncate text-label-sm text-text-strong-950">{name}</div>
+          <div className="truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</div>
+        </div>
+        <Dropdown.Separator />
         <Dropdown.Item onSelect={() => { setChanged(false); setChanging(true) }}>
           <Dropdown.ItemIcon as={RiLockPasswordLine} />
           Change my password
@@ -412,50 +467,6 @@ function UserMenu() {
       </Dropdown.Content>
     </Dropdown.Root>
     </>
-  )
-}
-
-function MenuSearch({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const groups = useMenu()
-  const navigate = useNavigate()
-  const go = (path: string) => {
-    onOpenChange(false)
-    navigate(path)
-  }
-  return (
-    <Command.Dialog open={open} onOpenChange={onOpenChange} filter={(value, search) => (value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
-      <Command.DialogTitle className="sr-only">Search menu</Command.DialogTitle>
-      <div className="group/cmd-input flex items-center gap-2 px-5 py-3.5">
-        <RiSearchLine className="size-5 shrink-0 text-text-soft-400" />
-        <Command.Input placeholder="Type a screen name or old menu code (e.g. S5052)" />
-        <Kbd.Root>Esc</Kbd.Root>
-      </div>
-      <Command.List className="max-h-[60vh]">
-        <Command.Group heading="General">
-          <Command.Item value="home landing dashboard" onSelect={() => go('/')}>
-            <Command.ItemIcon as={RiHome5Line} />
-            Home
-          </Command.Item>
-        </Command.Group>
-        {groups.map((g) => (
-          <Command.Group key={g.label} heading={g.label}>
-            {g.items.map((i) => (
-              <Command.Item key={i.code} value={`${i.code} ${i.label} ${i.keywords ?? ''}`} onSelect={() => go(i.path)}>
-                <Command.ItemIcon as={i.icon} />
-                <span className="flex-1">{i.label}</span>
-                <span className="font-mono text-paragraph-xs text-text-soft-400">{i.code}</span>
-              </Command.Item>
-            ))}
-          </Command.Group>
-        ))}
-      </Command.List>
-      <Command.Footer>
-        <div className="flex items-center gap-2 text-paragraph-xs text-text-sub-600">
-          <Kbd.Root>↑</Kbd.Root>
-          <Kbd.Root>↓</Kbd.Root> to move, <Kbd.Root>Enter</Kbd.Root> to open
-        </div>
-      </Command.Footer>
-    </Command.Dialog>
   )
 }
 

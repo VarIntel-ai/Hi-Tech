@@ -6,7 +6,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -16,6 +16,7 @@ import {
 } from '../../components/ui'
 import { date, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty } from './common'
+import { UnitTag } from '../../components/UnitTag'
 
 function useSeries(docType: string) {
   return useQuery({ queryKey: ['/number-series', docType], queryFn: () => api<NumberSeries[]>(`/number-series/?doc_type=${docType}&is_active=true`) })
@@ -73,7 +74,7 @@ export function IndentList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/indents', debounced, status, page],
-    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -96,7 +97,7 @@ export function IndentList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/indents/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.department}</Td><Td>{r.requested_by_name}</Td>
+                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.department}</Td><Td>{r.requested_by_name}</Td>
                   <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td><Td className="whitespace-nowrap">{date(r.required_by)}</Td>
                   <Td>{r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal'}</Td>
                   <Td><StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /></Td>
@@ -218,7 +219,7 @@ export function PendingIndents() {
   const series = useSeries('PO')
   const pending = useQuery({
     queryKey: ['/purchase/indents/pending-lines', debounced],
-    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department: debounced })}`),
+    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department: debounced })}`, { oneUnit: true }),
   })
   const make = useMutation({
     mutationFn: () => api<{ id: number }>('/purchase/indents/make-order/', {
@@ -260,7 +261,7 @@ export function PendingIndents() {
                       if (v) next[r.indent_line] = r.balance_qty; else delete next[r.indent_line]
                       return next
                     })} /></Td>
-                    <Td strong className="whitespace-nowrap"><Link to={`/purchase/indents/${r.indent}`}>{r.indent_number}</Link>{r.priority === 'U' && <span className="ml-2"><StatusBadge status="X" label="urgent" /></span>}</Td>
+                    <Td strong className="whitespace-nowrap"><Link to={`/purchase/indents/${r.indent}`}>{r.indent_number}</Link><UnitTag row={r} className="ml-1.5" />{r.priority === 'U' && <span className="ml-2"><StatusBadge status="X" label="urgent" /></span>}</Td>
                     <Td>{r.department}</Td>
                     <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
@@ -300,10 +301,10 @@ export function IncomingInspections() {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState<PendingIncoming | null>(null)
   const [page, setPage] = useState(1)
-  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/') })
+  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
   const done = useQuery({
     queryKey: ['/purchase/incoming-inspections', 'done', page],
-    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`),
+    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const cancel = useMutation({
@@ -325,7 +326,7 @@ export function IncomingInspections() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.mrn_line}>
-                  <Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
+                  <Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /></Td><Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
                   <Td>{r.party_name}</Td><Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
                   <Td align="right" className="tabular-nums">{qty(r.received_qty)}</Td><Td align="right" strong className="tabular-nums">{qty(r.pending_qty)} {r.uom}</Td>
                   <Td muted>{r.qc_store} → {r.store}</Td>
@@ -345,7 +346,7 @@ export function IncomingInspections() {
             <tbody>
               {(done.data?.results ?? []).map((r) => (
                 <Tr key={r.id}>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td>{r.party_name}</Td>
+                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /></Td><Td>{r.party_name}</Td>
                   <Td>{r.item_code}</Td><Td align="right" className="tabular-nums">{qty(r.accepted_qty)}</Td><Td align="right" className="tabular-nums">{qty(r.rejected_qty)}</Td>
                   <Td>{r.reject_reason_name}</Td><Td>{r.report_no}</Td><Td muted>{r.inspected_by_name}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
@@ -423,7 +424,7 @@ export function PurchaseReturnList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/returns', debounced, status, page],
-    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -445,7 +446,7 @@ export function PurchaseReturnList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/returns/${r.id}`)}>
-                  <Td strong>{r.number || '—'}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name}</Td>
+                  <Td strong>{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name}</Td>
                   <Td>{r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>}</Td>
                   <Td>{r.reason}</Td><Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
@@ -509,7 +510,7 @@ export function PurchaseReturnEditor() {
         )}
         {!d.isNew && status === 'D' && can('purchase.delete_purchasereturn') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
         {!d.isNew && <ShareMenu pdf={`/purchase/returns/${id}/pdf/`} fileName={`Purchase return ${id}`} onError={setFileError} />}
-        {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={`/gst/eway-bills/new?purchase_return=${id}`}>E-way bill</ButtonLink>}
+        {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={fromThisUnit(`/gst/eway-bills/new?purchase_return=${id}`)}>E-way bill</ButtonLink>}
         {status === 'P' && can('purchase.cancel_purchasereturn') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
       </PageHeader>
       <ErrorBanner error={d.error ?? fileError} />

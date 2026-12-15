@@ -8,7 +8,9 @@ Limits are kept per company on the user's CompanyMembership. Nothing ticked mean
 program. Super administrators are never limited.
 """
 
-from .context import get_company
+from django.db.models import Q
+
+from .context import get_companies, get_company
 
 _UNSET = object()
 
@@ -52,20 +54,57 @@ def _group_ids(m):
     return ids
 
 
+def _memberships(request):
+    """The user's membership in each unit the request reads (one unit, or every unit ticked in the header);
+    empty when they are not limited (super administrator)."""
+    cached = getattr(request, "_erp_limits_all", _UNSET)
+    if cached is not _UNSET:
+        return cached
+    user = getattr(request, "user", None)
+    found = []
+    if user is not None and user.is_authenticated and not user.is_superuser:
+        from .models import CompanyMembership
+
+        companies = get_companies(request)
+        if len(companies) < 2:
+            m = membership(request)
+            found = [m] if m else []
+        else:
+            found = list(CompanyMembership.objects.filter(user=user, company__in=companies).prefetch_related("account_groups"))
+    request._erp_limits_all = found
+    return found
+
+
+def _per_unit(queryset, request, rule):
+    """Each unit's own limits apply to that unit's rows. `rule(m)` gives the filter for a limited membership, or None."""
+    ms = _memberships(request)
+    if not ms:
+        return queryset
+    rules = [(m, rule(m)) for m in ms]
+    if all(r is None for _, r in rules):
+        return queryset
+    if len(rules) == 1:
+        return queryset.filter(rules[0][1])
+    allowed = Q()
+    for m, r in rules:
+        allowed |= Q(company_id=m.company_id) & (r if r is not None else Q())
+    return queryset.filter(allowed)
+
+
 def limit_parties(queryset, request):
-    m = membership(request)
-    ids = _group_ids(m) if m else set()
-    return queryset.filter(ledger__group_id__in=ids) if ids else queryset
+    def rule(m):
+        ids = _group_ids(m)
+        return Q(ledger__group_id__in=ids) if ids else None
+
+    return _per_unit(queryset, request, rule)
 
 
 def limit_items(queryset, request):
-    m = membership(request)
-    return queryset.filter(item_type__in=m.item_types) if m and m.item_types else queryset
+    return _per_unit(queryset, request, lambda m: Q(item_type__in=m.item_types) if m.item_types else None)
 
 
 def limit_series(queryset, request):
-    m = membership(request)
-    return queryset.filter(code__in=m.series_codes) if m and m.series_codes else queryset
+    return _per_unit(queryset, request, lambda m: Q(code__in=m.series_codes) if m.series_codes else None)
 
 
 def limit_choices(queryset, request):

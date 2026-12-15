@@ -15,6 +15,7 @@ import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Operator, PendingWoLine, ProductionEntry, ProductionLine, Reason, ReasonQty, Shift } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const n = (v: string | number | null | undefined) => Number(v || 0)
@@ -30,7 +31,7 @@ export function ProductionList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/production/entries', debounced, status, from, to, page],
-    queryFn: () => api<Page<ProductionEntry>>(`/production/entries/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<ProductionEntry>>(`/production/entries/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -54,7 +55,7 @@ export function ProductionList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/production/entries/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number || '—'}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td muted>{r.shift_code}</Td>
                   <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td>

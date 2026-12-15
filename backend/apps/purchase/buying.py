@@ -32,7 +32,7 @@ from .models import (
     PurchaseOrderLine,
     PurchaseReturn,
 )
-from .services import LINE_FIELDS, compute, recalculate_order, supply_kind
+from .services import LINE_FIELDS, compute, recalculate_order, supply_kind, tag_unit, units_of
 
 K = LedgerAccount.SystemKey
 ZERO = Decimal(0)
@@ -114,8 +114,9 @@ def refresh_order_indents(order):
 
 
 def pending_indent_lines(company, *, item=None, department=None):
+    units = units_of(company)
     lines = (
-        IndentLine.objects.filter(indent__company=company, indent__status=Indent.Status.APPROVED)
+        IndentLine.objects.filter(indent__company__in=units, indent__status=Indent.Status.APPROVED)
         .select_related("indent", "item__uom").order_by("indent__date", "indent_id", "line_no")
     )
     if item:
@@ -130,13 +131,13 @@ def pending_indent_lines(company, *, item=None, department=None):
         if balance <= 0:
             continue
         need = l.required_by or l.indent.required_by
-        rows.append({
+        rows.append(tag_unit({
             "indent_line": l.pk, "indent": l.indent_id, "indent_number": l.indent.number, "indent_date": l.indent.date,
             "department": l.indent.department, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "qty": _q(l.qty), "ordered_qty": _q(ordered), "balance_qty": _q(balance),
             "required_by": need, "overdue": bool(need and need < today), "purpose": l.purpose,
-            "stock": _q(stock_on_hand(l.item)), "last_rate": str(last_rate(company, l.item) or ""),
-        })
+            "stock": _q(stock_on_hand(l.item)), "last_rate": str(last_rate(l.indent.company_id, l.item) or ""),
+        }, l.indent.company_id, units))
     return rows
 
 
@@ -197,8 +198,9 @@ def _reverse(source, reference, *, check=True):
 
 
 def pending_incoming(company, *, party=None):
+    units = units_of(company)
     lines = (
-        MaterialReceiptLine.objects.filter(receipt__company=company, receipt__status=MaterialReceipt.Status.AUTHORISED,
+        MaterialReceiptLine.objects.filter(receipt__company__in=units, receipt__status=MaterialReceipt.Status.AUTHORISED,
                                            qc_location__isnull=False)
         .select_related("receipt__party", "item__uom", "location", "qc_location").order_by("receipt__date", "receipt_id", "line_no")
     )
@@ -209,12 +211,12 @@ def pending_incoming(company, *, party=None):
         pending = l.inspection_pending()
         if pending <= 0:
             continue
-        rows.append({
+        rows.append(tag_unit({
             "mrn_line": l.pk, "receipt": l.receipt_id, "receipt_number": l.receipt.number, "receipt_date": l.receipt.date,
             "party": l.receipt.party_id, "party_name": l.receipt.party.name, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "received_qty": _q(l.accepted_qty), "pending_qty": _q(pending),
             "store": l.location.code, "qc_store": l.qc_location.code, "age_days": (timezone.localdate() - l.receipt.date).days,
-        })
+        }, l.receipt.company_id, units))
     return rows
 
 

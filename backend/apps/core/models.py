@@ -7,6 +7,8 @@ model permissions plus `CompanyMembership`.
 """
 
 import re
+import uuid
+from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -321,3 +323,37 @@ class PlatformLimits(models.Model):
     @classmethod
     def get(cls):
         return cls.objects.order_by("pk").first() or cls()
+
+
+def _branding_path(instance, filename):
+    # A new name for every picture: the logo's address (and so the browser's cached copy) changes with each upload.
+    return f"branding/logo-{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class Branding(models.Model):
+    """The group's own name and logo, shown at the top left of every screen. One row for the whole app copy: a
+    customer's group sits above all its units (companies)."""
+
+    name = models.CharField(max_length=60, blank=True, help_text="Group name, e.g. Hi-Tech Group. Empty = the unit's name")
+    logo = models.FileField(upload_to=_branding_path, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "branding"
+        verbose_name_plural = "branding"
+        # Only ever one row, number 1: the database refuses a second.
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="branding_single_row")]
+
+    def __str__(self):
+        return self.name or "Branding"
+
+    @classmethod
+    def get(cls):
+        """For reading: the row, or an unsaved empty one."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @classmethod
+    def for_update(cls):
+        """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
+        cls.objects.get_or_create(pk=1)
+        return cls.objects.select_for_update().get(pk=1)

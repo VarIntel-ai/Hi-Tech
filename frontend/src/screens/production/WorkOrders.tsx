@@ -5,7 +5,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -17,6 +17,7 @@ import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Requirement, Shift, WorkOrder, WorkOrderLine } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }]
 const TYPES = [{ value: 'IN', label: 'In-house' }, { value: 'JW', label: 'Job work' }]
@@ -33,7 +34,7 @@ export function WorkOrderList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/production/work-orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -57,7 +58,7 @@ export function WorkOrderList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/production/work-orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td muted>{r.wo_type_display}</Td>
                   <Td>{r.party_name}</Td>
@@ -140,7 +141,7 @@ export function WorkOrderEditor() {
         {!isNew && status === 'D' && can('production.delete_workorder') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => remove.mutate()} disabled={remove.isPending}>Delete</Button>}
         {status === 'A' && can('production.approve_workorder') && <Button icon={RiArrowGoBackLine} onClick={() => act.mutate({ verb: 'unapprove' })} disabled={act.isPending}>Send back</Button>}
         {status === 'A' && can('production.close_workorder') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing(true)}>Close balance</Button>}
-        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={`/production/entries/new?location=${w?.location}`}>Enter production</ButtonLink>}
+        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={fromThisUnit(`/production/entries/new?location=${w?.location}`)}>Enter production</ButtonLink>}
         {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save</Button>}
         {!isNew && status === 'D' && can('production.approve_workorder') && <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => act.mutate({ verb: 'approve' })} disabled={act.isPending}>Approve</Button>}
       </PageHeader>

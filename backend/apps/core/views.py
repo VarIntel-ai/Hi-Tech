@@ -6,8 +6,8 @@ from rest_framework.response import Response
 
 from . import audit
 from .authentication import LoginThrottle, LoginUserThrottle, token_expired
-from .base import CompanyScopedViewSet
-from .context import get_company, user_companies
+from .base import CompanyScopedViewSet, with_units
+from .context import get_companies, get_company, user_companies
 from .permissions import require_perm
 from .limits import limit_series
 from .models import AuditLog, Company, FinancialYear, NumberSeries, State
@@ -187,4 +187,7 @@ class AuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     search_fields = ["object_repr", "model", "user__username"]
 
     def get_queryset(self):
-        return super().get_queryset().filter(company=get_company(self.request))
+        return super().get_queryset().filter(company__in=get_companies(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, AuditLog)

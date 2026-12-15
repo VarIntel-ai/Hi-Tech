@@ -15,6 +15,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { UnitTag } from '../../components/UnitTag'
 
 type Kind = 'C' | 'B' | 'J'
 
@@ -49,7 +50,7 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page, pdc],
-    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -83,7 +84,7 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
                 const amt = Number(r.book_amount ?? 0)
                 return (
                   <Tr key={r.id} onClick={() => navigate(`${k.path}/${r.id}`)}>
-                    <Td strong className="whitespace-nowrap">{r.number || '—'}{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</Td>
+                    <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" />{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</Td>
                     <Td className="whitespace-nowrap">{date(r.date)}</Td>
                     {kind !== 'J' && <Td muted>{r.book_name}</Td>}
                     <Td>{r.lines.map((l) => l.account_name).join(', ')}</Td>

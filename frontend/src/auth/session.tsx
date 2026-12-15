@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { api, setUnauthorizedHandler, storage } from '../api/client'
+import { api, setRowUnitHandler, setUnauthorizedHandler, storage } from '../api/client'
 import type { Company, Session, User } from '../api/types'
 
 interface SessionValue {
@@ -12,6 +12,12 @@ interface SessionValue {
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>
   logout: () => Promise<void>
   switchCompany: (id: number) => void
+  /** Units ticked in the header: always holds the working unit (`company`). */
+  units: Company[]
+  /** Tick these units (the working unit stays if it is among them, else the first becomes it). */
+  pickUnits: (ids: number[]) => void
+  /** Make one of the ticked units the one new entries are made in, keeping the ticks. */
+  setWorkingUnit: (id: number) => void
   refresh: () => Promise<void>
   can: (perm: string) => boolean
 }
@@ -22,6 +28,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [session, setSession] = useState<Session | null>(null)
   const [companyId, setCompanyId] = useState<number | null>(storage.company)
+  const [unitIds, setUnitIds] = useState<number[]>(storage.units)
   const [loading, setLoading] = useState(Boolean(storage.token))
 
   const apply = useCallback((data: Session | null) => {
@@ -31,6 +38,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const chosen = storage.company && ids.includes(storage.company) ? storage.company : data.default_company ?? ids[0] ?? null
     storage.company = chosen
     setCompanyId(chosen)
+    // Ticked units the user has lost access to drop out; the working unit is always ticked.
+    const kept = storage.units.filter((id) => ids.includes(id))
+    const units = chosen && kept.includes(chosen) && kept.length > 1 ? kept : []
+    storage.units = units
+    setUnitIds(units)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -50,13 +62,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refresh()
   }, [refresh])
 
+  // Opening another unit's record (from a list showing several units) makes that unit the working unit.
+  useEffect(() => {
+    setRowUnitHandler((unit) => {
+      if (storage.company === unit) return
+      storage.company = unit
+      setCompanyId(unit)
+      queryClient.clear()
+    })
+  }, [queryClient])
+
   const value = useMemo<SessionValue>(() => {
     const companies = session?.companies ?? []
     const perms = new Set(session?.user.permissions ?? [])
+    const company = companies.find((c) => c.id === companyId) ?? null
+    const ticked = unitIds.length > 1 ? companies.filter((c) => unitIds.includes(c.id)) : company ? [company] : []
     return {
       user: session?.user ?? null,
       companies,
-      company: companies.find((c) => c.id === companyId) ?? null,
+      company,
+      units: ticked,
       loading,
       refresh,
       async login(username, password) {
@@ -79,15 +104,38 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
       switchCompany(id) {
+        // Opening one unit on its own: the other ticks go.
+        storage.company = id
+        storage.units = []
+        setCompanyId(id)
+        setUnitIds([])
+        queryClient.clear()
+      },
+      pickUnits(ids) {
+        const valid = companies.map((c) => c.id).filter((id) => ids.includes(id))
+        if (!valid.length) return
+        const working = companyId && valid.includes(companyId) ? companyId : valid[0]!
+        storage.company = working
+        storage.units = valid.length > 1 ? valid : []
+        setCompanyId(working)
+        setUnitIds(valid.length > 1 ? valid : [])
+        queryClient.clear()
+      },
+      setWorkingUnit(id) {
+        if (!companies.some((c) => c.id === id)) return
         storage.company = id
         setCompanyId(id)
+        if (unitIds.length > 1 && !unitIds.includes(id)) {
+          storage.units = [...unitIds, id]
+          setUnitIds([...unitIds, id])
+        }
         queryClient.clear()
       },
       can(perm) {
         return Boolean(session?.user.is_superuser) || perms.has(perm)
       },
     }
-  }, [session, companyId, loading, refresh, apply, queryClient])
+  }, [session, companyId, unitIds, loading, refresh, apply, queryClient])
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

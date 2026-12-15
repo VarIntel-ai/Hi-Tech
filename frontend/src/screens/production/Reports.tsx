@@ -7,6 +7,7 @@ import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHe
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useProdList } from './Masters'
 import type { Machine, Operator, Shift } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const n = (v: string | number | null | undefined) => Number(v || 0)
 
@@ -47,7 +48,7 @@ export function ProductionRegister() {
   const shifts = useProdList<Shift>('/production/shifts/')
   const reg = useQuery({
     queryKey: ['/production/reports/register', from, to, machine, operator, shift],
-    queryFn: () => api<RegRow[]>(`/production/reports/register/${qs({ from, to, machine, operator, shift })}`),
+    queryFn: () => api<RegRow[]>(`/production/reports/register/${qs({ from, to, machine, operator, shift })}`, { allUnits: true }),
   })
   const rows = reg.data ?? []
   const sum = (k: keyof RegRow) => rows.reduce((s, r) => s + n(r[k]), 0)
@@ -71,7 +72,7 @@ export function ProductionRegister() {
               {rows.map((r) => (
                 <Tr key={r.id}>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td strong><Link className="hover:underline" to={`/production/entries/${r.entry}`}>{r.number}</Link></Td>
+                  <Td strong><Link className="hover:underline" to={`/production/entries/${r.entry}`}>{r.number}</Link><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td muted>{r.shift}</Td>
                   <Td muted className="whitespace-nowrap">{r.wo_number}{r.party_name && <div className="text-paragraph-xs">{r.party_name}</div>}</Td>
                   <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
@@ -115,7 +116,7 @@ export function PlanVsActual() {
   const [status, setStatus] = useState('A')
   const pva = useQuery({
     queryKey: ['/production/reports/plan-vs-actual', from, to, status],
-    queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`),
+    queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`, { allUnits: true }),
   })
   const rows = pva.data ?? []
   return (
@@ -137,7 +138,7 @@ export function PlanVsActual() {
                 const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
                 return (
                   <Tr key={i}>
-                    <Td strong><Link className="hover:underline" to={`/production/work-orders/${r.work_order}`}>{r.wo_number}</Link></Td>
+                    <Td strong><Link className="hover:underline" to={`/production/work-orders/${r.work_order}`}>{r.wo_number}</Link><UnitTag row={r} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(r.date)}</Td>
                     <Td>{r.party_name}</Td><Td>{r.location_code}</Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
@@ -168,7 +169,7 @@ export function RejectionAnalysis() {
   const [group, setGroup] = useState('reason')
   const rej = useQuery({
     queryKey: ['/production/reports/rejection-analysis', from, to, group],
-    queryFn: () => api<RejRow[]>(`/production/reports/rejection-analysis/${qs({ from, to, group })}`),
+    queryFn: () => api<RejRow[]>(`/production/reports/rejection-analysis/${qs({ from, to, group })}`, { allUnits: true }),
   })
   const rows = rej.data ?? []
   const max = Math.max(1, ...rows.map((r) => n(r.total)))

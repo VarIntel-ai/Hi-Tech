@@ -263,8 +263,9 @@ def ewb_ending_today(company, today=None):
 
     today = today or timezone.localdate()
     made_before = today - timedelta(days=1)
-    with_einvoice = (EInvoice.objects.filter(company=company, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
+    units = company if isinstance(company, (list, tuple)) else [company]  # one unit, or the units ticked in the header
+    with_einvoice = (EInvoice.objects.filter(company__in=units, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
                                              ewb_cancelled_at__isnull=True).exclude(ewb_no=""))
-    own = EwayBill.objects.filter(company=company, status=EwayBill.Status.GENERATED, valid_until__date=today,
+    own = EwayBill.objects.filter(company__in=units, status=EwayBill.Status.GENERATED, valid_until__date=today,
                                   ewb_date__date__lt=made_before, cancelled_at__isnull=True)
     return with_einvoice, own

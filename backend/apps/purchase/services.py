@@ -41,6 +41,19 @@ from .models import (
 
 K = LedgerAccount.SystemKey
 ZERO = Decimal(0)
+
+
+def units_of(company):
+    """Reports take one unit or the list of units ticked in the header; always a list for `company__in`."""
+    return list(company) if isinstance(company, (list, tuple)) else [company]
+
+
+def tag_unit(row, unit_id, units):
+    """With several units, a report row says whose it is."""
+    if len(units) > 1:
+        row["_unit"] = unit_id
+        row["_unit_code"] = next((u.code for u in units if u.pk == unit_id), "")
+    return row
 NO_GST = {Party.Registration.UNREGISTERED, Party.Registration.COMPOSITION, Party.Registration.OVERSEAS}
 LINE_FIELDS = ["discount_amount", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "line_total"]
 
@@ -350,8 +363,9 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
 
 def pending_mrn_lines(company, *, party=None):
     """Authorised receipt lines whose accepted quantity is not yet billed (legacy S7051 Pending MRN for Bill Pass)."""
+    units = units_of(company)
     lines = (
-        MaterialReceiptLine.objects.filter(receipt__company=company, receipt__status=MaterialReceipt.Status.AUTHORISED)
+        MaterialReceiptLine.objects.filter(receipt__company__in=units, receipt__status=MaterialReceipt.Status.AUTHORISED)
         .select_related("receipt__party", "item__uom", "po_line__order")
         .order_by("receipt__date", "receipt_id", "line_no")
     )
@@ -363,7 +377,7 @@ def pending_mrn_lines(company, *, party=None):
         if balance <= 0:
             continue
         pl = line.po_line
-        rows.append({
+        rows.append(tag_unit({
             "mrn_line": line.pk, "receipt": line.receipt_id, "receipt_number": line.receipt.number,
             "receipt_date": line.receipt.date, "party": line.receipt.party_id, "party_name": line.receipt.party.name,
             "supplier_bill_no": line.receipt.bill_no, "supplier_bill_date": line.receipt.bill_date,
@@ -373,7 +387,7 @@ def pending_mrn_lines(company, *, party=None):
             "net_rate": str(line.rate),
             "po_number": pl.order.number if pl else "", "po_date": pl.order.date if pl else None,
             "age_days": (timezone.localdate() - line.receipt.date).days,
-        })
+        }, line.receipt.company_id, units))
     return rows
 
 

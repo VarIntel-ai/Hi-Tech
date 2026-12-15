@@ -5,7 +5,7 @@ import {
 } from '@remixicon/react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { GateEntry, GateEntryLine, GateEntryType, Item, NumberSeries, Party, PendingOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -16,6 +16,7 @@ import {
 import { CopiesDialog, useCopies } from './Copies'
 import { NewItemDialog } from './NewItemDialog'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 export const ENTRY_TYPES: { value: GateEntryType; label: string }[] = [
   { value: 'PUR', label: 'Purchase' },
@@ -58,19 +59,25 @@ export function GateEntryList() {
   // From the dashboard's "loads waiting at the gate": open job work and purchase entries no receipt was made from yet.
   const [waiting, setWaiting] = useParamState('waiting')
   const [trayOpen, setTrayOpen] = useState(false)
+  // Photos waiting in the tray, not yet attached to an entry: shown as a count on the button.
+  const waitingPhotos = useCopies(undefined, can('gate.view_gateentry')).data?.length ?? 0
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
   const [from, setFrom] = useState(status || waiting ? '' : firstOfMonth())
   const [to, setTo] = useState(status || waiting ? '' : today())
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gate/entries', debounced, status, waiting, from, to],
-    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`),
+    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
     <div>
       <PageHeader title="Gate inward register" code="S3002" icon={RiDoorOpenLine} description="Material arriving at the gate against challans and bills.">
-        {can('gate.view_gateentry') && <Button icon={RiInboxArchiveLine} onClick={() => setTrayOpen(true)}>Photo tray</Button>}
+        {can('gate.view_gateentry') && <Button icon={RiInboxArchiveLine} onClick={() => setTrayOpen(true)}
+          aria-label={waitingPhotos ? `Photo tray, ${waitingPhotos} waiting` : 'Photo tray'}>
+          Photo tray
+          {waitingPhotos > 0 && <span className="tray-count" key={waitingPhotos}>{waitingPhotos > 99 ? '99+' : waitingPhotos}</span>}
+        </Button>}
         {can('gate.add_gateentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/entries/new">New gate entry</ButtonLink>}
       </PageHeader>
       {trayOpen && <CopiesDialog canEdit={can('gate.change_gateentry')} onClose={() => setTrayOpen(false)} />}
@@ -95,7 +102,7 @@ export function GateEntryList() {
             <tbody>
               {(list.data?.results ?? []).map((g) => (
                 <Tr key={g.id} onClick={() => navigate(`/gate/entries/${g.id}`)}>
-                  <Td strong>{g.number}</Td>
+                  <Td strong>{g.number}<UnitTag row={g} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap" muted>{dateTime(g.entry_at)}</Td>
                   <Td>{g.entry_type_display}</Td>
                   <Td>{g.party_name}</Td>
@@ -243,7 +250,7 @@ export function GateEntryEditor() {
         {!isNew && status === 'O' && !g?.receipt && can('gate.cancel_gateentry') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel entry</Button>}
         {g?.receipt && <ButtonLink icon={RiFileList3Line} to={`/gate/receipts/${g.receipt.id}`}>Receipt {g.receipt.number}</ButtonLink>}
         {!isNew && g?.entry_type === 'JOB' && status === 'O' && !g.receipt && can('gate.add_jobworkreceipt') && (
-          <ButtonLink tone="primary" icon={RiInboxArchiveLine} to={`/gate/receipts/new?gate_entry=${id}`}>Make material receipt</ButtonLink>
+          <ButtonLink tone="primary" icon={RiInboxArchiveLine} to={fromThisUnit(`/gate/receipts/new?gate_entry=${id}`)}>Make material receipt</ButtonLink>
         )}
         {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}
       </PageHeader>

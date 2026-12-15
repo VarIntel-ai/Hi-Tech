@@ -27,7 +27,6 @@ import { HomeAccess, sectionOrder, useBillingFirst, useHomeCan, usePreview, type
 import { BillingDesk } from './billing'
 import { DayBars, Meter } from './pieces'
 import { financeIdle, isFresh, jobworkIdle, nothingShown, productionIdle, quietRows, salesIdle, stockIdle, customersIdle, type QuietRow } from './quiet'
-import { GlobalSearch } from './search'
 import { MoneySection, PlantSection, WatchSection } from './sections'
 import { MoreLink, Section, Status, useMayOpen, useShowAll } from './shared'
 import {
@@ -51,7 +50,7 @@ export function Dashboard() {
   const setRole = (id: string) => setParams((p) => { const next = new URLSearchParams(p); if (id) next.set('as_role', id); else next.delete('as_role'); return next }, { replace: true })
   const home = useQuery({
     queryKey: ['/home', asRole],
-    queryFn: () => api<HomeFeed>(asRole ? `/home/?as_role=${encodeURIComponent(asRole)}` : '/home/'),
+    queryFn: () => api<HomeFeed>(asRole ? `/home/?as_role=${encodeURIComponent(asRole)}` : '/home/', { allUnits: true }),
     refetchInterval: 60_000, refetchOnWindowFocus: true,
   })
   const d = home.data
@@ -65,9 +64,7 @@ export function Dashboard() {
         <div className="relative z-20 flex flex-wrap items-center gap-x-3 gap-y-3">
           <p className="text-paragraph-sm text-text-sub-600">{longDate(d?.today ?? localToday())}</p>
           <UpdatedButton at={home.dataUpdatedAt} fetching={home.isFetching} failed={Boolean(home.error && d)} onRefresh={() => void home.refetch()} />
-          {/* Search and the two buttons need about 460px. With less than that beside the date they take a row of their own. */}
-          <div className="flex flex-[1_1_460px] flex-wrap items-center justify-end gap-2">
-            <GlobalSearch className="min-w-[220px] flex-1 sm:max-w-[400px]" />
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
             <QuickActions />
           </div>
         </div>

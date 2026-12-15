@@ -11,6 +11,7 @@ import {
   PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { date, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUS = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const REASONS = [
@@ -68,7 +69,7 @@ export function IssueList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/inventory/issues', debounced, status],
-    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`),
+    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -88,7 +89,7 @@ export function IssueList() {
             <tbody>
               {(list.data?.results ?? []).map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/gate/issues/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name || r.issued_to}</Td>
+                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name || r.issued_to}</Td>
                   <Td>{r.reason_display}</Td><Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
                 </Tr>
@@ -188,7 +189,7 @@ export function MergeList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/inventory/item-merges', debounced],
-    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`),
+    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -205,7 +206,7 @@ export function MergeList() {
             <tbody>
               {(list.data?.results ?? []).map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/gate/item-merges/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.from_item_code}</Td><Td>{r.to_item_code}</Td>
+                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.from_item_code}</Td><Td>{r.to_item_code}</Td>
                   <Td>{r.location_code}</Td><Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
                 </Tr>

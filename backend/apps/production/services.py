@@ -32,6 +32,19 @@ from .models import (
 ZERO = Decimal(0)
 
 
+def _units(company):
+    """Reports take one unit or the list of units ticked in the header; always a list for `company__in`."""
+    return list(company) if isinstance(company, (list, tuple)) else [company]
+
+
+def _tag(row, unit_id, units):
+    """With several units, a report row says whose it is."""
+    if len(units) > 1:
+        row["_unit"] = unit_id
+        row["_unit_code"] = next((u.code for u in units if u.pk == unit_id), "")
+    return row
+
+
 def quality_settings(company):
     return QualitySettings.objects.get_or_create(company=company)[0]
 
@@ -337,17 +350,18 @@ def reading_ok(param, values):
 
 
 def pending_inspection(company):
-    lines = (ProductionLine.objects.filter(entry__company=company, entry__status=ProductionEntry.Status.POSTED, needs_qc=True)
+    units = _units(company)
+    lines = (ProductionLine.objects.filter(entry__company__in=units, entry__status=ProductionEntry.Status.POSTED, needs_qc=True)
              .exclude(inspections__is_cancelled=False)
              .select_related("entry", "item__uom", "machine", "operator", "wo_line__work_order__party").order_by("entry__date", "id"))
-    return [{
+    return [_tag({
         "production_line": l.pk, "entry": l.entry_id, "entry_number": l.entry.number, "date": l.entry.date.isoformat(),
         "wo_number": l.wo_line.work_order.number, "lot_no": l.wo_line.work_order.lot_no,
         "party_name": l.wo_line.work_order.party.name if l.wo_line.work_order.party_id else "",
         "item": l.item_id, "item_code": l.item.code, "item_name": l.item.name, "uom": l.item.uom.code,
         "ok_qty": str(l.ok_qty), "machine_code": l.machine.code if l.machine_id else "", "operator_name": l.operator.name if l.operator_id else "",
         "age_days": (timezone.localdate() - l.entry.date).days,
-    } for l in lines]
+    }, l.entry.company_id, units) for l in lines]
 
 
 @transaction.atomic
@@ -454,7 +468,8 @@ def decide(insp, *, ok, reject, rework, remarks, reject_reason=None, user=None, 
 
 def production_register(company, start, end, *, machine=None, operator=None, shift=None, item=None):
     """Legacy S4005 / S4025: posted production lines in a period."""
-    qs = (ProductionLine.objects.filter(entry__company=company, entry__status=ProductionEntry.Status.POSTED,
+    units = _units(company)
+    qs = (ProductionLine.objects.filter(entry__company__in=units, entry__status=ProductionEntry.Status.POSTED,
                                         entry__date__gte=start, entry__date__lte=end)
           .select_related("entry__shift", "item__uom", "machine", "operator", "wo_line__work_order__party")
           .prefetch_related("reasons__reason").order_by("entry__date", "entry_id", "line_no"))
@@ -464,7 +479,7 @@ def production_register(company, start, end, *, machine=None, operator=None, shi
     rows = []
     for l in qs:
         wo = l.wo_line.work_order
-        rows.append({
+        rows.append(_tag({
             "id": l.pk, "entry": l.entry_id, "date": l.entry.date.isoformat(), "number": l.entry.number,
             "shift": l.entry.shift.code if l.entry.shift_id else "", "wo_number": wo.number, "wo_type": wo.wo_type,
             "party_name": wo.party.name if wo.party_id else "", "item_code": l.item.code, "item_name": l.item.name, "uom": l.item.uom.code,
@@ -473,13 +488,14 @@ def production_register(company, start, end, *, machine=None, operator=None, shi
             "rej_pct": str((l.rej_qty * 100 / l.prod_qty).quantize(Decimal("0.01"))) if l.prod_qty else "0",
             "reasons": ", ".join(f"{r.reason.name} {r.qty.normalize():f}" for r in l.reasons.all() if r.reason.kind == "R"),
             "breakdown": ", ".join(f"{r.reason.name} {r.qty.normalize():f} h" for r in l.reasons.all() if r.reason.kind == "B"),
-        })
+        }, l.entry.company_id, units))
     return rows
 
 
 def plan_vs_actual(company, start, end, *, status=None):
     """Legacy S4015 / S4029: plan quantity against posted production, per work order line."""
-    qs = (WorkOrderLine.objects.filter(work_order__company=company, work_order__date__gte=start, work_order__date__lte=end)
+    units = _units(company)
+    qs = (WorkOrderLine.objects.filter(work_order__company__in=units, work_order__date__gte=start, work_order__date__lte=end)
           .exclude(work_order__status=WorkOrder.Status.DRAFT)
           .select_related("work_order__party", "work_order__location", "item__uom", "machine").order_by("work_order__date", "id"))
     if status:
@@ -489,21 +505,22 @@ def plan_vs_actual(company, start, end, *, status=None):
         posted = l.production_lines.filter(entry__status=ProductionEntry.Status.POSTED).aggregate(p=Sum("prod_qty"), r=Sum("rej_qty"))
         made, rej = posted["p"] or ZERO, posted["r"] or ZERO
         wo = l.work_order
-        rows.append({
+        rows.append(_tag({
             "work_order": wo.pk, "wo_number": wo.number, "date": wo.date.isoformat(), "status": wo.status, "status_display": wo.get_status_display(),
             "wo_type": wo.wo_type, "party_name": wo.party.name if wo.party_id else "", "location_code": wo.location.code, "lot_no": wo.lot_no,
             "item_code": l.item.code, "item_name": l.item.name, "uom": l.item.uom.code, "machine": l.machine.code if l.machine_id else "",
             "plan_qty": str(l.plan_qty), "produced_qty": str(made), "rejected_qty": str(rej), "ok_qty": str(made - rej),
             "balance_qty": str(max(l.plan_qty - made, ZERO)),
             "achieved_pct": str((made * 100 / l.plan_qty).quantize(Decimal("0.1"))) if l.plan_qty else None,
-        })
+        }, wo.company_id, units))
     return rows
 
 
 def rejection_analysis(company, start, end, *, group="reason"):
     """Legacy S1526: rejected quantity in production and at QC, grouped by reason, item, machine or operator."""
+    units = _units(company)
     totals = defaultdict(lambda: {"production": ZERO, "qc": ZERO, "produced": ZERO})
-    lines = (ProductionLine.objects.filter(entry__company=company, entry__status=ProductionEntry.Status.POSTED,
+    lines = (ProductionLine.objects.filter(entry__company__in=units, entry__status=ProductionEntry.Status.POSTED,
                                            entry__date__gte=start, entry__date__lte=end)
              .select_related("item", "machine", "operator").prefetch_related("reasons__reason"))
 
@@ -524,7 +541,7 @@ def rejection_analysis(company, start, end, *, group="reason"):
             for r in l.reasons.all():
                 if r.reason.kind == "R":
                     totals[key(l, r.reason)]["production"] += r.qty
-    for i in (Inspection.objects.filter(company=company, is_cancelled=False, date__gte=start, date__lte=end)
+    for i in (Inspection.objects.filter(company__in=units, is_cancelled=False, date__gte=start, date__lte=end)
               .select_related("production_line__item", "production_line__machine", "production_line__operator", "reject_reason")):
         rejected = i.rejected_qty + i.dev_reject_qty
         if rejected:

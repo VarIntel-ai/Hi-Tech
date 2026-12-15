@@ -1,7 +1,7 @@
 import { RiArchive2Line, RiFileExcel2Line, RiLineChartLine, RiRoadMapLine } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { api, qs } from '../../api/client'
+import { api, qs, fromThisUnit } from '../../api/client'
 import type { Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -9,6 +9,7 @@ import {
   Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -43,7 +44,7 @@ export function DespatchPlanning() {
   const [pending, setPending] = useState(true)
   const plan = useQuery({
     queryKey: ['/despatch/planning', from, to, partyId, pending],
-    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`),
+    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`, { allUnits: true }),
   })
   const rows = plan.data ?? []
   const sum = (k: keyof PlanRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -74,7 +75,7 @@ export function DespatchPlanning() {
                   <Tr key={r.di_line}>
                     <Td className="whitespace-nowrap">{r.removal_at ? dateTime(r.removal_at) : <span className="text-text-sub-600">{r.unload_time || '—'}</span>}</Td>
                     <Td>{r.party_name}</Td>
-                    <Td strong>{r.di_no}</Td>
+                    <Td strong>{r.di_no}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(r.di_date)}</Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.di_qty)}</Td>
@@ -82,7 +83,7 @@ export function DespatchPlanning() {
                     <Td align="right" className="tabular-nums">{qty(r.invoiced_qty)}</Td>
                     <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
                     <Td align="right" className={cn('tabular-nums', short && 'font-medium text-error-base')} title={short ? 'Free stock does not cover the quantity still to pack' : undefined}>{qty(r.free_stock)}</Td>
-                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={`/despatch/packing-lists/new?party=${r.party}`}>Pack</ButtonLink>}</Td>
+                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={(r as { _unit?: number })._unit ? `/despatch/packing-lists/new?party=${r.party}&unit=${(r as { _unit?: number })._unit}` : fromThisUnit(`/despatch/packing-lists/new?party=${r.party}`)}>Pack</ButtonLink>}</Td>
                   </Tr>
                 )
               })}
@@ -122,7 +123,7 @@ export function SchedulePerformance() {
   const [pendingOnly, setPendingOnly] = useState(false)
   const perf = useQuery({
     queryKey: ['/despatch/schedule-performance', year, month, partyId],
-    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`),
+    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`, { allUnits: true }),
   })
   const rows = (perf.data ?? []).filter((r) => !pendingOnly || Number(r.balance_qty) > 0)
   const sum = (k: keyof PerfRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -152,7 +153,7 @@ export function SchedulePerformance() {
                 const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
                 return (
                   <Tr key={`${r.party}-${r.item}`}>
-                    <Td>{r.party_name}</Td>
+                    <Td>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.scheduled_qty)}</Td>
                     <Td align="right" className="tabular-nums">{qty(r.despatched_qty)}</Td>

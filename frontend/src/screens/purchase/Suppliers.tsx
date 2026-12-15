@@ -14,6 +14,7 @@ import {
   Notice, PageHeader, Pager, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { dateTime } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 const ORG_TYPES = [
   { value: 'PUB', label: 'Public Ltd.' }, { value: 'PVT', label: 'Pvt. Ltd.' }, { value: 'PART', label: 'Partnership' },
@@ -80,7 +81,7 @@ export function SupplierList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
-    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`),
+    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -103,7 +104,7 @@ export function SupplierList() {
             <tbody>
               {(list.data?.results ?? []).map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/suppliers/${r.id}`)}>
-                  <Td strong>{r.code}</Td><Td>{r.name}</Td><Td muted>{r.supplier_group_name}</Td><Td muted>{r.category_name}</Td>
+                  <Td strong>{r.code}<UnitTag row={r} className="ml-1.5" /></Td><Td>{r.name}</Td><Td muted>{r.supplier_group_name}</Td><Td muted>{r.category_name}</Td>
                   <Td className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</Td>
                   <Td muted className="capitalize">{r.msme?.toLowerCase()}</Td>
                   <Td align="right">{r.credit_days || 'Advance'}</Td>

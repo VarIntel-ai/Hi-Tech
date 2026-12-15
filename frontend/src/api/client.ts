@@ -1,5 +1,6 @@
 const TOKEN_KEY = 'erp.token'
 const COMPANY_KEY = 'erp.company'
+const UNITS_KEY = 'erp.units'
 
 export const storage = {
   get token() {
@@ -17,6 +18,110 @@ export const storage = {
     if (value) localStorage.setItem(COMPANY_KEY, String(value))
     else localStorage.removeItem(COMPANY_KEY)
   },
+  /** The units ticked in the header (always including the working unit); empty = just the working unit. */
+  get units(): number[] {
+    try {
+      const v = JSON.parse(localStorage.getItem(UNITS_KEY) ?? '[]')
+      return Array.isArray(v) ? v.filter((n) => Number.isInteger(n)) : []
+    } catch {
+      return []
+    }
+  },
+  set units(value: number[]) {
+    if (value.length > 1) localStorage.setItem(UNITS_KEY, JSON.stringify(value))
+    else localStorage.removeItem(UNITS_KEY)
+  },
+}
+
+/*
+ * Several units ticked in the header. Everything stays in the one working unit unless it says otherwise:
+ * - A list, report or dashboard query asks for all ticked units with `allUnits` (GET only); the server returns them
+ *   together, each row marked with its unit (_unit). Pickers, dropdowns and settings never ask, so a form can only
+ *   ever offer the working unit's choices.
+ * - A row remembers its unit: anything done to it from the list (print, post, cancel) goes to that unit. On an
+ *   entry screen (the record itself, or a new document made from it) the screen moves to that unit: a document made
+ *   from a source record always belongs to the source's unit.
+ * - An entry screen opened on a record (from a list, the search, the home screen or a report) looks the record up
+ *   across the ticked units; if it belongs to another unit, that unit becomes the working unit and the screen redraws.
+ */
+const rowUnits = new Map<string, number>()
+let onRowUnit: (unit: number) => void = () => {}
+export function setRowUnitHandler(fn: (unit: number) => void) {
+  onRowUnit = fn
+}
+
+/** Where the user is: a reply may only move the screen to another unit if nothing has changed since it was asked. */
+const scene = () => `${window.location.pathname}|${storage.company}|${storage.units.join(',')}`
+const onEntryScreen = () => /\/(new|\d+)(\/|$)/.test(window.location.pathname)
+
+/** The record number of the entry screen on show ("/sales/invoices/5/transport" -> "5"), if any. */
+function screenRecord(): string | undefined {
+  return window.location.pathname.match(/\/(\d+)(\/|$)/)?.[1]
+}
+
+/** The unit a request about a remembered row belongs to ("/sales/invoices/5/pdf/" -> the unit of invoice 5). */
+function rowUnit(path: string): number | undefined {
+  const clean = path.split('?')[0]!
+  const m = clean.match(/^(.*?\/\d+\/)/)
+  return m ? rowUnits.get(m[1]!) : undefined
+}
+
+function remember(path: string, data: unknown) {
+  const base = path.split('?')[0]!
+  const rows = Array.isArray(data) ? data : data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results) ? (data as { results: unknown[] }).results : null
+  if (!rows || !/\/$/.test(base)) return
+  for (const r of rows) {
+    if (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'number' && typeof (r as { _unit?: unknown })._unit === 'number') {
+      rowUnits.set(`${base}${(r as { id: number }).id}/`, (r as { _unit: number })._unit)
+    }
+  }
+}
+
+export interface UnitOptions {
+  /** A list, report or dashboard: read every unit ticked in the header (GET only). */
+  allUnits?: boolean
+  /** Stay in the working unit: no other ticked units, no row's own unit. */
+  oneUnit?: boolean
+  /** Send this request to this ticked unit (a row from another unit, e.g. a low-stock item to order). */
+  unit?: number
+}
+
+/**
+ * A link that starts a new document from the record on show ("Make e-way bill"): the new document belongs to the
+ * record's unit, which is the working unit on a record screen. The link says so, so no unit question is asked.
+ */
+export function fromThisUnit(to: string): string {
+  if (storage.units.length < 2 || !storage.company) return to
+  return `${to}${to.includes('?') ? '&' : '?'}unit=${storage.company}`
+}
+
+/** Sets the headers; says whether the answer may move the entry screen to its record's unit. */
+function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}): boolean {
+  // (the switch below happens before the request leaves, so it can never act on an old reply)
+  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
+  const units = storage.units
+  const get = method.toUpperCase() === 'GET'
+  let company = storage.company
+  let ownRecord = false
+  if (opts.unit && units.includes(opts.unit)) company = opts.unit
+  else if (units.length > 1 && !opts.oneUnit) {
+    const own = rowUnit(path)
+    const rec = screenRecord()
+    const isScreenRecord = Boolean(rec && new RegExp(`/${rec}/$`).test(path.split('?')[0]!))
+    if (own && units.includes(own)) {
+      company = own
+      if (onEntryScreen() && own !== storage.company) onRowUnit(own) // the entry works in the record's own unit
+    } else if (get && opts.allUnits) headers.set('X-Companies', units.join(','))
+    else if (get) {
+      // The entry screen's own record ("/sales/invoices/5/" on /sales/invoices/5): find it in whichever ticked unit.
+      if (isScreenRecord) {
+        headers.set('X-Companies', units.join(','))
+        ownRecord = true
+      }
+    }
+  }
+  if (company) headers.set('X-Company', String(company))
+  return ownRecord
 }
 
 /** Error from the API, with field errors when the server sent them. */
@@ -78,10 +183,10 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } & UnitOptions = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  const ownRecord = unitHeaders(headers, path, init.method, init)
+  const askedIn = scene()
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -96,6 +201,16 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   const type = res.headers.get('Content-Type') ?? ''
   const data = type.includes('application/json') ? await res.json() : await res.text()
   if (!res.ok) throw new ApiError(res.status, data)
+  if (headers.has('X-Companies')) {
+    remember(path, data)
+    const unit = data && typeof data === 'object' ? (data as { _unit?: unknown })._unit : undefined
+    // The record lives in another ticked unit: work in that unit (the screen redraws and reads it again there).
+    if (ownRecord && typeof unit === 'number') {
+      rowUnits.set(path.split('?')[0]!, unit) // later requests about it (lines, PDF, post) go to its unit too
+      // Only if the user is still on this record with the same units: a late reply must not move a newer screen.
+      if (unit !== storage.company && scene() === askedIn) onRowUnit(unit)
+    }
+  }
   return data as T
 }
 
@@ -103,8 +218,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 /** Fetch a file with the session headers, as a blob. */
 export async function fetchFile(path: string): Promise<Blob> {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.blob()
@@ -112,8 +226,7 @@ export async function fetchFile(path: string): Promise<Blob> {
 
 export async function openFile(path: string) {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
@@ -124,8 +237,7 @@ export async function openFile(path: string) {
 /** Fetch a file with the session headers and save it under `filename`. */
 export async function downloadFile(path: string, filename: string) {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())

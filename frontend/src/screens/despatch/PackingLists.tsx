@@ -16,6 +16,7 @@ import {
 } from '../../components/ui'
 import { date, firstOfMonth, localInput, money, qty, today } from '../../format'
 import { useParty, useSeries } from '../purchase/common'
+import { UnitTag } from '../../components/UnitTag'
 
 export const PACK_TYPES = [
   { value: 'CARTON', label: 'Carton box' }, { value: 'WOODEN', label: 'Wooden box' }, { value: 'PALLET', label: 'Pallet' },
@@ -46,7 +47,7 @@ export function PackingListList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/despatch/packing-lists', debounced, status, from, to, page],
-    queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -70,7 +71,7 @@ export function PackingListList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/despatch/packing-lists/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
                   <Td muted>{r.location_code}{r.rack ? ` / ${r.rack}` : ''}</Td>

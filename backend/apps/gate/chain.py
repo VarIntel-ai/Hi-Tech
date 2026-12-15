@@ -47,12 +47,20 @@ def process_chain(companies, kind, pk):
         return {"flow": None, "steps": []}
     ids = [e.pk for e in entries]
     purchase = all(e.entry_type == GateEntry.EntryType.PURCHASE for e in entries)
+    if not purchase and not all(e.entry_type == GateEntry.EntryType.JOB_WORK for e in entries):
+        return {"flow": None, "steps": []}  # returnable, sale return, NRGP, ...: no order-to-invoice flow to show
     d = lambda k, i, n, s, t: _doc(k, i, n, s, t, kind, pk)  # noqa: E731
 
     if purchase:
         from apps.purchase.models import PurchaseOrder
 
-        orders = (PurchaseOrder.objects.filter(lines__gate_lines__gate_entry_id__in=ids).distinct().order_by("date", "pk"))
+        from django.db.models import Q
+
+        # The PO a gate line names, and the PO the receipt lines were booked against (they can differ, or the gate
+        # line may name none).
+        orders = (PurchaseOrder.objects.filter(Q(lines__gate_lines__gate_entry_id__in=ids)
+                                               | Q(lines__receipt_lines__receipt__gate_entry_id__in=ids, lines__receipt_lines__receipt__status__in=["D", "A"]))
+                  .distinct().order_by("date", "pk"))
         order_docs = [d("purchase_order", o.pk, o.number, f"{o.date:%d-%m-%Y}", f"/purchase/orders/{o.pk}") for o in orders]
     else:
         from apps.sales.models import CustomerOrder

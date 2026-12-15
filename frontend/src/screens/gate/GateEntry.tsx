@@ -1,11 +1,11 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiAttachment2, RiCloseCircleLine, RiDeleteBinLine, RiDoorOpenLine, RiEyeLine,
-  RiFileList3Line, RiInboxArchiveLine, RiSaveLine, RiSearchLine, RiTruckLine, RiUploadCloud2Line,
+  RiAddLine, RiArrowLeftLine, RiAttachment2, RiCloseCircleLine, RiDeleteBinLine, RiDoorOpenLine,
+  RiFileList3Line, RiInboxArchiveLine, RiSaveLine, RiSearchLine, RiTruckLine,
 } from '@remixicon/react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, openFile, qs, storage, ApiError, type Page } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import type { GateEntry, GateEntryLine, GateEntryType, Item, NumberSeries, Party, PendingOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -13,6 +13,7 @@ import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, InlineField,
   Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr, useDebounced, useParamState,
 } from '../../components/ui'
+import { CopiesDialog, useCopies } from './Copies'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 
 export const ENTRY_TYPES: { value: GateEntryType; label: string }[] = [
@@ -55,6 +56,7 @@ export function GateEntryList() {
   const [status, setStatus] = useParamState('status')
   // From the dashboard's "loads waiting at the gate": open job work and purchase entries no receipt was made from yet.
   const [waiting, setWaiting] = useParamState('waiting')
+  const [trayOpen, setTrayOpen] = useState(false)
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
   const [from, setFrom] = useState(status || waiting ? '' : firstOfMonth())
   const [to, setTo] = useState(status || waiting ? '' : today())
@@ -67,8 +69,10 @@ export function GateEntryList() {
   return (
     <div>
       <PageHeader title="Gate inward register" code="S3002" icon={RiDoorOpenLine} description="Material arriving at the gate against challans and bills.">
+        {can('gate.view_gateentry') && <Button icon={RiInboxArchiveLine} onClick={() => setTrayOpen(true)}>Photo tray</Button>}
         {can('gate.add_gateentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/entries/new">New gate entry</ButtonLink>}
       </PageHeader>
+      {trayOpen && <CopiesDialog canEdit={can('gate.change_gateentry')} onClose={() => setTrayOpen(false)} />}
       <ErrorBanner error={list.error} />
       {waiting && (
         <Notice>
@@ -131,7 +135,10 @@ export function GateEntryEditor() {
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
   const [itemSearch, setItemSearch] = useState<number | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
+  const [copiesOpen, setCopiesOpen] = useState(false)
+  // photos ticked on a new entry, attached right after its first save
+  const [pendingCopies, setPendingCopies] = useState<number[]>([])
+  const copies = useCopies(isNew ? undefined : Number(id), !isNew)
 
   const entry = useQuery({ queryKey: ['/gate/entries', id], queryFn: () => api<GateEntry>(`/gate/entries/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'GE'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=GE&is_active=true') })
@@ -183,11 +190,23 @@ export function GateEntryEditor() {
       }
       return isNew ? api<GateEntry>('/gate/entries/', { method: 'POST', json: body }) : api<GateEntry>(`/gate/entries/${id}/`, { method: 'PUT', json: body })
     },
-    onSuccess: (saved) => {
+    onSuccess: async (saved) => {
       queryClient.setQueryData(['/gate/entries', String(saved.id)], saved)
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries'] })
       void queryClient.invalidateQueries({ queryKey: ['/number-series'] })
-      setNotice(`Gate entry ${saved.number} saved.`)
+      let note = `Gate entry ${saved.number} saved.`
+      if (isNew && pendingCopies.length) {
+        let failed = 0
+        for (const cid of pendingCopies) {
+          try { await api(`/gate/copies/${cid}/attach/`, { method: 'POST', json: { entry: saved.id } }) } catch { failed += 1 }
+        }
+        const ok = pendingCopies.length - failed
+        note += ok ? ` ${ok} ${ok === 1 ? 'photo' : 'photos'} attached.` : ''
+        if (failed) note += ` ${failed} could not be attached: someone attached ${failed === 1 ? 'it' : 'them'} to another entry first. Open Copies to add others.`
+        setPendingCopies([])
+        void queryClient.invalidateQueries({ queryKey: ['/gate/copies'] })
+      }
+      setNotice(note)
       if (isNew) navigate(`/gate/entries/${saved.id}`, { replace: true })
     },
   })
@@ -199,25 +218,8 @@ export function GateEntryEditor() {
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries'] })
     },
   })
-  const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const data = new FormData()
-      data.append('file', file)
-      const res = await fetch(`/api/gate/entries/${id}/bill-copy/`, {
-        method: 'POST',
-        body: data,
-        headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
-      })
-      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))
-    },
-    onSuccess: () => {
-      setNotice('Bill copy attached.')
-      void queryClient.invalidateQueries({ queryKey: ['/gate/entries', id] })
-    },
-  })
-
   if (!isNew && entry.isLoading) return <Loading />
-  const err = save.error ?? cancel.error ?? upload.error
+  const err = save.error ?? cancel.error
   const g = entry.data
 
   return (
@@ -241,7 +243,14 @@ export function GateEntryEditor() {
       {status === 'X' && <Notice tone="warning">Cancelled: {g?.cancel_reason}</Notice>}
 
       <div className="flex flex-col gap-6">
-        <Card title="Entry details" icon={RiDoorOpenLine}>
+        <Card title="Entry details" icon={RiDoorOpenLine}
+          actions={(isNew ? can('gate.change_gateentry') : true) && (
+            <Button size="xsmall" icon={RiAttachment2} onClick={() => setCopiesOpen(true)} className="ml-auto">
+              {isNew
+                ? pendingCopies.length ? `Photos (${pendingCopies.length})` : 'Attach copy'
+                : copies.data?.length ? `Copies (${copies.data.length})` : 'Attach copy'}
+            </Button>
+          )}>
           <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
             <FormGrid>
               <Field label="Series" error={fieldError(err, 'series')}>
@@ -396,29 +405,13 @@ export function GateEntryEditor() {
           )}
         </Card>
 
-        {((!isNew && status !== 'X' && can('gate.change_gateentry')) || g?.has_bill_copy) && (
-          <Card title="Bill copy" icon={RiAttachment2} description="Scanned supplier bill or challan (PDF, JPG or PNG).">
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-stroke-sub-300 bg-bg-weak-50 px-6 py-8 text-center">
-              <div className="flex size-10 items-center justify-center rounded-full bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
-                <RiUploadCloud2Line className="size-5 text-text-sub-600" />
-              </div>
-              <p className="text-paragraph-sm text-text-sub-600">
-                {g?.has_bill_copy ? 'A bill copy is attached to this entry.' : 'No bill copy attached yet.'}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {!isNew && status !== 'X' && can('gate.change_gateentry') && (
-                  <>
-                    <Button icon={RiAttachment2} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>{g?.has_bill_copy ? 'Replace bill copy' : 'Attach bill copy'}</Button>
-                    <input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png" hidden
-                      onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
-                  </>
-                )}
-                {g?.has_bill_copy && <Button icon={RiEyeLine} onClick={() => void openFile(`/gate/entries/${id}/bill-copy/`)}>View bill copy</Button>}
-              </div>
-            </div>
-          </Card>
-        )}
       </div>
+      {copiesOpen && isNew && (
+        <CopiesDialog canEdit pending={pendingCopies} onPending={setPendingCopies} onClose={() => setCopiesOpen(false)} />
+      )}
+      {copiesOpen && g && (
+        <CopiesDialog entry={g.id} entryNumber={g.number} legacy={g.has_legacy_bill_copy} canEdit={status !== 'X' && can('gate.change_gateentry')} onClose={() => setCopiesOpen(false)} />
+      )}
       {cancelling && <ReasonDialog title="Cancel this gate entry?" busy={cancel.isPending} onClose={() => setCancelling(false)} onSubmit={(r) => cancel.mutate(r)} />}
     </div>
   )

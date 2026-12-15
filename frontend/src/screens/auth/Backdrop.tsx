@@ -76,7 +76,17 @@ const BUBBLES: { side: 'left' | 'right'; at: string; size: number; dur: number; 
   { side: 'right', at: '2.2%', size: 10, dur: 13, delay: -12 },
 ]
 
-export function FactoryBackdrop() {
+// For the work area behind every screen: the same small plating bubbles, rising all across the page, not only at the sides.
+const SPREAD: { at: string; size: number; dur: number; delay: number }[] = [
+  { at: '9%', size: 8, dur: 15, delay: -3 }, { at: '16%', size: 12, dur: 19, delay: -12 }, { at: '24%', size: 6, dur: 12, delay: -7 },
+  { at: '31%', size: 10, dur: 17, delay: -1 }, { at: '38%', size: 14, dur: 22, delay: -15 }, { at: '45%', size: 7, dur: 13, delay: -9 },
+  { at: '52%', size: 11, dur: 18, delay: -4 }, { at: '58%', size: 6, dur: 11, delay: -2 }, { at: '64%', size: 16, dur: 24, delay: -18 },
+  { at: '70%', size: 8, dur: 14, delay: -10 }, { at: '76%', size: 12, dur: 20, delay: -6 }, { at: '83%', size: 7, dur: 12, delay: -11 },
+  { at: '89%', size: 10, dur: 16, delay: -14 }, { at: '35%', size: 5, dur: 10, delay: -5 }, { at: '61%', size: 9, dur: 15, delay: -13 },
+  { at: '20%', size: 9, dur: 21, delay: -17 },
+]
+
+export function FactoryBackdrop({ spread = false }: { spread?: boolean }) {
   return (
     <div aria-hidden className="login-decor pointer-events-none absolute inset-0 hidden lg:block">
       <div className="login-dots absolute inset-0" />
@@ -105,6 +115,10 @@ export function FactoryBackdrop() {
       {BUBBLES.map((b, i) => (
         <span key={i} className="bd-bubble"
           style={{ [b.side]: b.at, width: b.size, height: b.size, animationDuration: `${b.dur}s`, animationDelay: `${b.delay}s` }} />
+      ))}
+      {spread && SPREAD.map((b, i) => (
+        <span key={`s${i}`} className="bd-bubble"
+          style={{ left: b.at, width: b.size, height: b.size, animationDuration: `${b.dur}s`, animationDelay: `${b.delay}s` }} />
       ))}
     </div>
   )

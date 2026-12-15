@@ -24,6 +24,8 @@ class CompanySerializer(serializers.ModelSerializer):
     class Meta:
         model = Company
         exclude = ["created_at"]
+        # Written only through /home/layout/, so saving the company settings never overwrites the favourites.
+        read_only_fields = ["home_layout"]
 
     def validate(self, attrs):
         instance = Company(**{**({f.name: getattr(self.instance, f.name) for f in Company._meta.concrete_fields} if self.instance else {}), **attrs})

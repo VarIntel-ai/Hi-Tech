@@ -6,11 +6,13 @@ import { Shell } from './components/Shell'
 import { EInvoiceDetail, EInvoiceQueue } from './screens/EInvoiceQueue'
 import { EwayBillEditor, EwayBillList } from './screens/EwayBills'
 import { GateEntryEditor, GateEntryList } from './screens/gate/GateEntry'
+import { UploadPhotos } from './screens/gate/UploadPhotos'
 import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
+import { Favourites } from './screens/admin/Favourites'
 import { Landing } from './screens/home/Landing'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
@@ -75,6 +77,7 @@ export default function App() {
         <Route path="masters/transporters" element={<TransporterScreen />} />
         <Route path="masters/vehicles" element={<VehicleScreen />} />
         <Route path="masters/ledgers" element={<LedgerScreen />} />
+        <Route path="gate/photos" element={<UploadPhotos />} />
         <Route path="gate/entries" element={<GateEntryList />} />
         <Route path="gate/entries/:id" element={<GateEntryEditor />} />
         <Route path="gate/receipts" element={<ReceiptList />} />
@@ -169,6 +172,7 @@ export default function App() {
         <Route path="admin/users" element={<UsersScreen />} />
         <Route path="admin/years" element={<YearsScreen />} />
         <Route path="admin/audit" element={<AuditLog />} />
+        <Route path="admin/favourites" element={<Favourites />} />
         <Route path="*" element={<Card title="Page not found">This screen does not exist. Use the menu on the left.</Card>} />
       </Route>
     </Routes>

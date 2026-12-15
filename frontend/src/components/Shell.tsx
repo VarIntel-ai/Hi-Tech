@@ -2,7 +2,7 @@ import {
   RiApps2Line,
   RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine,
+  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine, RiArrowRightDoubleLine, RiContrastDrop2Line,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
@@ -13,6 +13,7 @@ import { useSession } from '../auth/session'
 import { findMenuItem, MODULES, type MenuItem } from '../menu'
 import { KeepAliveOutlet, TabBar, TabsProvider } from './Tabs'
 import { useTheme, type ThemeMode } from '../theme'
+import { FactoryBackdrop } from '../screens/auth/Backdrop'
 import { ChangePasswordForm } from '../screens/auth/Login'
 import { Card, cn, Modal, Notice } from './ui'
 
@@ -26,7 +27,7 @@ function initials(text: string) {
 }
 
 export function Shell() {
-  const { company } = useSession()
+  const { company, user } = useSession()
   const location = useLocation()
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -34,6 +35,15 @@ export function Shell() {
   // ◀ hides the sidebar for more room (like the old program); remembered on this computer.
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('erp.sidebar.hidden') === '1')
   useEffect(() => { localStorage.setItem('erp.sidebar.hidden', collapsed ? '1' : '0') }, [collapsed])
+  // See-through (glass) menu: the theme shows through the menu and tab bar. Each person's own choice on this computer.
+  const glassKey = `erp.nav.glass.${user?.username ?? ''}`
+  const [glass, setGlass] = useState(() => localStorage.getItem(glassKey) === '1')
+  useEffect(() => { setGlass(localStorage.getItem(glassKey) === '1') }, [glassKey])
+  useEffect(() => {
+    document.documentElement.classList.toggle('glass-nav', glass)
+    return () => document.documentElement.classList.remove('glass-nav')
+  }, [glass])
+  const toggleGlass = () => setGlass((g) => { localStorage.setItem(glassKey, g ? '0' : '1'); return !g })
 
   // Close the mobile menu after navigating.
   useEffect(() => { setMenuOpen(false) }, [location.pathname])
@@ -52,7 +62,7 @@ export function Shell() {
 
   return (
     <TabsProvider>
-    <div className={cn('min-h-screen transition-[padding] duration-200', !collapsed && 'lg:pl-[272px]')}>
+    <div className={cn('shell-themed min-h-screen transition-[padding] duration-200', collapsed ? 'lg:pl-14' : 'lg:pl-[272px]')}>
       {/* Mobile top bar */}
       <header className="app-sidebar no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
         <button
@@ -67,6 +77,25 @@ export function Shell() {
       </header>
 
       {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+
+      {/* With the menu hidden, a slim strip stays on the left: bring the menu back, go home, search. */}
+      {collapsed && (
+        <nav aria-label="Menu hidden" className="app-sidebar no-print fixed inset-y-0 left-0 z-40 hidden w-14 flex-col items-center gap-1 border-r border-stroke-soft-200 bg-bg-white-0 py-3 lg:flex">
+          <button type="button" onClick={() => setCollapsed(false)} title="Show menu" aria-label="Show menu" className="rail-btn is-main">
+            <RiArrowRightDoubleLine className="size-5" />
+          </button>
+          <div className="my-1 h-px w-8 bg-stroke-soft-200" />
+          <NavLink to="/" end title="Home" aria-label="Home" className={({ isActive }) => cn('rail-btn', isActive && 'is-on')}>
+            <RiHome5Line className="size-5" />
+          </NavLink>
+          <button type="button" onClick={() => setSearchOpen(true)} title="Search menu or code" aria-label="Search menu or code" className="rail-btn">
+            <RiSearchLine className="size-5" />
+          </button>
+          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps" className="rail-btn">
+            <RiApps2Line className="size-5" />
+          </button>
+        </nav>
+      )}
 
       <aside
         className={cn(
@@ -98,15 +127,25 @@ export function Shell() {
           </button>
         </div>
         <Navigation />
-        <div className="border-t border-stroke-soft-200 p-2">
-          <UserMenu />
+        <div className="flex items-center gap-1 border-t border-stroke-soft-200 p-2">
+          <div className="min-w-0 flex-1"><UserMenu /></div>
+          <button type="button" onClick={toggleGlass} aria-pressed={glass}
+            title={glass ? 'Solid menu' : 'See-through menu'} aria-label={glass ? 'Make the menu solid' : 'Make the menu see-through'}
+            className={cn('glass-btn', glass && 'is-on')}>
+            <RiContrastDrop2Line className="size-[18px]" />
+          </button>
         </div>
       </aside>
 
-      <TabBar onShowMenu={collapsed ? () => setCollapsed(false) : undefined} />
-      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-        {company ? <KeepAliveOutlet key={company.id} /> : <NoCompany />}
-      </main>
+      <TabBar />
+      {/* the work area: below the tab bar, beside the sidebar. Every screen sits on the Hi-Tech backdrop of the sign-in page
+          and the launcher (colour clouds and faint plant drawings), in this area only. */}
+      <div className="shell-work relative">
+        <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
+        <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {company ? <KeepAliveOutlet key={company.id} /> : <NoCompany />}
+        </main>
+      </div>
 
       <MenuSearch open={searchOpen} onOpenChange={setSearchOpen} />
     </div>

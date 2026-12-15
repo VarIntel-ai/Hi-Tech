@@ -318,7 +318,7 @@ interface CardProps {
 
 export function Card({ title, description, actions, children, className, bodyClassName, flush, icon: Icon }: CardProps) {
   return (
-    <section className={cn('print-plain min-w-0 rounded-2xl bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200', className)}>
+    <section className={cn('app-card print-plain min-w-0 rounded-2xl bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200', className)}>
       {(title || actions) && (
         <header className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3.5">
           {Icon && (

@@ -75,6 +75,9 @@ class GateEntry(models.Model):
     package_type = models.CharField(max_length=3, choices=PackageType.choices, blank=True)
     remarks = models.CharField(max_length=300, blank=True)
     bill_copy = models.FileField(upload_to="gate/bill-copies/%Y/%m/", blank=True)
+    # Content fingerprint of an older bill copy kept on this entry because the same file is a GateCopy elsewhere
+    # (gate migration 0005). Uploads check it too, so that file can never be held twice.
+    bill_copy_sha256 = models.CharField(max_length=64, blank=True, db_index=True)
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     cancel_reason = models.CharField(max_length=200, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
@@ -170,3 +173,29 @@ class JobWorkReceiptLine(models.Model):
 
     class Meta:
         ordering = ["line_no"]
+
+
+class GateCopy(models.Model):
+    """A scanned copy or photo of a challan or bill (PDF, JPG or PNG).
+
+    Uploads wait in the company's photo tray (entry empty) until someone attaches them to a gate entry; once attached a
+    copy never goes back to the tray, even if that entry is later cancelled. The same file (by its SHA-256) can be held
+    only once per company, so one photo can never be attached to two challans.
+    """
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="+")
+    entry = models.ForeignKey(GateEntry, null=True, blank=True, on_delete=models.PROTECT, related_name="copies")
+    file = models.FileField(upload_to="gate/copies/%Y/%m/")
+    name = models.CharField(max_length=200)
+    size = models.PositiveIntegerField(default=0)
+    sha256 = models.CharField(max_length=64)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    attached_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-uploaded_at", "-id"]
+        constraints = [models.UniqueConstraint(fields=["company", "sha256"], name="gate_copy_once_per_company")]
+
+    def __str__(self):
+        return self.name

@@ -627,6 +627,7 @@ export interface GateEntry {
   cancel_reason: string
   total_challan_qty: Decimal
   has_bill_copy: boolean
+  has_legacy_bill_copy?: boolean
   receipt: { id: number; number: string; status: 'D' | 'A' | 'X' } | null
   lines: GateEntryLine[]
 }

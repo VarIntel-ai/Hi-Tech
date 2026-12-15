@@ -171,15 +171,16 @@ class GateFlowTests(TestCase):
         self.assertEqual(self.client.get(f"/api/gate/entries/{entry['id']}/").data["status"], "O")
 
     def test_bill_copy_upload_and_download(self):
+        # Copies are uploaded through /gate/copies/ now; the entry's old bill-copy upload is closed.
         entry = self._gate_entry()
         upload = SimpleUploadedFile("bill.pdf", b"%PDF-1.4 test", content_type="application/pdf")
-        res = self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": upload}, format="multipart")
-        self.assertEqual(res.status_code, 200, res.data)
-        res = self.client.get(f"/api/gate/entries/{entry['id']}/bill-copy/")
+        res = self.client.post("/api/gate/copies/", {"files": [upload], "entry": entry["id"]}, format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.get(f"/api/gate/copies/{res.data['added'][0]['id']}/file/")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(b"".join(res.streaming_content), b"%PDF-1.4 test")
-        bad = SimpleUploadedFile("bill.exe", b"MZ", content_type="application/octet-stream")
-        self.assertEqual(self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": bad}, format="multipart").status_code, 400)
+        old = SimpleUploadedFile("bill2.pdf", b"%PDF-1.4 other", content_type="application/pdf")
+        self.assertEqual(self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": old}, format="multipart").status_code, 400)
 
     def test_gate_role_cannot_authorise(self):
         user = get_user_model().objects.create_user("guard", password="x")

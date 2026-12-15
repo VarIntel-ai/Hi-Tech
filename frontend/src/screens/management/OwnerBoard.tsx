@@ -679,7 +679,7 @@ function OrderDialog({ row, onClose }: { row: LowStockRow; onClose: () => void }
   const [qty, setQty] = useState(suggestedQty(row))
   const [note, setNote] = useState('')
   const send = useMutation({
-    mutationFn: () => api<{ sent_to: string; supplier_name: string }>('/home/order-stock/', { method: 'POST', json: { item: row.item, supplier, qty, note } }),
+    mutationFn: () => api<{ sent_to: string; supplier_name: string }>('/home/order-stock/', { method: 'POST', json: { item: row.item, supplier, qty, note }, unit: (row as { company?: number }).company }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['/home'] }),
   })
   const fields = send.error instanceof ApiError ? send.error.fields : {}

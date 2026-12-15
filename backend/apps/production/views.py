@@ -9,8 +9,8 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
 from apps.core.permissions import require_perm
 
 from . import serializers as s
@@ -74,6 +74,7 @@ class ReasonViewSet(CompanyScopedViewSet):
 
 @api_view(["GET", "PUT"])
 def quality_settings(request):
+    # One unit only: quality settings (QC, rejection and rework stores) belong to each unit.
     company = get_company(request)
     obj = services.quality_settings(company)
     if request.method == "PUT":
@@ -254,6 +255,7 @@ class ProductionEntryViewSet(CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
+        # One unit only: picks work order lines into a production entry of the working unit.
         q = request.query_params
         exclude = None
         if q.get("entry"):
@@ -276,10 +278,20 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
     search_fields = ["production_line__item__code", "production_line__item__name", "production_line__entry__number", "form_no"]
 
     def get_queryset(self):
-        qs = super().get_queryset().filter(company=get_company(self.request))
+        # Reading may cover every ticked unit; inspecting, cancelling and deciding work in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            qs = super().get_queryset().filter(company__in=get_companies(self.request))
+        else:
+            qs = super().get_queryset().filter(company=get_company(self.request))
         if self.request.query_params.get("on_hold") == "1":
             qs = qs.filter(is_cancelled=False, hold_qty__gt=0, decision_at__isnull=True)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Inspection)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Inspection)
 
     def create(self, request):
         require_perm(request, "production.add_inspection")
@@ -325,13 +337,13 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
 
     @action(detail=False)
     def pending(self, request):
-        return Response(services.pending_inspection(get_company(request)))
+        return Response(services.pending_inspection(get_companies(request)))
 
     @action(detail=False, url_path="check-sheet")
     def check_sheet(self, request):
         """The lot and the current approved check sheet of its item, to fill an inspection."""
-        company = get_company(request)
-        line = ProductionLine.objects.filter(entry__company=company, pk=request.query_params.get("production_line") or 0).select_related(
+        # Read-only, so a lot of any ticked unit can be looked at (the inspection itself is saved in the lot's unit).
+        line = ProductionLine.objects.filter(entry__company__in=get_companies(request), pk=request.query_params.get("production_line") or 0).select_related(
             "entry", "item__uom", "to_location", "wo_line__work_order__party", "machine", "operator").first()
         if line is None:
             raise ValidationError({"production_line": "Production lot not found."})
@@ -364,7 +376,7 @@ def production_register(request):
     require_perm(request, "production.view_productionentry")
     start, end = _period(request)
     q = request.query_params
-    return Response(services.production_register(get_company(request), start, end, machine=q.get("machine") or None,
+    return Response(services.production_register(get_companies(request), start, end, machine=q.get("machine") or None,
                                                  operator=q.get("operator") or None, shift=q.get("shift") or None, item=q.get("item") or None))
 
 
@@ -372,7 +384,7 @@ def production_register(request):
 def plan_vs_actual(request):
     require_perm(request, "production.view_workorder")
     start, end = _period(request)
-    return Response(services.plan_vs_actual(get_company(request), start, end, status=request.query_params.get("status") or None))
+    return Response(services.plan_vs_actual(get_companies(request), start, end, status=request.query_params.get("status") or None))
 
 
 @api_view(["GET"])
@@ -382,7 +394,7 @@ def rejection_analysis(request):
     group = request.query_params.get("group") or "reason"
     if group not in ("reason", "item", "machine", "operator"):
         raise ValidationError({"group": "Group by reason, item, machine or operator."})
-    return Response(services.rejection_analysis(get_company(request), start, end, group=group))
+    return Response(services.rejection_analysis(get_companies(request), start, end, group=group))
 
 
 # ---------------------------------------------------------------- schedule plan and material shortage (S4009 / S4010)
@@ -404,6 +416,7 @@ def schedule_plan(request):
     from . import planning
 
     require_perm(request, "production.view_workorder")
+    # One unit only: plans the working unit's work orders (made from this plan) against its own stock and stores.
     company = get_company(request)
     p = request.query_params
     year, month = _int(p.get("year"), "year", 2000, 2100), _int(p.get("month"), "month", 1, 12)
@@ -422,6 +435,7 @@ def material_shortage(request):
     from . import planning
 
     require_perm(request, "production.view_workorder")
+    # One unit only: free stock and open orders are the working unit's, matching the schedule plan.
     return Response(planning.material_requirement(get_company(request), []))
 
 

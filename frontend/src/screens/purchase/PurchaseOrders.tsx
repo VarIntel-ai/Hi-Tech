@@ -17,6 +17,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { LINE_TYPES, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting approval' },
@@ -67,7 +68,7 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td muted>{r.po_type_display}</Td>
                   <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>

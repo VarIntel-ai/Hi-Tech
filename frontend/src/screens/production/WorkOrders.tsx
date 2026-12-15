@@ -17,6 +17,7 @@ import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Requirement, Shift, WorkOrder, WorkOrderLine } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }]
 const TYPES = [{ value: 'IN', label: 'In-house' }, { value: 'JW', label: 'Job work' }]
@@ -57,7 +58,7 @@ export function WorkOrderList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/production/work-orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td muted>{r.wo_type_display}</Td>
                   <Td>{r.party_name}</Td>

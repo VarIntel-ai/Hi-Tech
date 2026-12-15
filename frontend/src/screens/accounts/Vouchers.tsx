@@ -15,6 +15,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { UnitTag } from '../../components/UnitTag'
 
 type Kind = 'C' | 'B' | 'J'
 
@@ -83,7 +84,7 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
                 const amt = Number(r.book_amount ?? 0)
                 return (
                   <Tr key={r.id} onClick={() => navigate(`${k.path}/${r.id}`)}>
-                    <Td strong className="whitespace-nowrap">{r.number || '—'}{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</Td>
+                    <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" />{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</Td>
                     <Td className="whitespace-nowrap">{date(r.date)}</Td>
                     {kind !== 'J' && <Td muted>{r.book_name}</Td>}
                     <Td>{r.lines.map((l) => l.account_name).join(', ')}</Td>

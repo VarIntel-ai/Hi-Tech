@@ -13,6 +13,7 @@ import {
 import { date, dateTime, qty, today } from '../../format'
 import { useProdList } from './Masters'
 import { HOLD_REASONS, type Inspection, type InspectionParameter, type Lot, type PendingQc, type Reason } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const n = (v: string | number | null | undefined) => Number(v || 0)
 
@@ -38,7 +39,7 @@ export function QcPending() {
   const setTab = (t: 'pending' | 'done') => setParams((p) => { const n = new URLSearchParams(p); if (t === 'done') n.set('tab', 'done'); else n.delete('tab'); return n })
   const [result, setResult] = useState('')
   const [page, setPage] = useState(1)
-  const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/'), enabled: tab === 'pending' })
+  const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/', { oneUnit: true }), enabled: tab === 'pending' })
   const done = useQuery({
     queryKey: ['/production/inspections', 'done', result, page],
     queryFn: () => api<Page<Inspection>>(`/production/inspections/${qs({ result, page, is_cancelled: 'false' })}`),
@@ -65,7 +66,7 @@ export function QcPending() {
               <tbody>
                 {(pending.data ?? []).map((p) => (
                   <Tr key={p.production_line}>
-                    <Td strong>{p.entry_number}</Td>
+                    <Td strong>{p.entry_number}<UnitTag row={p} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(p.date)}</Td>
                     <Td align="right" className={cn(p.age_days > 1 && 'font-medium text-warning-base')}>{p.age_days}d</Td>
                     <Td muted>{[p.wo_number, p.lot_no].filter(Boolean).join(' · ')}</Td>
@@ -94,7 +95,7 @@ export function QcPending() {
                 {(done.data?.results ?? []).map((i) => (
                   <Tr key={i.id} onClick={() => navigate(`/quality/inspections/${i.id}`)}>
                     <Td className="whitespace-nowrap">{date(i.date)}</Td>
-                    <Td strong>{i.lot.entry_number}</Td>
+                    <Td strong>{i.lot.entry_number}<UnitTag row={i} className="ml-1.5" /></Td>
                     <Td><span className="font-medium">{i.lot.item_code}</span> <span className="text-text-sub-600">{i.lot.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(i.lot.ok_qty)}</Td>
                     <Td align="right" className="tabular-nums">{qty(i.accepted_qty)}</Td>
@@ -345,7 +346,7 @@ export function HeldParts() {
               {rows.map((i) => (
                 <Tr key={i.id} onClick={() => navigate(`/quality/inspections/${i.id}`)}>
                   <Td className="whitespace-nowrap">{date(i.date)}</Td>
-                  <Td strong>{i.lot.entry_number}</Td>
+                  <Td strong>{i.lot.entry_number}<UnitTag row={i} className="ml-1.5" /></Td>
                   <Td>{i.lot.party_name}</Td>
                   <Td><span className="font-medium">{i.lot.item_code}</span> <span className="text-text-sub-600">{i.lot.item_name}</span></Td>
                   <Td align="right" strong className="tabular-nums">{qty(i.hold_qty)}</Td>

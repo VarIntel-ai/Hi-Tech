@@ -7,6 +7,7 @@ import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHe
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useProdList } from './Masters'
 import type { Machine, Operator, Shift } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const n = (v: string | number | null | undefined) => Number(v || 0)
 
@@ -71,7 +72,7 @@ export function ProductionRegister() {
               {rows.map((r) => (
                 <Tr key={r.id}>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td strong><Link className="hover:underline" to={`/production/entries/${r.entry}`}>{r.number}</Link></Td>
+                  <Td strong><Link className="hover:underline" to={`/production/entries/${r.entry}`}>{r.number}</Link><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td muted>{r.shift}</Td>
                   <Td muted className="whitespace-nowrap">{r.wo_number}{r.party_name && <div className="text-paragraph-xs">{r.party_name}</div>}</Td>
                   <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
@@ -137,7 +138,7 @@ export function PlanVsActual() {
                 const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
                 return (
                   <Tr key={i}>
-                    <Td strong><Link className="hover:underline" to={`/production/work-orders/${r.work_order}`}>{r.wo_number}</Link></Td>
+                    <Td strong><Link className="hover:underline" to={`/production/work-orders/${r.work_order}`}>{r.wo_number}</Link><UnitTag row={r} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(r.date)}</Td>
                     <Td>{r.party_name}</Td><Td>{r.location_code}</Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>

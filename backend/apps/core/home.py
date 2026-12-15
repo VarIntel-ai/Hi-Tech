@@ -23,8 +23,8 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
-from .context import get_company
-from .models import FinancialYear
+from .context import get_companies, get_company
+from .models import Company, FinancialYear
 from .permissions import require_perm
 
 ZERO = Decimal(0)
@@ -89,7 +89,7 @@ def _last_day(days, today):
 # ---------------------------------------------------------------- sales
 
 
-def _sales(company, today):
+def _sales(companies, today):
     from apps.sales.models import DocStatus, SalesInvoice
 
     month_start, _ = _month_bounds(today)
@@ -97,7 +97,7 @@ def _sales(company, today):
     prev_to_date = min(prev_start + timedelta(days=today.day - 1), prev_end)
     start = today - timedelta(days=DAILY_POINTS - 1)
     by_day = {r["date"]: (r["v"] or ZERO, r["n"]) for r in
-              SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, date__gte=min(start, prev_start), date__lte=today)
+              SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED, date__gte=min(start, prev_start), date__lte=today)
               .order_by().values("date").annotate(v=Sum("grand_total"), n=Count("id"))}
 
     def total(first, last):
@@ -114,7 +114,7 @@ def _sales(company, today):
         daily.append({"date": d.isoformat(), "value": _s(v), "count": n})
     last = _last_day(by_day, today)
     return {
-        "target": _sales_target(company, today),
+        "target": _sales_target(companies, today),
         "today": {"value": _s(today_v), "count": today_n},
         "last_day": {"date": last.isoformat(), "value": _s(by_day[last][0]), "count": by_day[last][1]} if last else None,
         "month": {"value": _s(month_v), "count": month_n},
@@ -123,7 +123,7 @@ def _sales(company, today):
     }
 
 
-def _sales_target(company, today):
+def _sales_target(companies, today):
     """This month's sales target, worked out so nobody has to type one in:
 
         average of the last 3 full months  x  (1 + year-on-year growth)
@@ -134,7 +134,7 @@ def _sales_target(company, today):
     +100% (TARGET_GROWTH_LIMITS). None without any history."""
     from apps.sales.models import DocStatus, SalesInvoice
 
-    posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
+    posted = SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED)
     first_bill = posted.order_by("date").values_list("date", flat=True).first()
     month_start, month_end = _month_bounds(today)
     months = []
@@ -174,12 +174,12 @@ def _sales_target(company, today):
 # ---------------------------------------------------------------- money
 
 
-def _books(company, today):
+def _books(companies, today):
     """Bank and cash: today's balance and the closing balance of each of the last 30 days."""
     from apps.accounts import vouchers as voucher_services
     from apps.accounts.models import LedgerAccount, VoucherLine
 
-    accounts = list(LedgerAccount.objects.filter(company=company, is_active=True).filter(
+    accounts = list(LedgerAccount.objects.filter(company__in=companies, is_active=True).filter(
         Q(group__name__in=voucher_services.BOOK_GROUPS) | Q(system_key=LedgerAccount.SystemKey.CASH)).select_related("group"))
     lines = VoucherLine.objects.filter(account__in=accounts, voucher__is_cancelled=False, voucher__date__lte=today).order_by()
     moved = {r["account_id"]: r["v"] or ZERO for r in lines.values("account_id").annotate(v=Sum(F("debit") - F("credit")))}
@@ -201,14 +201,14 @@ def _books(company, today):
     return {"total": _s(bank + cash), "bank": _s(bank), "cash": _s(cash), "accounts": len(accounts), "daily": daily}
 
 
-def _open_items(company, today):
+def _open_items(companies, today):
     """What customers have to pay us and what we have to pay suppliers, with the late part and the biggest late payer."""
     from apps.accounts.models import OpenItem
 
     week_end = today + timedelta(days=7)
     out = {}
     for side, key in ((OpenItem.Side.RECEIVABLE, "receivable"), (OpenItem.Side.PAYABLE, "payable")):
-        items = (OpenItem.objects.filter(company=company, side=side, is_cancelled=False).exclude(amount=F("settled"))
+        items = (OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False).exclude(amount=F("settled"))
                  .select_related("party"))
         total = due_week = ZERO
         late = defaultdict(lambda: ZERO)
@@ -241,7 +241,7 @@ def _open_items(company, today):
     return out
 
 
-def _finance(company, today, has):
+def _finance(companies, today, has):
     """The month in money for the Finance card: what customers paid (and for which bills), what was paid to suppliers,
     the cheques coming up, and the customer bills still to be paid this month."""
     from apps.accounts.models import AccountVoucher, AccountVoucherLine, Allocation, OpenItem
@@ -253,7 +253,7 @@ def _finance(company, today, has):
 
     if has("accounts.view_accountvoucher"):
         lines = (AccountVoucherLine.objects.filter(
-            voucher__company=company, voucher__status=AccountVoucher.Status.POSTED,
+            voucher__company__in=companies, voucher__status=AccountVoucher.Status.POSTED,
             voucher__kind__in=[AccountVoucher.Kind.CASH, AccountVoucher.Kind.BANK],
             voucher__date__gte=start, voucher__date__lte=today, account__party__isnull=False)
             .select_related("account__party", "voucher").order_by())
@@ -289,7 +289,7 @@ def _finance(company, today, has):
 
         # Cheques dated from today on that the bank has not cleared yet: money to come in, or to go out.
         cheques = list(AccountVoucher.objects.filter(
-            company=company, mode=AccountVoucher.Mode.CHEQUE, cleared_on__isnull=True,
+            company__in=companies, mode=AccountVoucher.Mode.CHEQUE, cleared_on__isnull=True,
             cheque_date__gte=today, cheque_date__lte=today + timedelta(days=CHEQUE_LOOKAHEAD_DAYS))
             .exclude(status=AccountVoucher.Status.CANCELLED).order_by("cheque_date", "id")
             .prefetch_related("lines__account__party"))
@@ -308,7 +308,7 @@ def _finance(company, today, has):
     if has("accounts.view_openitem"):
         due = {}
         for side, key in ((OpenItem.Side.RECEIVABLE, "from_customers"), (OpenItem.Side.PAYABLE, "to_suppliers")):
-            items = [it for it in OpenItem.objects.filter(company=company, side=side, is_cancelled=False, amount__gt=0,
+            items = [it for it in OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False, amount__gt=0,
                                                           due_date__gte=today, due_date__lte=end)
                      .exclude(amount=F("settled")).select_related("party").order_by("due_date", "id") if it.outstanding > 0]
             due[key] = {"total": _s(sum((it.outstanding for it in items), ZERO)), "bills": len(items)}
@@ -316,7 +316,7 @@ def _finance(company, today, has):
                 due["next"] = [{"party": it.party_id, "name": it.party.name, "number": it.doc_number, "date": it.due_date.isoformat(),
                                 "amount": _s(it.outstanding)} for it in items[:FINANCE_ROWS]]
         # What is already late, netted the same way as the attention row, so the two always agree.
-        late = _open_items(company, today)["receivable"]
+        late = _open_items(companies, today)["receivable"]
         due["late"] = {"total": late["overdue"], "parties": late["late"]["parties"]}
         out["due"] = due
     return out
@@ -399,27 +399,29 @@ def _unit(*sources):
     return next(iter(seen)) if seen else None
 
 
-def _jobwork(company, today):
+def _jobwork(companies, today):
     from apps.gate.models import JobWorkReceipt, JobWorkReceiptLine
     from apps.gate.services import returned_by_receipt_line
     from apps.sales.models import DocStatus, JobWorkReturn
 
-    authorised = JobWorkReceiptLine.objects.filter(receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED)
-    sent_back = JobWorkReturn.objects.filter(invoice__company=company, invoice__status=DocStatus.POSTED)
+    authorised = JobWorkReceiptLine.objects.filter(receipt__company__in=companies, receipt__status=JobWorkReceipt.Status.AUTHORISED)
+    sent_back = JobWorkReturn.objects.filter(invoice__company__in=companies, invoice__status=DocStatus.POSTED)
 
     # Which challans are still open means setting every return against every receipt the company ever made. The
     # screen asks once a minute for each person looking at it, so the answer is kept for a short while and thrown
     # away at once when a receipt or a return was added or cancelled (the stamp), or the day changed.
     stamp = (today.isoformat(), *authorised.aggregate(n=Count("id"), last=Max("id")).values(),
              *sent_back.aggregate(n=Count("id"), last=Max("id"), q=Sum("qty")).values())
-    key = f"home:open-challans:v2:{company.pk}"
+    key = "home:open-challans:v2:" + ",".join(str(c.pk) for c in sorted(companies, key=lambda c: c.pk))
     kept = cache.get(key)
     if kept and kept[0] == stamp:
         open_challans = kept[1]
     else:
         lines = list(authorised.select_related("receipt__party", "item__uom"))
         keys = {(l.receipt.party_id, l.item_id) for l in lines}
-        returned = returned_by_receipt_line(company, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}) if keys else defaultdict(lambda: ZERO)
+        returned = defaultdict(lambda: ZERO)
+        for company in companies if keys else ():  # set per unit: a return only ever settles its own unit's challans
+            returned.update(returned_by_receipt_line(company, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}))
         by_receipt = {}  # a challan (receipt) is open while any of its lines still has parts here
         for l in lines:
             accepted = max(l.received_qty - l.rejected_qty, ZERO)
@@ -459,10 +461,10 @@ def _jobwork(company, today):
 # ---------------------------------------------------------------- production & quality
 
 
-def _production(company, today):
+def _production(companies, today):
     from apps.production.models import Inspection, ProductionEntry, ProductionLine, ProductionReason, Reason
 
-    posted = ProductionLine.objects.filter(entry__company=company, entry__status=ProductionEntry.Status.POSTED)
+    posted = ProductionLine.objects.filter(entry__company__in=companies, entry__status=ProductionEntry.Status.POSTED)
     month_start, _ = _month_bounds(today)
     start = today - timedelta(days=RECENT_DAYS - 1)
     window = posted.filter(entry__date__gte=min(start, month_start), entry__date__lte=today)
@@ -470,7 +472,7 @@ def _production(company, today):
               window.order_by().values("entry__date").annotate(p=Sum("prod_qty"), r=Sum("rej_qty"))}
     # Pieces the quality check rejected count too (the Rejection analysis report adds them the same way). They are
     # put on the day the lot was made, so a day's share can never pass 100%.
-    checked = Inspection.objects.filter(company=company, is_cancelled=False, production_line__in=window)
+    checked = Inspection.objects.filter(company__in=companies, is_cancelled=False, production_line__in=window)
     for r in checked.order_by().values("production_line__entry__date").annotate(q=Sum(F("rejected_qty") + F("dev_reject_qty"))):
         made_that_day, rejected_that_day = by_day.get(r["production_line__entry__date"], (ZERO, ZERO))
         by_day[r["production_line__entry__date"]] = (made_that_day, rejected_that_day + (r["q"] or ZERO))
@@ -482,7 +484,7 @@ def _production(company, today):
     made = sum((p for d, (p, _) in by_day.items() if d >= month_start), ZERO)
     rejected = sum((r for d, (_, r) in by_day.items() if d >= month_start), ZERO)
     reasons = defaultdict(lambda: ZERO)
-    for r in (ProductionReason.objects.filter(line__entry__company=company, line__entry__status=ProductionEntry.Status.POSTED,
+    for r in (ProductionReason.objects.filter(line__entry__company__in=companies, line__entry__status=ProductionEntry.Status.POSTED,
                                               line__entry__date__gte=month_start, line__entry__date__lte=today, reason__kind=Reason.Kind.REJECTION)
               .order_by().values("reason__name").annotate(q=Sum("qty"))):
         reasons[r["reason__name"]] += r["q"] or ZERO
@@ -504,7 +506,7 @@ def _production(company, today):
               .values("production_line__wo_line__work_order__party_id", "production_line__item_id")
               .annotate(q=Sum(F("rejected_qty") + F("dev_reject_qty")))):
         pairs[(r["production_line__wo_line__work_order__party_id"], r["production_line__item_id"])][1] += r["q"] or ZERO
-    rates = _billing_rates(company, pairs, today)
+    rates = _billing_rates(companies, pairs, today)
     made_value = sum((p * rates[k] for k, (p, _) in pairs.items()), ZERO).quantize(Decimal("0.01"))
     rejected_value = sum((r * rates[k] for k, (_, r) in pairs.items()), ZERO).quantize(Decimal("0.01"))
     # A part with no price anywhere would count as 0 rupees and make "by value" look better than it is (a costly
@@ -522,7 +524,7 @@ def _production(company, today):
     }
 
 
-def _billing_rates(company, pairs, today):
+def _billing_rates(companies, pairs, today):
     """Rate per piece each (customer, part) is billed at: the customer's rate list on `today` (less its discount), else
     the rate on the customer's latest order for the part (bills take their rate from the order), else the part's own
     sale rate. A part made for no customer in particular uses its sale rate. 0 when the part has no price anywhere."""
@@ -532,10 +534,10 @@ def _billing_rates(company, pairs, today):
     items = {i for _, i in pairs}
     parties = {p for p, _ in pairs if p}
     listed, ordered = {}, {}
-    for r in (PartyItem.objects.filter(company=company, party_id__in=parties, item_id__in=items, valid_from__lte=today)
+    for r in (PartyItem.objects.filter(company__in=companies, party_id__in=parties, item_id__in=items, valid_from__lte=today)
               .order_by("party_id", "item_id", "-valid_from").values("party_id", "item_id", "rate", "discount_pct")):
         listed.setdefault((r["party_id"], r["item_id"]), r["rate"] * (100 - r["discount_pct"]) / 100)
-    for r in (CustomerOrderLine.objects.filter(order__company=company, order__party_id__in=parties, item_id__in=items, order__date__lte=today, rate__gt=0)
+    for r in (CustomerOrderLine.objects.filter(order__company__in=companies, order__party_id__in=parties, item_id__in=items, order__date__lte=today, rate__gt=0)
               .exclude(order__status=CustomerOrder.Status.CANCELLED)
               .order_by("order__party_id", "item_id", "-order__date", "-id").values("order__party_id", "item_id", "rate", "discount_pct")):
         ordered.setdefault((r["order__party_id"], r["item_id"]), r["rate"] * (100 - r["discount_pct"]) / 100)
@@ -546,7 +548,7 @@ def _billing_rates(company, pairs, today):
 # ---------------------------------------------------------------- customers who stopped ordering
 
 
-def _customers(company, today):
+def _customers(companies, today):
     """Customers who sent work or orders in the last year but nothing in the last QUIET_DAYS, the biggest first.
 
     An order is what a customer starts: parts sent to us on a challan, a customer order, or a bill for goods sold to
@@ -559,16 +561,16 @@ def _customers(company, today):
     year_ago = today - timedelta(days=365)
     last = {}
     sources = (
-        JobWorkReceipt.objects.filter(company=company, status=JobWorkReceipt.Status.AUTHORISED, date__gte=year_ago, date__lte=today),
-        CustomerOrder.objects.filter(company=company, date__gte=year_ago, date__lte=today).exclude(status=CustomerOrder.Status.CANCELLED),
-        SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, job_work=False, date__gte=year_ago, date__lte=today),
+        JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.AUTHORISED, date__gte=year_ago, date__lte=today),
+        CustomerOrder.objects.filter(company__in=companies, date__gte=year_ago, date__lte=today).exclude(status=CustomerOrder.Status.CANCELLED),
+        SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED, job_work=False, date__gte=year_ago, date__lte=today),
     )
     for queryset in sources:
         for party, day in queryset.order_by().values("party_id").annotate(d=Max("date")).values_list("party_id", "d"):
             last[party] = max(last.get(party, day), day)
     quiet_since = today - timedelta(days=QUIET_DAYS)
     quiet = [p for p, d in last.items() if d < quiet_since]
-    billed = {r["party_id"]: r["v"] or ZERO for r in SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, party_id__in=quiet, date__gte=year_ago)
+    billed = {r["party_id"]: r["v"] or ZERO for r in SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED, party_id__in=quiet, date__gte=year_ago)
               .order_by().values("party_id").annotate(v=Sum("grand_total"))} if quiet else {}
     names = dict(Party.objects.filter(pk__in=quiet).values_list("id", "name")) if quiet else {}
     rows = sorted(quiet, key=lambda p: (-billed.get(p, ZERO), last[p]))
@@ -583,32 +585,38 @@ def _customers(company, today):
 # ---------------------------------------------------------------- stock
 
 
-def usable_movements(company):
+def _as_units(companies):
+    """One unit (a Company) or several, as a list. The stock helpers are also called with a single unit (alerts)."""
+    return [companies] if isinstance(companies, Company) else list(companies)
+
+
+def usable_movements(companies):
     """Stock movements of usable stock: material rejected at the incoming check waits in the rejection store until it
-    goes back, so it is left out."""
+    goes back, so it is left out. `companies` is one unit or several; each unit has its own rejection store."""
     from apps.inventory.models import StockMovement
     from apps.production.models import QualitySettings
 
-    movements = StockMovement.objects.filter(company=company)
-    rejected_store = QualitySettings.objects.filter(company=company).values_list("rejection_location_id", flat=True).first()
-    return movements.exclude(location_id=rejected_store) if rejected_store else movements
+    companies = _as_units(companies)
+    movements = StockMovement.objects.filter(company__in=companies)
+    rejected_stores = [pk for pk in QualitySettings.objects.filter(company__in=companies).values_list("rejection_location_id", flat=True) if pk]
+    return movements.exclude(location_id__in=rejected_stores) if rejected_stores else movements
 
 
-def watched_items(company):
+def watched_items(companies):
     """Items with a minimum stock set, and the usable balance of each."""
     from apps.masters.models import Item
 
-    items = list(Item.objects.filter(company=company, is_active=True, is_stocked=True, reorder_level__gt=0).select_related("uom"))
-    balances = {r["item_id"]: r["b"] or ZERO for r in usable_movements(company).filter(item__in=items)
+    items = list(Item.objects.filter(company__in=_as_units(companies), is_active=True, is_stocked=True, reorder_level__gt=0).select_related("uom"))
+    balances = {r["item_id"]: r["b"] or ZERO for r in usable_movements(companies).filter(item__in=items)
                 .order_by().values("item_id").annotate(b=Sum(F("qty_in") - F("qty_out")))}
     return items, balances
 
 
-def last_deliveries(company, item_ids):
+def last_deliveries(companies, item_ids):
     """When stock of each item last really arrived (a purchase receipt or an opening stock entry). The time it was
     entered, not the document date: a receipt dated yesterday but approved today arrived, as far as anyone here
     knows, today, and a mistyped future date must not look like a delivery still to come. {item id: datetime}"""
-    return dict(usable_movements(company).filter(item_id__in=item_ids, qty_in__gt=0, source_model__in=DELIVERY_SOURCES)
+    return dict(usable_movements(companies).filter(item_id__in=item_ids, qty_in__gt=0, source_model__in=DELIVERY_SOURCES)
                 .order_by().values("item_id").annotate(at=Max("created_at")).values_list("item_id", "at"))
 
 
@@ -621,20 +629,20 @@ def can_order_from(parties):
         approval_status__in=[Party.Approval.REJECTED, Party.Approval.BLOCKED])
 
 
-def last_suppliers(company, item_ids):
+def last_suppliers(companies, item_ids):
     """For each item, who it was last bought from and how much was ordered then: the latest approved purchase order,
     or else the latest purchase receipt. Suppliers that may no longer be ordered from are skipped.
     {item id: {"id", "name", "email", "qty"}}"""
     from apps.masters.models import Party
     from apps.purchase.models import MaterialReceipt, MaterialReceiptLine, PurchaseOrder, PurchaseOrderLine
 
-    usable = can_order_from(Party.objects.filter(company=company)).values("pk")
+    usable = can_order_from(Party.objects.filter(company__in=companies)).values("pk")
     found = {}
     sources = (
-        (PurchaseOrderLine.objects.filter(order__company=company, item_id__in=item_ids, order__party__in=usable,
+        (PurchaseOrderLine.objects.filter(order__company__in=companies, item_id__in=item_ids, order__party__in=usable,
                                           order__status__in=[PurchaseOrder.Status.AUTHORISED, PurchaseOrder.Status.CLOSED])
          .order_by("item_id", "-order__date", "-id"), "order", "qty"),
-        (MaterialReceiptLine.objects.filter(receipt__company=company, item_id__in=item_ids, receipt__party__in=usable,
+        (MaterialReceiptLine.objects.filter(receipt__company__in=companies, item_id__in=item_ids, receipt__party__in=usable,
                                             receipt__status=MaterialReceipt.Status.AUTHORISED)
          .order_by("item_id", "-receipt__date", "-id"), "receipt", "received_qty"),
     )
@@ -644,27 +652,28 @@ def last_suppliers(company, item_ids):
     return found
 
 
-def _stock(company):
+def _stock(companies):
     from .models import AuditLog
 
-    items, balances = watched_items(company)
+    items, balances = watched_items(companies)
     low = []
     for it in items:
         bal = balances.get(it.pk, ZERO)
         if bal < it.reorder_level:
-            low.append({"item": it.pk, "code": it.code, "name": it.name, "uom": it.uom.code, "uom_name": it.uom.name,
+            low.append({**({"company": it.company_id} if len(companies) > 1 else {}), "item": it.pk, "code": it.code, "name": it.name, "uom": it.uom.code, "uom_name": it.uom.name,
                         "balance": _s(bal), "reorder_level": _s(it.reorder_level), "pct": _pct(max(bal, ZERO), it.reorder_level) or "0"})
     low.sort(key=lambda r: Decimal(r["pct"]))
     out = sum(1 for r in low if Decimal(r["balance"]) <= 0)
     critical = sum(1 for r in low if Decimal(r["pct"]) < STOCK_CRITICAL_PCT)
     shown = low[:LOW_STOCK_ROWS]
-    suppliers = last_suppliers(company, [r["item"] for r in shown]) if shown else {}
+    suppliers = last_suppliers(companies, [r["item"] for r in shown]) if shown else {}
     ordered = {}
     if shown:
         # Only an order still on its way: sent in the last ORDER_SHOWN_DAYS and with no delivery of the item since.
         # An older one, or one that has arrived, would tell people the item is on order when it is not.
-        arrived = last_deliveries(company, [r["item"] for r in shown])
-        for a in (AuditLog.objects.filter(company=company, action=AuditLog.Action.EMAIL, model="masters.Item", changes__kind="stock_order",
+        arrived = last_deliveries(companies, [r["item"] for r in shown])
+        # Orders are logged under the item's own unit, so reading every unit read finds each item's order.
+        for a in (AuditLog.objects.filter(company__in=companies, action=AuditLog.Action.EMAIL, model="masters.Item", changes__kind="stock_order",
                                           object_id__in=[str(r["item"]) for r in shown],
                                           created_at__gte=timezone.now() - timedelta(days=ORDER_SHOWN_DAYS)).order_by("-created_at")
                   .values("object_id", "created_at", "changes")):
@@ -698,14 +707,23 @@ BILLING_ROWS = 6  # bills, drafts and packing lists listed on the billing desk
 EWB_LOOKBACK_DAYS = 7  # bills of the last week that still have no e-way bill
 
 
-def _billing(company, today, user, has):
-    """The billing desk: what the person who makes the bills does today, and what is waiting for them."""
+def _packing_lines(companies):
+    """Packing lines not billed yet, across the units read (the despatch app works them out per unit)."""
+    from functools import reduce
+    from operator import or_
+
     from apps.despatch.services import billable_packing_lines
+
+    return reduce(or_, (billable_packing_lines(c) for c in companies))
+
+
+def _billing(companies, today, user, has):
+    """The billing desk: what the person who makes the bills does today, and what is waiting for them."""
     from apps.gst.models import EInvoice, EwayBill
     from apps.sales.models import DocStatus, SalesInvoice
     from apps.sales.services import without_eway_bill
 
-    invoices = SalesInvoice.objects.filter(company=company)
+    invoices = SalesInvoice.objects.filter(company__in=companies)
     posted = invoices.filter(status=DocStatus.POSTED)
     start = today - timedelta(days=BILLING_DAYS - 1)
     by_day = {r["date"]: (r["v"] or ZERO, r["n"]) for r in
@@ -732,7 +750,7 @@ def _billing(company, today, user, has):
     drafts = [{"id": i.pk, "date": i.date.isoformat(), "party": i.bill_name or i.party.name, "value": _s(i.grand_total),
                "updated_at": i.updated_at.isoformat()} for i in drafts_qs[:BILLING_ROWS]]
 
-    packed = (billable_packing_lines(company).order_by()
+    packed = (_packing_lines(companies).order_by()
               .values("packing_list_id", "packing_list__number", "packing_list__date", "packing_list__party__name")
               .annotate(lines=Count("id"), qty=Sum("qty")).order_by("packing_list__date", "packing_list_id"))
     packed = list(packed)
@@ -751,7 +769,7 @@ def _billing(company, today, user, has):
     }
     if has("gst.view_einvoice"):
         pending = Q(status=EInvoice.Status.PENDING)
-        payload["einvoice"] = EInvoice.objects.filter(company=company).aggregate(
+        payload["einvoice"] = EInvoice.objects.filter(company__in=companies).aggregate(
             failed=Count("id", filter=Q(status=EInvoice.Status.FAILED)),
             waiting=Count("id", filter=pending),
             late=Count("id", filter=pending & Q(created_at__lt=timezone.now() - EINVOICE_LATE)),
@@ -762,13 +780,12 @@ def _billing(company, today, user, has):
     return payload
 
 
-def _attention(company, has, today, sections):
+def _attention(companies, has, today, sections):
     """Things that need a decision or an action today, most pressing first. Each row links to the screen where it is done.
 
     `label` is the plain name of the row; `info` carries the numbers and names the frontend needs to write it as a sentence."""
     from apps.accounts.models import AccountVoucher
     from apps.despatch.models import DeliveryInstructionLine, PackingList
-    from apps.despatch.services import billable_packing_lines
     from apps.gate.models import GateEntry, JobWorkReceipt
     from apps.gate.services import waiting_at_gate
     from apps.gst.models import EInvoice
@@ -806,7 +823,7 @@ def _attention(company, has, today, sections):
                                                    packing_lines__expired_at__isnull=True))
         # Bounded on both sides: an instruction nobody packed for two weeks has been replaced by a newer one, and a
         # row that could never clear would keep the headline on "urgent" for ever.
-        due = (DeliveryInstructionLine.objects.filter(di__company=company, di__date__lte=today,
+        due = (DeliveryInstructionLine.objects.filter(di__company__in=companies, di__date__lte=today,
                                                       di__date__gte=today - timedelta(days=DELIVERY_LOOKBACK_DAYS)).annotate(packed=packed))
         pending = [(d, party) for d, party, q, pk in due.values_list("di__date", "di__party_id", "qty", "packed") if q - (pk or ZERO) > 0]
         late = sum(1 for d, _ in pending if d < today)
@@ -814,57 +831,59 @@ def _attention(company, has, today, sections):
             late=late, customers=len({party for _, party in pending}))
 
     if has("despatch.view_packinglist") or has("sales.add_salesinvoice"):
-        add("packed_unbilled", "Packed but not billed", billable_packing_lines(company).order_by().values("packing_list").distinct().count(),
+        add("packed_unbilled", "Packed but not billed", _packing_lines(companies).order_by().values("packing_list").distinct().count(),
             tone="information", to="/despatch/autopack")
 
     if has("sales.view_salesinvoice"):
-        add("draft_invoices", "Bills saved but not finished", SalesInvoice.objects.filter(company=company, status=DocStatus.DRAFT).count(),
+        add("draft_invoices", "Bills saved but not finished", SalesInvoice.objects.filter(company__in=companies, status=DocStatus.DRAFT).count(),
             tone="information", to="/sales/invoices?status=D")
 
     if has("gst.view_ewaybill") and has("sales.view_salesinvoice"):
         # The e-way bill comes with the e-invoice, so a bill missing one is caught by "einvoice_late" below.
         # They are listed on two screens: with the e-invoice (the e-invoice queue) and on their own (E-way bills).
         # The row opens the screen that has them; when both do, the e-way bill screen, which links to the other.
-        with_einvoice, own = ewb_ending_today(company, today)
-        with_einvoice, own = with_einvoice.count(), own.count()
+        with_einvoice = own = 0
+        for company in companies:  # worked out per unit by the GST app
+            ending = ewb_ending_today(company, today)
+            with_einvoice, own = with_einvoice + ending[0].count(), own + ending[1].count()
         add("ewb_expiring", "E-way bills that end today", with_einvoice + own, tone="warning",
             to="/gst/eway-bills?ends_today=1" if own or not with_einvoice else "/gst/einvoices?ends_today=1")
 
     if has("gst.view_einvoice"):
-        add("einvoice_failed", "E-invoices that failed", EInvoice.objects.filter(company=company, status=EInvoice.Status.FAILED).count(),
+        add("einvoice_failed", "E-invoices that failed", EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.FAILED).count(),
             tone="error", to="/gst/einvoices?status=FAILED")
         # E-invoices are made automatically within minutes. One still waiting after an hour means the sending is stuck
         # (the portal, the network or our side), and everyone should know at once.
         add("einvoice_late", "Bills without an e-invoice after 1 hour",
-            EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING, created_at__lt=timezone.now() - EINVOICE_LATE).count(),
+            EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.PENDING, created_at__lt=timezone.now() - EINVOICE_LATE).count(),
             tone="error", to="/gst/einvoices?status=PENDING")
 
     if has("production.view_inspection"):
-        held = (Inspection.objects.filter(company=company, is_cancelled=False, hold_qty__gt=0, decision_at__isnull=True)
+        held = (Inspection.objects.filter(company__in=companies, is_cancelled=False, hold_qty__gt=0, decision_at__isnull=True)
                 .aggregate(n=Count("id"), old=Count("id", filter=Q(date__lte=today - timedelta(days=HOLD_URGENT_DAYS)))))
         add("qc_hold", "Lots on hold after the quality check", held["n"], tone="error" if held["old"] else "warning", to="/quality/held", old=held["old"])
-        waiting = (ProductionLine.objects.filter(entry__company=company, entry__status=ProductionEntry.Status.POSTED, needs_qc=True)
+        waiting = (ProductionLine.objects.filter(entry__company__in=companies, entry__status=ProductionEntry.Status.POSTED, needs_qc=True)
                    .exclude(inspections__is_cancelled=False).count())
         add("qc_pending", "Lots waiting for the quality check", waiting, tone="information", to="/quality/inspection")
 
     if has("production.approve_workorder"):
-        add("wo_approval", "Work orders to approve", WorkOrder.objects.filter(company=company, status=WorkOrder.Status.DRAFT).count(),
+        add("wo_approval", "Work orders to approve", WorkOrder.objects.filter(company__in=companies, status=WorkOrder.Status.DRAFT).count(),
             tone="information", to="/production/work-orders?status=D")
 
     if has("gate.view_gateentry"):
-        add("gate_open", "Loads waiting at the gate", waiting_at_gate(GateEntry.objects.filter(company=company)).count(),
+        add("gate_open", "Loads waiting at the gate", waiting_at_gate(GateEntry.objects.filter(company__in=companies)).count(),
             tone="information", to="/gate/entries?waiting=true")
     if has("gate.view_jobworkreceipt"):
-        add("jw_receipt_auth", "Receipts to approve", JobWorkReceipt.objects.filter(company=company, status=JobWorkReceipt.Status.DRAFT).count(),
+        add("jw_receipt_auth", "Receipts to approve", JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.DRAFT).count(),
             tone="information", to="/gate/receipts?status=D")
 
     if has("purchase.authorise_purchaseorder"):
-        add("po_approval", "Purchase orders to approve", PurchaseOrder.objects.filter(company=company, status=PurchaseOrder.Status.DRAFT).count(),
+        add("po_approval", "Purchase orders to approve", PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT).count(),
             tone="information", to="/purchase/approval")
     if has("purchase.view_materialreceipt"):
-        add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company=company, status=MaterialReceipt.Status.DRAFT).count(),
+        add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company__in=companies, status=MaterialReceipt.Status.DRAFT).count(),
             tone="information", to="/purchase/receipts?status=D")
-        received = MaterialReceiptLine.objects.filter(receipt__company=company, receipt__status=MaterialReceipt.Status.AUTHORISED)
+        received = MaterialReceiptLine.objects.filter(receipt__company__in=companies, receipt__status=MaterialReceipt.Status.AUTHORISED)
         unbilled = (received.annotate(billed=per_line(PurchaseBillLine.objects.exclude(bill__status=BillStatus.CANCELLED)),
                                       sent_back=per_line(PurchaseReturnLine.objects.filter(ret__bill__isnull=True).exclude(ret__status=BillStatus.CANCELLED)))
                     .filter(received_qty__gt=F("rejected_qty") + F("billed") + F("sent_back")))
@@ -872,12 +891,12 @@ def _attention(company, has, today, sections):
             tone="information", to="/purchase/pending-mrn")
     if has("purchase.view_incominginspection"):
         checked = per_line(IncomingInspection.objects.exclude(status=IncomingInspection.Status.CANCELLED), value=F("accepted_qty") + F("rejected_qty"))
-        waiting = (MaterialReceiptLine.objects.filter(receipt__company=company, receipt__status=MaterialReceipt.Status.AUTHORISED, qc_location__isnull=False)
+        waiting = (MaterialReceiptLine.objects.filter(receipt__company__in=companies, receipt__status=MaterialReceipt.Status.AUTHORISED, qc_location__isnull=False)
                    .annotate(checked=checked).filter(received_qty__gt=F("rejected_qty") + F("checked")))
         add("incoming_qc", "Purchases waiting for the quality check", waiting.count(), tone="information", to="/purchase/incoming-inspection")
 
     if has("accounts.view_accountvoucher"):
-        pdc = AccountVoucher.objects.filter(company=company, is_pdc=True, cleared_on__isnull=True, cheque_date__gte=today,
+        pdc = AccountVoucher.objects.filter(company__in=companies, is_pdc=True, cleared_on__isnull=True, cheque_date__gte=today,
                                             cheque_date__lte=today + timedelta(days=PDC_LOOKAHEAD_DAYS)).exclude(status=AccountVoucher.Status.CANCELLED)
         add("pdc_due", "Cheques due this week", pdc.count(), tone="information", to="/accounts/bank?pdc=1")
 
@@ -905,7 +924,7 @@ MGMT_TOP_CUSTOMERS = 5
 AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, None))  # days past due
 
 
-def _sales_months(company, today):
+def _sales_months(companies, today):
     """Sales for each of the last MGMT_MONTHS months (this month so far last), with the same month a year earlier."""
     from apps.sales.models import DocStatus, SalesInvoice
 
@@ -918,17 +937,17 @@ def _sales_months(company, today):
     firsts.reverse()
     year_before = firsts[0].replace(year=firsts[0].year - 1)
     totals = {r["m"]: r["v"] or ZERO for r in
-              SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, date__gte=year_before, date__lte=today)
+              SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED, date__gte=year_before, date__lte=today)
               .annotate(m=TruncMonth("date")).order_by().values("m").annotate(v=Sum("grand_total"))}
     return [{"month": f.isoformat(), "value": _s(totals.get(f, ZERO)), "last_year": _s(totals.get(f.replace(year=f.year - 1), ZERO))}
             for f in firsts]
 
 
-def _top_customers(company, start, today):
+def _top_customers(companies, start, today):
     """The customers billed most since `start` (the financial year), with their share of all sales."""
     from apps.sales.models import DocStatus, SalesInvoice
 
-    rows = list(SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED, date__gte=start, date__lte=today)
+    rows = list(SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED, date__gte=start, date__lte=today)
                 .order_by().values("party_id", "party__name").annotate(v=Sum("grand_total")).order_by("-v"))
     total = sum((r["v"] or ZERO for r in rows), ZERO)
     return {
@@ -938,12 +957,12 @@ def _top_customers(company, start, today):
     }
 
 
-def _ageing(company, today):
+def _ageing(companies, today):
     """What customers owe, by how late it is: not yet due, then 0-30, 31-60, 61-90 and over 90 days past due."""
     from apps.accounts.models import OpenItem
 
     buckets = {"not_due": ZERO, **{f"{lo}_{hi or 'plus'}": ZERO for lo, hi in AGE_BUCKETS}}
-    items = OpenItem.objects.filter(company=company, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).exclude(amount=F("settled"))
+    items = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).exclude(amount=F("settled"))
     for it in items.only("amount", "settled", "due_date"):
         o = it.outstanding
         if o <= 0:
@@ -966,23 +985,28 @@ def management(request):
     and this financial year; closing stock is not in the books, as on the Profit & loss report). Each part follows the same
     permission as the screen it comes from."""
     company = get_company(request)
+    companies = get_companies(request)  # the figures add up every unit ticked in the header
     has = request.user.has_perm
     today = timezone.localdate()
-    fy_start, fy_name = _fy_start(company, today)
+    fy_start, fy_name = _fy_start(company, today)  # the financial year is the working unit's
     payload = {"today": today.isoformat(), "fy": {"start": fy_start.isoformat(), "name": fy_name}}
+    if len(companies) > 1:
+        payload["units"] = [c.code for c in companies]
     if has("sales.view_salesinvoice"):
-        payload["months"] = _sales_months(company, today)
-        payload["top_customers"] = _top_customers(company, fy_start, today)
+        payload["months"] = _sales_months(companies, today)
+        payload["top_customers"] = _top_customers(companies, fy_start, today)
     if has("accounts.view_openitem"):
-        payload["ageing"] = _ageing(company, today)
+        payload["ageing"] = _ageing(companies, today)
     if has("accounts.view_voucher"):
         from apps.accounts.reports import profit_and_loss
 
         month_start, _ = _month_bounds(today)
         payload["profit"] = {}
         for key, start in (("month", month_start), ("year", fy_start)):
-            pl = profit_and_loss(company, start, today)
-            payload["profit"][key] = {"income": pl["total_income"], "expense": pl["total_expense"], "net": pl["net_profit"]}
+            # Each unit keeps its own books; the profit of several units is the sum of each unit's.
+            pls = [profit_and_loss(c, start, today) for c in companies]
+            payload["profit"][key] = {k: _s(sum((Decimal(pl[f]) for pl in pls), ZERO))
+                                      for k, f in (("income", "total_income"), ("expense", "total_expense"), ("net", "net_profit"))}
     return Response(payload)
 
 
@@ -1005,45 +1029,48 @@ def _preview_role(request):
 @api_view(["GET"])
 def home(request):
     company = get_company(request)
+    companies = get_companies(request)  # the figures add up every unit ticked in the header (only the working unit when none)
     has = request.user.has_perm
     preview = _preview_role(request)
     if preview:
         # The home screen as someone with only this role would see it: every section and row is chosen by the role's
-        # permissions instead of the viewer's. Read only; the figures are the same company's.
+        # permissions instead of the viewer's. Read only; the figures are the same units'.
         perms = preview["permissions"]
         has = lambda perm: perm in perms  # noqa: E731
     today = timezone.localdate()
-    fy_start, fy_name = _fy_start(company, today)
+    fy_start, fy_name = _fy_start(company, today)  # the financial year is the working unit's
 
     payload = {
         "generated_at": timezone.now().isoformat(),
         "today": today.isoformat(),
         "fy": {"start": fy_start.isoformat(), "name": fy_name},
     }
+    if len(companies) > 1:
+        payload["units"] = [c.code for c in companies]
     if preview:
         payload["preview"] = {"role": preview["role"], "permissions": sorted(preview["permissions"])}
     if has("sales.view_salesinvoice"):
-        payload["sales"] = _sales(company, today)
+        payload["sales"] = _sales(companies, today)
     money = {}
     if has("accounts.view_voucher"):
-        money.update(_books(company, today))
+        money.update(_books(companies, today))
     if has("accounts.view_openitem"):
-        money.update(_open_items(company, today))
+        money.update(_open_items(companies, today))
     if money:
         payload["money"] = money
     if has("accounts.view_accountvoucher") or has("accounts.view_openitem"):
-        payload["finance"] = _finance(company, today, has)
+        payload["finance"] = _finance(companies, today, has)
     if has("gate.view_jobworkreceipt"):
-        payload["jobwork"] = _jobwork(company, today)
+        payload["jobwork"] = _jobwork(companies, today)
     if has("production.view_productionentry"):
-        payload["production"] = _production(company, today)
+        payload["production"] = _production(companies, today)
     if has("inventory.view_stockmovement"):
-        payload["stock"] = _stock(company)
+        payload["stock"] = _stock(companies)
     if has("sales.view_salesinvoice"):
-        payload["customers"] = _customers(company, today)
+        payload["customers"] = _customers(companies, today)
     if has("sales.add_salesinvoice"):
-        payload["billing"] = _billing(company, today, request.user, has)
-    payload["attention"] = _attention(company, has, today, payload)
+        payload["billing"] = _billing(companies, today, request.user, has)
+    payload["attention"] = _attention(companies, has, today, payload)
     return Response(payload)
 
 
@@ -1130,7 +1157,8 @@ def order_stock(request):
 @api_view(["GET"])
 def search(request):
     """Jump to a document or master by number or name, across every module the user may see."""
-    company = get_company(request)
+    companies = get_companies(request)  # every unit ticked in the header
+    codes = {c.pk: c.code for c in companies} if len(companies) > 1 else {}
     has = request.user.has_perm
     q = (request.query_params.get("q") or "").strip()
     if len(q) < 2:
@@ -1138,72 +1166,74 @@ def search(request):
     limit = 5
     out = []
 
-    def add(kind, label, sub, to):
+    def add(kind, label, sub, to, record):
+        if codes:  # several units read: say which unit the hit is in
+            sub = f"{codes[record.company_id]} · {sub}"
         out.append({"kind": kind, "label": label, "sub": sub, "to": to})
 
     if has("sales.view_salesinvoice"):
         from apps.sales.models import SalesInvoice
 
-        for i in SalesInvoice.objects.filter(company=company).filter(Q(number__icontains=q) | Q(bill_name__icontains=q) | Q(customer_po_no__icontains=q) | Q(vehicle_no__icontains=q)) \
+        for i in SalesInvoice.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(bill_name__icontains=q) | Q(customer_po_no__icontains=q) | Q(vehicle_no__icontains=q)) \
                 .select_related("party").order_by("-date")[:limit]:
-            add("Bill", i.number or f"Draft #{i.pk}", f"{i.party.name} · {i.date:%d-%m-%Y} · ₹{i.grand_total:,.2f}", f"/sales/invoices/{i.pk}")
+            add("Bill", i.number or f"Draft #{i.pk}", f"{i.party.name} · {i.date:%d-%m-%Y} · ₹{i.grand_total:,.2f}", f"/sales/invoices/{i.pk}", i)
     if has("sales.view_customerorder"):
         from apps.sales.models import CustomerOrder
 
-        for o in CustomerOrder.objects.filter(company=company).filter(Q(number__icontains=q) | Q(customer_po_no__icontains=q) | Q(party__name__icontains=q)) \
+        for o in CustomerOrder.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(customer_po_no__icontains=q) | Q(party__name__icontains=q)) \
                 .select_related("party").order_by("-date")[:limit]:
-            add("Customer order", o.number, f"{o.party.name} · PO {o.customer_po_no or '—'}", f"/sales/orders/{o.pk}")
+            add("Customer order", o.number, f"{o.party.name} · PO {o.customer_po_no or '—'}", f"/sales/orders/{o.pk}", o)
     if has("gate.view_jobworkreceipt"):
         from apps.gate.models import JobWorkReceipt
 
-        for r in JobWorkReceipt.objects.filter(company=company).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(f57_no__icontains=q)) \
+        for r in JobWorkReceipt.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(f57_no__icontains=q)) \
                 .select_related("party").order_by("-date")[:limit]:
-            add("Job work challan", r.number, f"{r.party.name} · challan {r.f57_no or r.challan_no or '—'} · {r.date:%d-%m-%Y}", f"/gate/receipts/{r.pk}")
+            add("Job work challan", r.number, f"{r.party.name} · challan {r.f57_no or r.challan_no or '—'} · {r.date:%d-%m-%Y}", f"/gate/receipts/{r.pk}", r)
     if has("gate.view_gateentry"):
         from apps.gate.models import GateEntry
 
-        for g in GateEntry.objects.filter(company=company).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(vehicle_no__icontains=q) | Q(eway_bill_no__icontains=q)) \
+        for g in GateEntry.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(vehicle_no__icontains=q) | Q(eway_bill_no__icontains=q)) \
                 .select_related("party").order_by("-entry_at")[:limit]:
-            add("Gate entry", g.number, f"{g.party.name} · {g.get_entry_type_display()} · {g.vehicle_no or '—'}", f"/gate/entries/{g.pk}")
+            add("Gate entry", g.number, f"{g.party.name} · {g.get_entry_type_display()} · {g.vehicle_no or '—'}", f"/gate/entries/{g.pk}", g)
     if has("despatch.view_packinglist"):
         from apps.despatch.models import PackingList
 
-        for p in PackingList.objects.filter(company=company).filter(Q(number__icontains=q) | Q(vehicle_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
-            add("Packing list", p.number, f"{p.party.name} · {p.date:%d-%m-%Y}", f"/despatch/packing-lists/{p.pk}")
+        for p in PackingList.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(vehicle_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
+            add("Packing list", p.number, f"{p.party.name} · {p.date:%d-%m-%Y}", f"/despatch/packing-lists/{p.pk}", p)
     if has("gst.view_ewaybill"):
         from apps.gst.models import EwayBill
 
-        for e in EwayBill.objects.filter(company=company).filter(Q(ewb_no__icontains=q) | Q(doc_no__icontains=q) | Q(vehicle_no__icontains=q)).order_by("-doc_date")[:limit]:
-            add("E-way bill", e.ewb_no or f"Draft #{e.pk}", f"{e.to_name} · {e.doc_no} · {e.get_status_display()}", f"/gst/eway-bills/{e.pk}")
+        for e in EwayBill.objects.filter(company__in=companies).filter(Q(ewb_no__icontains=q) | Q(doc_no__icontains=q) | Q(vehicle_no__icontains=q)).order_by("-doc_date")[:limit]:
+            add("E-way bill", e.ewb_no or f"Draft #{e.pk}", f"{e.to_name} · {e.doc_no} · {e.get_status_display()}", f"/gst/eway-bills/{e.pk}", e)
     if has("purchase.view_purchaseorder"):
         from apps.purchase.models import PurchaseOrder
 
-        for o in PurchaseOrder.objects.filter(company=company).filter(Q(number__icontains=q) | Q(party__name__icontains=q)).select_related("party").order_by("-date")[:limit]:
-            add("Purchase order", o.number, f"{o.party.name} · {o.get_status_display()}", f"/purchase/orders/{o.pk}")
+        for o in PurchaseOrder.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(party__name__icontains=q)).select_related("party").order_by("-date")[:limit]:
+            add("Purchase order", o.number, f"{o.party.name} · {o.get_status_display()}", f"/purchase/orders/{o.pk}", o)
     if has("purchase.view_materialreceipt"):
         from apps.purchase.models import MaterialReceipt
 
-        for m in MaterialReceipt.objects.filter(company=company).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(bill_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
-            add("Purchase receipt", m.number, f"{m.party.name} · {m.date:%d-%m-%Y}", f"/purchase/receipts/{m.pk}")
+        for m in MaterialReceipt.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(challan_no__icontains=q) | Q(bill_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
+            add("Purchase receipt", m.number, f"{m.party.name} · {m.date:%d-%m-%Y}", f"/purchase/receipts/{m.pk}", m)
     if has("purchase.view_purchasebill"):
         from apps.purchase.models import PurchaseBill
 
-        for b in PurchaseBill.objects.filter(company=company).filter(Q(number__icontains=q) | Q(bill_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
-            add("Purchase bill", b.number or f"Draft #{b.pk}", f"{b.party.name} · supplier bill {b.bill_no}", f"/purchase/bills/{b.pk}")
+        for b in PurchaseBill.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(bill_no__icontains=q)).select_related("party").order_by("-date")[:limit]:
+            add("Purchase bill", b.number or f"Draft #{b.pk}", f"{b.party.name} · supplier bill {b.bill_no}", f"/purchase/bills/{b.pk}", b)
     if has("production.view_workorder"):
         from apps.production.models import WorkOrder
 
-        for w in WorkOrder.objects.filter(company=company).filter(Q(number__icontains=q) | Q(lot_no__icontains=q)).order_by("-date")[:limit]:
-            add("Work order", w.number, f"lot {w.lot_no or '—'} · {w.get_status_display()}", f"/production/work-orders/{w.pk}")
+        for w in WorkOrder.objects.filter(company__in=companies).filter(Q(number__icontains=q) | Q(lot_no__icontains=q)).order_by("-date")[:limit]:
+            add("Work order", w.number, f"lot {w.lot_no or '—'} · {w.get_status_display()}", f"/production/work-orders/{w.pk}", w)
     if has("masters.view_party"):
         from apps.masters.models import Party
 
-        for p in Party.objects.filter(company=company).filter(Q(code__icontains=q) | Q(name__icontains=q) | Q(gstin__icontains=q)).order_by("name")[:limit]:
+        for p in Party.objects.filter(company__in=companies).filter(Q(code__icontains=q) | Q(name__icontains=q) | Q(gstin__icontains=q)).order_by("name")[:limit]:
             screen = "/purchase/suppliers" if p.party_type == Party.PartyType.SUPPLIER else "/masters/parties"
-            add("Supplier" if p.party_type == Party.PartyType.SUPPLIER else "Customer", f"{p.code} · {p.name}", f"{p.city} · {p.gstin or 'unregistered'}", f"{screen}?q={p.code}")
+            add("Supplier" if p.party_type == Party.PartyType.SUPPLIER else "Customer", f"{p.code} · {p.name}", f"{p.city} · {p.gstin or 'unregistered'}", f"{screen}?q={p.code}", p)
     if has("masters.view_item"):
         from apps.masters.models import Item
 
-        for it in Item.objects.filter(company=company).filter(Q(code__icontains=q) | Q(name__icontains=q) | Q(drawing_no__icontains=q)).select_related("uom").order_by("code")[:limit]:
-            add("Item", f"{it.code} · {it.name}", f"{it.get_item_type_display()} · {it.uom.code}", f"/masters/items?q={it.code}")
+        for it in Item.objects.filter(company__in=companies).filter(Q(code__icontains=q) | Q(name__icontains=q) | Q(drawing_no__icontains=q)).select_related("uom").order_by("code")[:limit]:
+            add("Item", f"{it.code} · {it.name}", f"{it.get_item_type_display()} · {it.uom.code}", f"/masters/items?q={it.code}", it)
     return Response(out[:40])

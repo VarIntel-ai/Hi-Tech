@@ -9,7 +9,7 @@ from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.context import get_companies
 from apps.core.permissions import require_perm
 
 from . import reports, services
@@ -118,7 +118,7 @@ def pending_challans(request):
     require_perm(request, "gate.view_jobworkreceipt")
     p = request.query_params
     rows = services.pending_challans(
-        get_company(request),
+        get_companies(request),
         date_from=parse_date(p.get("from", "")) or None,
         date_to=parse_date(p.get("to", "")) or None,
         party=_id(p.get("party"), "party"),
@@ -143,7 +143,7 @@ def job_work_register(request):
     require_perm(request, "gate.view_jobworkreceipt")
     p = request.query_params
     return Response(reports.job_work_register(
-        get_company(request), date_from=parse_date(p.get("from", "")) or None, date_to=parse_date(p.get("to", "")) or None,
+        get_companies(request), date_from=parse_date(p.get("from", "")) or None, date_to=parse_date(p.get("to", "")) or None,
         party=_id(p.get("party"), "party"), item=_id(p.get("item"), "item"), show=p.get("show", "all"),
     ))
 
@@ -160,6 +160,6 @@ def job_work_stock_register(request):
     end = parse_date(p.get("to", "")) or today
     if end < start:
         raise ValidationError("The 'up to' date is before the 'from' date.")
-    rows = reports.job_work_stock_register(get_company(request), date_from=start, date_to=end,
+    rows = reports.job_work_stock_register(get_companies(request), date_from=start, date_to=end,
                                            party=_id(p.get("party"), "party"), item=_id(p.get("item"), "item"))
     return Response({"from": start, "to": end, "rows": rows})

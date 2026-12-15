@@ -70,13 +70,16 @@ function remember(path: string, data: unknown) {
 export interface UnitOptions {
   /** Stay in the working unit: no other ticked units, no row's own unit (pickers, choices for an entry). */
   oneUnit?: boolean
+  /** Send this request to this ticked unit (a row from another unit, e.g. a low-stock item to order). */
+  unit?: number
 }
 
 function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}) {
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
   const units = storage.units
   let company = storage.company
-  if (units.length > 1 && !opts.oneUnit) {
+  if (opts.unit && units.includes(opts.unit)) company = opts.unit
+  else if (units.length > 1 && !opts.oneUnit) {
     const own = rowUnit(path)
     if (own && units.includes(own) && own !== company) {
       if (onEntryScreen()) onRowUnit(own) // the entry screen now works in the record's own unit

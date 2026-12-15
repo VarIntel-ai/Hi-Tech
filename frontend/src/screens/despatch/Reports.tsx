@@ -9,6 +9,7 @@ import {
   Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -74,7 +75,7 @@ export function DespatchPlanning() {
                   <Tr key={r.di_line}>
                     <Td className="whitespace-nowrap">{r.removal_at ? dateTime(r.removal_at) : <span className="text-text-sub-600">{r.unload_time || '—'}</span>}</Td>
                     <Td>{r.party_name}</Td>
-                    <Td strong>{r.di_no}</Td>
+                    <Td strong>{r.di_no}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(r.di_date)}</Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.di_qty)}</Td>
@@ -152,7 +153,7 @@ export function SchedulePerformance() {
                 const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
                 return (
                   <Tr key={`${r.party}-${r.item}`}>
-                    <Td>{r.party_name}</Td>
+                    <Td>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.scheduled_qty)}</Td>
                     <Td align="right" className="tabular-nums">{qty(r.despatched_qty)}</Td>

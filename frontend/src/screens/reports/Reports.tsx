@@ -11,6 +11,7 @@ import {
   Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -75,7 +76,7 @@ export function SalesRegister() {
                   <Td className="whitespace-nowrap" muted>{date(r.date)}</Td>
                   <Td>{r.type}</Td>
                   <Td strong className="whitespace-nowrap">
-                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link>
+                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link><UnitTag row={r} className="ml-1.5" />
                   </Td>
                   <Td>{r.party}</Td>
                   <Td muted className="font-mono text-paragraph-xs">{r.gstin}</Td>
@@ -149,7 +150,7 @@ export function Outstanding() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.party}>
-                  <Td strong>{r.party_name}</Td>
+                  <Td strong>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                   {cols.map(([k]) => (
                     <Td key={k} align="right" strong={k === 'total'} className={cn('tabular-nums', k === 'over_90' && Number(r[k]) > 0 && 'text-error-base')}>
                       {money(r[k] as string)}
@@ -211,7 +212,7 @@ export function StockSummary() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={`${r.item}-${r.location_code}`}>
-                  <Td strong>{r.item_code}</Td>
+                  <Td strong>{r.item_code}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{r.item_name}</Td>
                   <Td muted>{r.location_code}</Td>
                   <Td muted>{r.uom}</Td>

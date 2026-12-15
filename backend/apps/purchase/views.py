@@ -11,8 +11,8 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party
 
@@ -109,6 +109,7 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
+        # One unit only: picks order lines into a material receipt of the working unit.
         return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None))
 
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser])
@@ -207,7 +208,7 @@ class PurchaseBillViewSet(CreatedByMixin, CompanyScopedViewSet):
 def pending_mrn(request):
     """Authorised receipts not yet billed (legacy S7051 Pending MRN for Bill Pass)."""
     require_perm(request, "purchase.view_materialreceipt")
-    return Response(services.pending_mrn_lines(get_company(request), party=request.query_params.get("party") or None))
+    return Response(services.pending_mrn_lines(get_companies(request), party=request.query_params.get("party") or None))
 
 
 class CalcLine(serializers.Serializer):
@@ -308,7 +309,7 @@ class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     def pending_lines(self, request):
         p = request.query_params
         item = p.get("item")
-        return Response(buying.pending_indent_lines(self.get_company(), item=int(item) if str(item or "").isdigit() else None,
+        return Response(buying.pending_indent_lines(get_companies(request), item=int(item) if str(item or "").isdigit() else None,
                                                     department=p.get("department") or None))
 
     @action(detail=False, methods=["post"], url_path="make-order")
@@ -340,12 +341,21 @@ class IncomingInspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin
     search_fields = ["mrn_line__receipt__number", "mrn_line__item__code", "mrn_line__receipt__party__name", "report_no"]
 
     def get_queryset(self):
+        # Reading may cover every ticked unit; inspecting and cancelling work in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=get_company(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, IncomingInspection)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, IncomingInspection)
 
     @action(detail=False)
     def pending(self, request):
         party = request.query_params.get("party")
-        return Response(buying.pending_incoming(get_company(request), party=int(party) if str(party or "").isdigit() else None))
+        return Response(buying.pending_incoming(get_companies(request), party=int(party) if str(party or "").isdigit() else None))
 
     @action(detail=False, methods=["post"])
     def inspect(self, request):
@@ -415,6 +425,7 @@ class PurchaseReturnViewSet(CreatedByMixin, CompanyScopedViewSet):
     @action(detail=False, url_path="returnable")
     def returnable(self, request):
         """Receipt lines of a supplier that can still be returned, with what is billed."""
+        # One unit only: picks receipt lines into a purchase return of the working unit.
         company = self.get_company()
         party = request.query_params.get("party")
         if not str(party or "").isdigit():

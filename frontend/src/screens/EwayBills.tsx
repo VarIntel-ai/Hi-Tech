@@ -12,6 +12,7 @@ import type { EwayBillDoc, EwayBillLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, EwbRoute, showAnswer, type GenPhase } from '../components/EwbMotion'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
@@ -316,7 +317,7 @@ export function EwayBillList() {
     switch (k) {
       case 'ewb': return (
 <Td>
-                    <div className="whitespace-nowrap font-mono text-label-sm text-text-strong-950">{r.ewb_no || <span className="font-sans text-paragraph-sm text-text-soft-400">Not generated</span>}</div>
+                    <div className="whitespace-nowrap font-mono text-label-sm text-text-strong-950">{r.ewb_no || <span className="font-sans text-paragraph-sm text-text-soft-400">Not generated</span>}<UnitTag row={r} className="ml-1.5" /></div>
                     {r.ewb_date && <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">made {dateTime(r.ewb_date)}</div>}
                   </Td>
       )

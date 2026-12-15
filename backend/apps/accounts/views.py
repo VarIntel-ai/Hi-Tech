@@ -11,8 +11,8 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
 from apps.core.models import FinancialYear
 from apps.core.permissions import require_perm
 from apps.masters.models import Party
@@ -38,6 +38,7 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
     @action(detail=True)
     def statement(self, request, pk=None):
         """Ledger statement with running balance (debit positive)."""
+        # One unit only: a ledger is one unit's book of account (books are kept per PAN).
         account = self.get_object()
         start = parse_date(request.query_params.get("from", "")) or None
         end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
@@ -72,7 +73,13 @@ class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     search_fields = ["number", "narration"]
 
     def get_queryset(self):
-        return super().get_queryset().filter(company=get_company(self.request))
+        return super().get_queryset().filter(company__in=get_companies(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Voucher)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Voucher)
 
 
 class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
@@ -85,13 +92,18 @@ class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 
     def get_queryset(self):
         side = OpenItem.Side.PAYABLE if self.request.query_params.get("side") == "P" else OpenItem.Side.RECEIVABLE
-        qs = super().get_queryset().filter(company=get_company(self.request), side=side, is_cancelled=False)
+        qs = super().get_queryset().filter(company__in=get_companies(self.request), side=side, is_cancelled=False)
         if self.request.query_params.get("all") != "1":
             qs = qs.exclude(amount=F("settled"))
         return qs
 
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, OpenItem)
+
     @action(detail=False)
     def ageing(self, request):
+        companies = get_companies(request)
+        codes = {c.pk: c.code for c in companies} if len(companies) > 1 else None
         today = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
         buckets = [("not_due", None, 0), ("0_30", 1, 30), ("31_60", 31, 60), ("61_90", 61, 90), ("over_90", 91, None)]
         result = {}
@@ -99,6 +111,8 @@ class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
             row = result.setdefault(
                 item.party_id, {"party": item.party_id, "party_name": item.party.name, **{b[0]: Decimal(0) for b in buckets}, "total": Decimal(0)}
             )
+            if codes:
+                row.update(_unit=item.company_id, _unit_code=codes[item.company_id])
             days = (today - item.due_date).days
             for key, low, high in buckets:
                 if (low is None and days <= 0) or (low is not None and days >= low and (high is None or days <= high)):
@@ -184,6 +198,7 @@ def _item_row(i):
 @api_view(["GET"])
 def party_bills(request):
     """Open bills of the party behind a ledger (?ledger=) or a party (?party=), both sides, for adjusting."""
+    # One unit only: picks bills into a voucher or adjustment of the working unit.
     require_perm(request, "accounts.view_openitem")
     company = get_company(request)
     party = None
@@ -203,6 +218,7 @@ def party_bills(request):
 @api_view(["GET"])
 def books(request):
     """Cash and bank ledgers, with today's balance."""
+    # One unit only: cash and bank books are books of account, kept per PAN.
     require_perm(request, "accounts.view_voucher")
     company = get_company(request)
     qs = LedgerAccount.objects.filter(company=company, is_active=True).filter(
@@ -220,7 +236,16 @@ class AdjustmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
     filterset_fields = ["party", "side", "is_cancelled"]
 
     def get_queryset(self):
+        # Reading may cover every ticked unit; cancelling works in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=get_company(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Adjustment)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Adjustment)
 
     def create(self, request):
         require_perm(request, "accounts.add_adjustment")
@@ -248,6 +273,8 @@ class AdjustmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
 
 
 # ---------------------------------------------------------------- books of account
+# One unit only for everything below: books of account (trial balance, P&L, balance sheet, day book, bank
+# reconciliation, Tally export) are kept per PAN, and the financial year is the working unit's.
 
 
 def _period(request):

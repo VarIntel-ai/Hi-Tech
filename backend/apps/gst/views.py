@@ -4,13 +4,13 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
-from apps.core.context import get_company
+from apps.core.context import get_companies, get_company
 from apps.core.permissions import require_perm
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import ValidationError
 
-from apps.core.base import CompanyScopedViewSet
+from apps.core.base import CompanyScopedViewSet, with_units
 from apps.masters.models import Party
 from apps.sales.models import SalesInvoice
 
@@ -80,10 +80,18 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     search_fields = ["irn", "ewb_no", "invoice__number", "note__number", "invoice__bill_name"]
 
     def get_queryset(self):
-        company = get_company(self.request)
+        # Reading may cover every ticked unit; retrying, e-way bills and cancelling work in the one unit.
+        reading = self.request.method in ("GET", "HEAD", "OPTIONS")
+        company = get_companies(self.request) if reading else get_company(self.request)
         if self.request.query_params.get("ends_today") and self.action == "list":
             return services.ewb_ending_today(company)[0].select_related("invoice", "note")
-        return super().get_queryset().filter(company=company)
+        return super().get_queryset().filter(**({"company__in": company} if reading else {"company": company}))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, EInvoice)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, EInvoice)
 
     @action(detail=True, methods=["post"])
     def retry(self, request, pk=None):
@@ -166,6 +174,7 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     @action(detail=False)
     def candidates(self, request):
         """Posted bills and notes without an IRN, for the direct and recorded routes."""
+        # One unit only: picks a document to get an IRN for in the working unit (GSTIN-specific).
         from . import new_einvoice
 
         return Response(new_einvoice.candidates(get_company(request), request.query_params.get("search", "").strip()))
@@ -236,7 +245,7 @@ class EwayBillViewSet(CompanyScopedViewSet):
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.request.query_params.get("ends_today") and self.action == "list":
-            return queryset.filter(pk__in=services.ewb_ending_today(self.get_company())[1].values("pk"))
+            return queryset.filter(pk__in=services.ewb_ending_today(get_companies(self.request))[1].values("pk"))
         return queryset
 
     def perform_create(self, serializer):
@@ -251,6 +260,7 @@ class EwayBillViewSet(CompanyScopedViewSet):
     @action(detail=False)
     def prefill(self, request):
         """Part A filled in from a posted invoice (?invoice=), purchase return (?purchase_return=) or a party (?party=)."""
+        # One unit only: fills a new e-way bill of the working unit.
         company = self.get_company()
         p = request.query_params
         if p.get("invoice"):
@@ -320,6 +330,7 @@ class EwayBillViewSet(CompanyScopedViewSet):
 @api_view(["GET"])
 def gstr1_view(request):
     require_perm(request, "sales.view_salesinvoice")
+    # One unit only: GSTR-1 is filed per GSTIN.
     company = get_company(request)
     today = timezone.localdate()
     try:

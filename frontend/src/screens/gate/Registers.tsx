@@ -8,6 +8,7 @@ import type { Item, Location, Party } from '../../api/types'
 import { Lookup } from '../../components/Lookup'
 import { Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function csv(name: string, head: string[], rows: (string | number | null | undefined)[][]) {
   const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`
@@ -97,7 +98,7 @@ export function JobWorkRegister() {
                   <Tr key={`${r.receipt_id}-${r.item}-${i}`}>
                     {i === 0 && (
                       <>
-                        <Td rowSpan={list.length} className="whitespace-nowrap align-top"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link><br /><span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
+                        <Td rowSpan={list.length} className="whitespace-nowrap align-top"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /><br /><span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
                         <Td rowSpan={list.length} className="align-top">{r.party_name}</Td>
                         <Td rowSpan={list.length} className="align-top">{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{date(r.f57_date)}</span></Td>
                         <Td rowSpan={list.length} className="align-top">{r.item_code}<br /><span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
@@ -171,7 +172,7 @@ export function JobWorkStockRegister() {
                   <tr><Td colSpan={8} className="bg-primary-alpha-10 text-paragraph-sm"><span className="font-medium">Party {list[0].party_code}</span> <span className="text-text-sub-600">{list[0].party_name}</span></Td></tr>
                   {list.map((r) => (
                     <Tr key={r.item}>
-                      <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td><Td muted>{r.uom}</Td>
+                      <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span><UnitTag row={r} className="ml-1.5" /></Td><Td muted>{r.uom}</Td>
                       {cols.map((c) => <Td key={c} align="right" strong={c === 'closing'} className="tabular-nums">{qty(r[c] as string)}</Td>)}
                       <Td align="right" className="tabular-nums">{money(r.closing_value)}</Td>
                     </Tr>
@@ -230,7 +231,7 @@ export function DailyStockRegister() {
               {rows.map((r) => (
                 <Fragment key={`${r.item}-${r.location}`}>
                   <tr><Td colSpan={5} className="bg-primary-alpha-10 text-paragraph-sm">
-                    <span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name} · store {r.location_code} · {r.uom}</span>
+                    <span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name} · store {r.location_code} · {r.uom}</span><UnitTag row={r} className="ml-1.5" />
                   </Td></tr>
                   {r.days.map((d) => (
                     <Tr key={d.date}>

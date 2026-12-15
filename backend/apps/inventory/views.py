@@ -5,9 +5,18 @@ from rest_framework import serializers
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from apps.core.context import get_company
+from apps.core.context import get_companies, get_company
 
 from .models import StockMovement
+
+
+def _unit_codes(companies):
+    """Company id -> code when several units are read, so rows can say whose they are; None for one unit."""
+    return {c.pk: c.code for c in companies} if len(companies) > 1 else None
+
+
+def _unit(codes, company_id):
+    return {"_unit": company_id, "_unit_code": codes[company_id]} if codes else {}
 
 
 @api_view(["GET"])
@@ -16,21 +25,23 @@ def stock_summary(request):
     from apps.core.permissions import require_perm
 
     require_perm(request, "inventory.view_stockmovement")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = _unit_codes(companies)
     upto = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
-    qs = StockMovement.objects.filter(company=company, date__lte=upto)
+    qs = StockMovement.objects.filter(company__in=companies, date__lte=upto)
     if request.query_params.get("location"):
         qs = qs.filter(location_id=request.query_params["location"])
     if request.query_params.get("item"):
         qs = qs.filter(item_id=request.query_params["item"])
     rows = (
-        qs.values("item_id", "item__code", "item__name", "item__uom__code", "location_id", "location__code")
+        qs.values("company_id", "item_id", "item__code", "item__name", "item__uom__code", "location_id", "location__code")
         .annotate(total_in=Sum("qty_in"), total_out=Sum("qty_out"), balance=Sum(F("qty_in") - F("qty_out")))
         .order_by("item__code", "location__code")
     )
     return Response(
         [
             {
+                **_unit(codes, r["company_id"]),
                 "item": r["item_id"],
                 "item_code": r["item__code"],
                 "item_name": r["item__name"],
@@ -104,14 +115,15 @@ from .serializers import ItemMergeSerializer, StockIssueSerializer  # noqa: E402
 def daily_stock_register(request):
     """Day by day opening, receipts, issues and closing of each item in a store (legacy Daily Stock Register)."""
     require_perm(request, "inventory.view_stockmovement")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = _unit_codes(companies)
     p = request.query_params
     today = timezone.localdate()
     start = parse_date(p.get("from", "")) or today.replace(day=1)
     end = parse_date(p.get("to", "")) or today
     if end < start or (end - start).days > 366:
         raise ValidationError("Choose a period of up to one year.")
-    qs = StockMovement.objects.filter(company=company, date__lte=end)
+    qs = StockMovement.objects.filter(company__in=companies, date__lte=end)
     for key in ("location", "item"):
         if p.get(key):
             if not str(p[key]).isdigit():
@@ -130,7 +142,7 @@ def daily_stock_register(request):
     keys = set(by_key) | {k for k, v in opening.items() if v}
     info = {
         (r["item_id"], r["location_id"]): r
-        for r in qs.values("item_id", "location_id", "item__code", "item__name", "item__uom__code", "location__code").distinct()
+        for r in qs.values("item_id", "location_id", "item__code", "item__name", "item__uom__code", "location__code", "company_id").distinct()
     }
     out = []
     for key in sorted(keys, key=lambda k: (info[k]["item__code"], info[k]["location__code"])):
@@ -142,6 +154,7 @@ def daily_stock_register(request):
             rows.append({"date": r["date"], "opening": str(start_bal), "qty_in": str(r["qin"]), "qty_out": str(r["qout"]), "closing": str(balance)})
         meta = info[key]
         out.append({
+            **_unit(codes, meta["company_id"]),
             "item": key[0], "item_code": meta["item__code"], "item_name": meta["item__name"], "uom": meta["item__uom__code"],
             "location": key[1], "location_code": meta["location__code"], "opening": str(opening[key]),
             "qty_in": str(sum((r["qin"] for r in by_key[key]), Decimal(0))), "qty_out": str(sum((r["qout"] for r in by_key[key]), Decimal(0))),
@@ -154,14 +167,16 @@ def daily_stock_register(request):
 def stock_ledger(request):
     """Every movement of one item in the period, with a running balance and the document behind it."""
     require_perm(request, "inventory.view_stockmovement")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = _unit_codes(companies)
     p = request.query_params
     if not str(p.get("item", "")).isdigit():
         raise ValidationError({"item": "Choose an item."})
     today = timezone.localdate()
     start = parse_date(p.get("from", "")) or today.replace(day=1)
     end = parse_date(p.get("to", "")) or today
-    qs = StockMovement.objects.filter(company=company, item_id=p["item"], date__lte=end)
+    # An item belongs to one unit, so this is that unit's ledger whichever units are ticked.
+    qs = StockMovement.objects.filter(company__in=companies, item_id=p["item"], date__lte=end)
     if str(p.get("location", "")).isdigit():
         qs = qs.filter(location_id=p["location"])
     balance = qs.filter(date__lt=start).aggregate(q=Sum(F("qty_in") - F("qty_out")))["q"] or Decimal(0)
@@ -169,7 +184,7 @@ def stock_ledger(request):
     rows = []
     for m in qs.filter(date__gte=start).select_related("location").order_by("date", "id")[:5000]:
         balance = balance + m.qty_in - m.qty_out
-        rows.append({"id": m.pk, "date": m.date, "location_code": m.location.code, "reference": m.reference,
+        rows.append({**_unit(codes, m.company_id), "id": m.pk, "date": m.date, "location_code": m.location.code, "reference": m.reference,
                      "qty_in": str(m.qty_in), "qty_out": str(m.qty_out), "balance": str(balance)})
     return Response({"from": start, "to": end, "opening": str(opening), "closing": str(balance), "rows": rows})
 

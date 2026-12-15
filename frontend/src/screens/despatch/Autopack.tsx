@@ -11,6 +11,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, money, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { UnitTag } from '../../components/UnitTag'
 
 function useBillable(partyId: number | null, enabled = true) {
   return useQuery({
@@ -35,7 +36,7 @@ function LineTable({ rows, picked, toggle, toggleAll, showParty }: {
         {rows.map((r) => (
           <Tr key={r.id} selected={picked.has(r.id)} onClick={() => toggle(r.id)}>
             <Td onClick={(e) => e.stopPropagation()}><Checkbox label="" checked={picked.has(r.id)} onChange={() => toggle(r.id)} /></Td>
-            <Td className="whitespace-nowrap"><span className="font-medium">{r.packing_number}</span><div className="text-paragraph-xs text-text-sub-600">{date(r.packing_date)}</div></Td>
+            <Td className="whitespace-nowrap"><span className="font-medium">{r.packing_number}</span><UnitTag row={r} className="ml-1.5" /><div className="text-paragraph-xs text-text-sub-600">{date(r.packing_date)}</div></Td>
             {showParty && <Td>{r.party_name}</Td>}
             <Td muted>{r.location_code}</Td>
             <Td className="whitespace-nowrap">{r.order_number}{r.di_no && <div className="text-paragraph-xs text-text-sub-600">DI {r.di_no}</div>}</Td>
@@ -179,7 +180,7 @@ export function PackingExpire() {
             <tbody>
               {(history.data ?? []).map((h) => (
                 <Tr key={h.id}>
-                  <Td>{h.packing_number} <span className="text-paragraph-xs text-text-sub-600">{date(h.packing_date)}</span></Td>
+                  <Td>{h.packing_number}<UnitTag row={h} className="ml-1.5" /> <span className="text-paragraph-xs text-text-sub-600">{date(h.packing_date)}</span></Td>
                   <Td>{h.party_name}</Td>
                   <Td><span className="font-medium">{h.item_code}</span> <span className="text-text-sub-600">{h.item_name}</span></Td>
                   <Td align="right" className="tabular-nums">{qty(h.qty)}</Td>

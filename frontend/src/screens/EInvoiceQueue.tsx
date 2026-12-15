@@ -1,6 +1,7 @@
 import { NewEinvoiceMenu } from './EInvoiceNew'
 import { ShareMenu } from '../components/ShareMenu'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -93,7 +94,7 @@ export function EInvoiceQueue() {
     switch (k) {
       case 'document': return (
 <Td>
-                    <div className="whitespace-nowrap text-label-sm text-text-strong-950">{r.document_number}</div>
+                    <div className="whitespace-nowrap text-label-sm text-text-strong-950">{r.document_number}<UnitTag row={r} className="ml-1.5" /></div>
                     <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">{date(r.document_date)} · {r.document_type === 'invoice' ? 'Invoice' : r.document_type === 'note' ? 'Note' : 'Typed by hand'}{r.recorded ? ' · IRN from portal' : ''}</div>
                   </Td>
       )

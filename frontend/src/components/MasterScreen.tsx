@@ -4,11 +4,12 @@ import { api, qs, type Page } from '../api/client'
 import type { State } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
+import { UnitTag } from './UnitTag'
 import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
 import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { MENU } from '../menu'
 import {
-  Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
+  Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Modal, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
   TextInput, Th, Tr, useDebounced, useParamState,
 } from './ui'
 
@@ -62,8 +63,13 @@ function permName(perm: string, action: string) {
   return `${app}.${action}_${model}`
 }
 
+// A record (or a new one) to open once the screen has switched to its unit; outside React state, because switching
+// units redraws the whole screen.
+let openAfterSwitch: { endpoint: string; id: number | 'new' } | null = null
+
 export function MasterScreen<T extends { id: number }>({ config }: { config: MasterConfig<T> }) {
-  const { can } = useSession()
+  const { can, company, units, setWorkingUnit } = useSession()
+  const [askUnit, setAskUnit] = useState(false)
   const queryClient = useQueryClient()
   const states = useStates()
   const [search, setSearch] = useParamState('q')
@@ -82,6 +88,17 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
+  useEffect(() => {
+    const p = openAfterSwitch
+    if (!p || p.endpoint !== config.endpoint || !list.data) return
+    openAfterSwitch = null
+    if (p.id === 'new') open(null)
+    else {
+      const row = list.data.results.find((r) => r.id === p.id)
+      if (row) open(row)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.data, config.endpoint])
 
   const save = useMutation({
     mutationFn: (form: Record<string, any>) =>
@@ -117,6 +134,14 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const canDelete = can(permName(config.perm, 'delete'))
 
   function open(row: T | null) {
+    // With several units ticked, another unit's record is opened in its own unit, so its pickers offer that unit's
+    // choices and saving goes there.
+    const unit = row ? (row as { _unit?: unknown })._unit : undefined
+    if (row && typeof unit === 'number' && unit !== company?.id) {
+      openAfterSwitch = { endpoint: config.endpoint, id: row.id }
+      setWorkingUnit(unit)
+      return
+    }
     save.reset()
     remove.reset()
     setEditing(row ? { ...(row as Record<string, any>) } : { ...config.blank })
@@ -147,12 +172,32 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
           }}
         />
         {canAdd && (
-          <Button tone="primary" icon={RiAddLine} onClick={() => open(null)}>
+          <Button tone="primary" icon={RiAddLine} onClick={() => (units.length > 1 ? setAskUnit(true) : open(null))}>
             Add
           </Button>
         )}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {askUnit && (
+        <Modal title="Which unit is this for?" description="You have several units ticked. A new record belongs to one of them." onClose={() => setAskUnit(false)}>
+          <div className="space-y-2">
+            {units.map((u) => (
+              <button key={u.id} type="button"
+                onClick={() => {
+                  setAskUnit(false)
+                  if (u.id === company?.id) open(null)
+                  else { openAfterSwitch = { endpoint: config.endpoint, id: 'new' }; setWorkingUnit(u.id) }
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-label-sm text-text-strong-950">{u.name}</span>
+                  <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {u.gstin || '—'}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
       <div className={cn('grid items-start gap-6', editing && 'xl:grid-cols-[minmax(0,1fr)_480px]')}>
         <Card flush bodyClassName="p-2">
           <Table>
@@ -170,7 +215,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
                 <Tr key={row.id} selected={editing?.id === row.id} onClick={() => open(row)}>
                   {config.columns.map((c, j) => (
                     <Td key={c.label} align={c.align} strong={c.strong ?? j === 0} className="whitespace-nowrap">
-                      {c.render(row)}
+                      {j === 0 ? <span className="inline-flex items-center gap-1.5">{c.render(row)}<UnitTag row={row} /></span> : c.render(row)}
                     </Td>
                   ))}
                 </Tr>

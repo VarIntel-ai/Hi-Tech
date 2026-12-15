@@ -8,6 +8,7 @@ import type { Item, Party, PendingChallanRow } from '../../api/types'
 import { Lookup } from '../../components/Lookup'
 import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
 import { date, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function exportCsv(rows: PendingChallanRow[]) {
   const cols: (keyof PendingChallanRow)[] = ['party_code', 'party_name', 'item_code', 'item_name', 'receipt_number', 'receipt_date', 'f57_no', 'f57_date', 'challan_no', 'challan_date', 'po_no', 'received_qty', 'dispatched_qty', 'rejected_qty', 'balance_qty', 'age_days']
@@ -117,7 +118,7 @@ function ItemGroup({ label, list, sum }: { label: string; list: PendingChallanRo
         const overdue = r.age_days > 300 && Number(r.balance_qty) > 0
         return (
           <Tr key={`${r.receipt_id}-${r.item}`}>
-            <Td className="whitespace-nowrap"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link> <span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
+            <Td className="whitespace-nowrap"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /> <span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
             <Td>{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{date(r.f57_date)}</span></Td>
             <Td>{r.po_no}</Td>
             <Td>{r.challan_no} <span className="text-paragraph-xs text-text-sub-600">{date(r.challan_date)}</span></Td>

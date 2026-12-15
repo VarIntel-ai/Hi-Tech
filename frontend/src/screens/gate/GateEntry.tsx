@@ -15,6 +15,7 @@ import {
 } from '../../components/ui'
 import { CopiesDialog, useCopies } from './Copies'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 export const ENTRY_TYPES: { value: GateEntryType; label: string }[] = [
   { value: 'PUR', label: 'Purchase' },
@@ -94,7 +95,7 @@ export function GateEntryList() {
             <tbody>
               {(list.data?.results ?? []).map((g) => (
                 <Tr key={g.id} onClick={() => navigate(`/gate/entries/${g.id}`)}>
-                  <Td strong>{g.number}</Td>
+                  <Td strong>{g.number}<UnitTag row={g} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap" muted>{dateTime(g.entry_at)}</Td>
                   <Td>{g.entry_type_display}</Td>
                   <Td>{g.party_name}</Td>

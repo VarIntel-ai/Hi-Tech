@@ -15,6 +15,7 @@ import {
 } from '../../components/ui'
 import { date, qty, today } from '../../format'
 import type { Bom, BomLine, CheckSheet, InspectionParameter, Machine, Operator, QualitySettings, Reason, Shift } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 // ---------------------------------------------------------------- simple masters
 
@@ -154,7 +155,7 @@ export function BomList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/production/boms/${r.id}`)}>
-                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{r.location_code}</Td>
                   <Td align="right">{r.rev_no}</Td>
                   <Td className="whitespace-nowrap">{date(r.rev_date)}</Td>
@@ -298,7 +299,7 @@ export function CheckSheetList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/production/check-sheets/${r.id}`)}>
-                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
+                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td align="right">{r.rev_no}</Td><Td>{date(r.rev_date)}</Td>
                   <Td muted>{r.parameters.map((p) => p.parameter).join(', ')}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display} /></Td>

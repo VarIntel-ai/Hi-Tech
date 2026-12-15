@@ -14,6 +14,7 @@ import {
   Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { CopiesDialog, useCopies } from './Copies'
+import { NewItemDialog } from './NewItemDialog'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
 
@@ -142,6 +143,8 @@ export function GateEntryEditor() {
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
   const [itemSearch, setItemSearch] = useState<number | null>(null)
+  // "Add new item": material that isn't in the item master yet
+  const [newItemOpen, setNewItemOpen] = useState(false)
   const [copiesOpen, setCopiesOpen] = useState(false)
   // photos ticked on a new entry, attached right after its first save
   const [pendingCopies, setPendingCopies] = useState<number[]>([])
@@ -183,6 +186,12 @@ export function GateEntryEditor() {
     } else {
       set({ lines: form.lines.filter((l) => l.order_line !== row.order_line) })
     }
+  }
+  /** Adds an item that isn't on an order (picked in the search, or just made with "Add new item"). */
+  function addFreeItem(rec: Item) {
+    setForm((f) => (f.lines.some((l) => !l.order_line && l.item === rec.id) ? f : {
+      ...f, lines: [...f.lines, { item: rec.id, item_code: rec.code, item_name: rec.name, order_line: null, challan_qty: '' }],
+    }))
   }
   function setLineQty(match: (l: GateEntryLine) => boolean, value: string) {
     set({ lines: form.lines.map((l) => (match(l) ? { ...l, challan_qty: value } : l)) })
@@ -388,14 +397,13 @@ export function GateEntryEditor() {
                 <div className="flex flex-wrap items-center gap-3 border-t border-stroke-soft-200 px-3 pb-2 pt-4">
                   <span className="text-label-sm text-text-sub-600">Search item (not on an order):</span>
                   <div className="w-full max-w-[420px] sm:w-[420px]">
-                    <Lookup<Item> endpoint="/masters/items/" value={itemSearch} display={(r) => `${r.code} - ${r.name}`} aria-label="Search item"
+                    <Lookup<Item> endpoint="/masters/items/" params={{ is_active: 'true' }} value={itemSearch} display={(r) => `${r.code} - ${r.name}`} aria-label="Search item"
                       onChange={(iid, rec) => {
                         setItemSearch(null)
-                        if (iid && rec && !freeLines.some((l) => l.item === iid)) {
-                          set({ lines: [...form.lines, { item: iid, item_code: rec.code, item_name: rec.name, order_line: null, challan_qty: '' }] })
-                        }
+                        if (iid && rec) addFreeItem(rec)
                       }} />
                   </div>
+                  <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => setNewItemOpen(true)}>Add new item</Button>
                 </div>
               )}
             </>
@@ -418,6 +426,14 @@ export function GateEntryEditor() {
       )}
       {copiesOpen && g && (
         <CopiesDialog entry={g.id} entryNumber={g.number} legacy={g.has_legacy_bill_copy} canEdit={status !== 'X' && can('gate.change_gateentry')} onClose={() => setCopiesOpen(false)} />
+      )}
+      {newItemOpen && (
+        <NewItemDialog onClose={() => setNewItemOpen(false)}
+          onCreated={(item) => {
+            setNewItemOpen(false)
+            addFreeItem(item)
+            setNotice(`${item.code} - ${item.name} added to the lines. Enter its challan quantity.`)
+          }} />
       )}
       {cancelling && <ReasonDialog title="Cancel this gate entry?" busy={cancel.isPending} onClose={() => setCancelling(false)} onSubmit={(r) => cancel.mutate(r)} />}
     </div>

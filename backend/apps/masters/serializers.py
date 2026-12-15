@@ -134,6 +134,21 @@ class PlantSerializer(CompanyScopedSerializer):
     def validate_gstin(self, value):
         return (value or "").strip().upper()
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # The customer's plan limits how many active plants there are, across all its companies.
+        active = attrs.get("is_active", True if self.instance is None else self.instance.is_active)
+        if active and (self.instance is None or not self.instance.is_active):
+            from django.core.exceptions import ValidationError as ModelError
+
+            from apps.core import platform
+
+            try:
+                platform.check_room("plants", "is_active" if self.instance is not None else "code")
+            except ModelError as exc:
+                raise serializers.ValidationError(exc.message_dict)
+        return attrs
+
     def get_seller_gstin(self, obj):
         return obj.gstin or obj.company.gstin
 
@@ -164,6 +179,22 @@ class ItemSerializer(CompanyScopedSerializer):
             "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
             "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "is_active",
         ]
+
+    def validate(self, attrs):
+        """A user limited to some item types may only make items of those types: otherwise the new item would
+        vanish from their own lists the moment it is saved. Checked on the type the item will really have, so
+        leaving the type out (the model's default) is no way around it."""
+        from apps.core.limits import membership
+
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        m = membership(request) if request is not None and self.context.get("company") is not None else None
+        if m and m.item_types and (self.instance is None or "item_type" in attrs):
+            value = attrs.get("item_type", Item._meta.get_field("item_type").get_default())
+            if value not in m.item_types:
+                allowed = ", ".join(dict(Item.ItemType.choices).get(t, t) for t in m.item_types)
+                raise serializers.ValidationError({"item_type": f"You can only add items of these types: {allowed}."})
+        return attrs
 
 
 class PartyAddressSerializer(serializers.ModelSerializer):

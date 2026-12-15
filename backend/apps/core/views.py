@@ -85,9 +85,58 @@ class CompanyViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.
         return super().get_queryset().filter(pk__in=user_companies(self.request.user).values("pk"))
 
     def perform_create(self, serializer):
-        instance = serializer.save()
-        instance.memberships.get_or_create(user=self.request.user)
-        audit.record("CREATE", instance, request=self.request, changes=audit.snapshot(instance))
+        """A new company of this customer: within the plan's limit (checked by the serializer), with its starter data
+        (year, series, units, HSN, stores) copied from one of the customer's companies the user works in."""
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError as ApiError
+
+        from . import platform
+
+        source_id = serializer.validated_data.pop("copy_from", None)
+        mine = user_companies(self.request.user)
+        source = mine.filter(pk=source_id).first() if source_id else None
+        if source_id and source is None:
+            raise ApiError({"copy_from": "Pick one of your own companies to copy from."})
+        with transaction.atomic():
+            instance = serializer.save()
+            instance.memberships.get_or_create(user=self.request.user)
+            audit.record("CREATE", instance, request=self.request, changes=audit.snapshot(instance))
+            self.starter = platform.copy_starter_data(source, instance, user=self.request.user, request=self.request) if source else None
+
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        response.data["starter_data"] = getattr(self, "starter", None)
+        return response
+
+    @action(detail=False, methods=["get", "put"])
+    def limits(self, request):
+        """How many companies, plants and users the customer's plan allows, and how many are in use.
+        Only Varintel (superusers) may change the limits."""
+        from rest_framework.exceptions import PermissionDenied
+        from rest_framework.exceptions import ValidationError as ApiError
+
+        from . import platform
+        from .models import PlatformLimits
+
+        if request.method == "PUT":
+            if not request.user.is_superuser:
+                raise PermissionDenied("Only Varintel can change the plan's limits.")
+            limits = PlatformLimits.get()
+            before = audit.snapshot(limits) if limits.pk else {}
+            for kind, (field, _) in platform.KINDS.items():
+                if field in request.data:
+                    try:
+                        value = int(request.data[field] or 0)
+                    except (TypeError, ValueError):
+                        raise ApiError({field: "Enter a whole number (0 = no limit)."})
+                    if value < 0:
+                        raise ApiError({field: "Enter 0 or more (0 = no limit)."})
+                    setattr(limits, field, value)
+            if "note" in request.data:
+                limits.note = str(request.data["note"] or "")[:200]
+            limits.save()
+            audit.record("UPDATE", limits, request=request, changes=audit.diff(before, audit.snapshot(limits)))
+        return Response(platform.usage())
 
     def perform_update(self, serializer):
         before = audit.snapshot(serializer.instance)

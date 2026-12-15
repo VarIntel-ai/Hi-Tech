@@ -38,6 +38,8 @@ export interface Company {
   round_off_invoice: boolean
   is_active: boolean
   financial_years: FinancialYear[]
+  /** Whether e-invoices for this GSTIN can reach the portal: own / main login, missing, or not needed (test mode). */
+  einvoice_login?: 'own' | 'main' | 'missing' | 'not_needed'
 }
 
 export interface User {

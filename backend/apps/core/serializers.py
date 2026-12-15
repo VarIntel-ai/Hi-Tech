@@ -20,6 +20,10 @@ class FinancialYearSerializer(CompanyScopedSerializer):
 class CompanySerializer(serializers.ModelSerializer):
     state_name = serializers.CharField(source="state.name", read_only=True)
     financial_years = FinancialYearSerializer(many=True, read_only=True)
+    # Whether e-invoices for this GSTIN can reach the portal: own / main / missing / not_needed.
+    einvoice_login = serializers.SerializerMethodField()
+    # Adding a company: the company (of this customer) whose year, series, units, HSN and stores it starts with.
+    copy_from = serializers.IntegerField(write_only=True, required=False, allow_null=True)
 
     class Meta:
         model = Company
@@ -27,15 +31,54 @@ class CompanySerializer(serializers.ModelSerializer):
         # Written only through /home/layout/, so saving the company settings never overwrites the favourites.
         read_only_fields = ["home_layout"]
 
+    def get_einvoice_login(self, obj):
+        from apps.gst.logins import irp_login_status
+
+        return irp_login_status(obj.gstin)
+
+    def validate_code(self, value):
+        return (value or "").strip().upper()
+
+    def validate_pan(self, value):
+        return (value or "").strip().upper()
+
+    def validate_gstin(self, value):
+        return (value or "").strip().upper()
+
     def validate(self, attrs):
-        instance = Company(**{**({f.name: getattr(self.instance, f.name) for f in Company._meta.concrete_fields} if self.instance else {}), **attrs})
         from django.core.exceptions import ValidationError
 
+        from . import platform
+
+        if self.instance is not None:
+            attrs.pop("copy_from", None)
+        data = {k: v for k, v in attrs.items() if k != "copy_from"}
+        instance = Company(**{**({f.name: getattr(self.instance, f.name) for f in Company._meta.concrete_fields} if self.instance else {}), **data})
         try:
             instance.clean()
+            if self.instance is None:
+                self._check_new(instance)
+            # Switching a company back on takes a place in the plan, like adding one.
+            if self.instance is None and instance.is_active or (self.instance is not None and not self.instance.is_active and instance.is_active):
+                platform.check_room("companies", "is_active" if self.instance is not None else "non_field_errors")
         except ValidationError as exc:
             raise serializers.ValidationError(exc.message_dict)
         return attrs
+
+    @staticmethod
+    def _check_new(company):
+        """A new company is a new business, so it has its own PAN. Another place of a business that is already set up
+        (same PAN) is added as a plant of that company instead."""
+        from django.core.exceptions import ValidationError
+
+        if not company.pan:
+            raise ValidationError({"pan": "Enter the PAN. Each company is one business with its own PAN."})
+        if company.gstin and company.gstin[2:12] != company.pan:
+            raise ValidationError({"gstin": "This GSTIN belongs to another PAN. Check the PAN and GSTIN."})
+        same = Company.objects.filter(pan=company.pan, is_active=True).first()
+        if same is not None:
+            raise ValidationError({"pan": f"{same.code} - {same.name} already has this PAN. Add this place as a plant of "
+                                          f"{same.code} (Plant Master) instead of a new company."})
 
 
 class NumberSeriesSerializer(CompanyScopedSerializer):

@@ -26,6 +26,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 
+from .logins import irp_login, missing_message
 from .providers import EwbResult, IrnResult, Provider, ProviderError
 
 log = logging.getLogger(__name__)
@@ -158,15 +159,10 @@ class SandboxProvider(Provider):
         token = None if force else cache.get(key)
         if token:
             return token
-        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
-        username = own.get("username") or settings.SANDBOX_IRP_USERNAME
-        password = own.get("password") or settings.SANDBOX_IRP_PASSWORD
-        if not username or not password:
-            raise ProviderError(
-                f"The e-invoice portal API login is not set up for {gstin}. Create an API user for this GSTIN on the "
-                "e-invoice portal (linked to Quicko/Sandbox as GSP) and set SANDBOX_IRP_USERNAME / SANDBOX_IRP_PASSWORD, "
-                "or add it to SANDBOX_IRP_CREDENTIALS for a plant with its own GSTIN."
-            )
+        login = irp_login(gstin)
+        if login is None:
+            raise ProviderError(missing_message(gstin))
+        username, password = login
         body = {"username": username, "password": password, "gstin": gstin}
         path = f"/gst/compliance/e-invoice/tax-payer/authenticate?force={'true' if force else 'false'}"
         try:

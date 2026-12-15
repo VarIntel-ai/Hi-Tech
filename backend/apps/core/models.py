@@ -300,6 +300,31 @@ class AuditLog(models.Model):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.user} {self.action} {self.model} {self.object_repr}"
 
 
+class PlatformLimits(models.Model):
+    """What Varintel allows this customer: how many companies, plants and users (0 = no limit).
+
+    Each customer runs its own copy of the app, so these limits are the customer's account: one row for the whole
+    copy, set by Varintel (superusers) only. Lowering a limit never removes anything; it only stops new additions.
+    """
+
+    max_companies = models.PositiveIntegerField(default=0, help_text="Active companies (one per PAN); 0 = no limit")
+    max_plants = models.PositiveIntegerField(default=0, help_text="Active plants across all companies; 0 = no limit")
+    max_users = models.PositiveIntegerField(default=0, help_text="Active users, not counting Varintel's superusers; 0 = no limit")
+    note = models.CharField(max_length=200, blank=True, help_text="Plan or agreement these limits come from")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "platform limits"
+        verbose_name_plural = "platform limits"
+
+    def __str__(self):
+        return "Platform limits"
+
+    @classmethod
+    def get(cls):
+        return cls.objects.order_by("pk").first() or cls()
+
+
 def _branding_path(instance, filename):
     # A new name for every picture: the logo's address (and so the browser's cached copy) changes with each upload.
     return f"branding/logo-{uuid.uuid4().hex}{Path(filename).suffix.lower()}"

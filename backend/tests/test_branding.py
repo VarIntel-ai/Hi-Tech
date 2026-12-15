@@ -12,6 +12,8 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from django.db import IntegrityError, transaction
+
 from apps.core.models import AuditLog, Branding, Company
 
 URL = "/api/branding/"
@@ -70,13 +72,18 @@ class BrandingTests(TestCase):
 
     def test_a_new_logo_replaces_the_old_file_and_remove_clears_it(self):
         admin = self.client_for(self.admin)
-        admin.put(URL, {"logo": SimpleUploadedFile("a.png", png())}, format="multipart")
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.put(URL, {"logo": SimpleUploadedFile("a.png", png())}, format="multipart")
         first = Branding.get().logo.name
         storage = Branding.get().logo.storage
-        admin.put(URL, {"logo": SimpleUploadedFile("b.png", png())}, format="multipart")
-        self.assertFalse(storage.exists(first) and first != Branding.get().logo.name)
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.put(URL, {"logo": SimpleUploadedFile("b.png", png())}, format="multipart")
         second = Branding.get().logo.name
-        res = admin.put(URL, {"remove_logo": "1"}, format="multipart")
+        self.assertNotEqual(first, second)
+        self.assertFalse(storage.exists(first))
+        self.assertTrue(storage.exists(second))
+        with self.captureOnCommitCallbacks(execute=True):
+            res = admin.put(URL, {"remove_logo": "1"}, format="multipart")
         self.assertIsNone(res.data["logo"])
         self.assertFalse(storage.exists(second))
         self.assertEqual(self.client_for().get(URL + "logo/").status_code, 404)
@@ -94,3 +101,12 @@ class BrandingTests(TestCase):
         self.assertEqual(self.client_for().put(URL, {"name": "X"}, format="multipart").status_code, 401)
         self.assertEqual(self.client_for(self.clerk).put(URL, {"name": "X"}, format="multipart").status_code, 403)
         self.assertEqual(Branding.get().name, "")
+
+    def test_there_is_only_ever_one_row_and_each_save_lands_on_it(self):
+        admin = self.client_for(self.admin)
+        admin.put(URL, {"name": "First"}, format="multipart")
+        admin.put(URL, {"name": "Second"}, format="multipart")
+        self.assertEqual(Branding.objects.count(), 1)
+        self.assertEqual(self.client_for().get(URL).data["name"], "Second")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Branding.objects.create(pk=2, name="Another")

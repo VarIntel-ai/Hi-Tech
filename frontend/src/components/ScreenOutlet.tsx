@@ -1,0 +1,66 @@
+/**
+ * Where the open screen is drawn, inside the frame. Typing the address of a screen you have no rights to shows a
+ * notice instead of the screen; a screen that fails shows the reason instead of blanking the whole app; a new screen
+ * opens at the top of the page.
+ */
+import { RiLock2Line } from '@remixicon/react'
+import { Component, useLayoutEffect, type ReactNode } from 'react'
+import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
+import { useSession } from '../auth/session'
+import { findMenuItem } from '../menu'
+
+export function ScreenOutlet() {
+  const outlet = useOutlet()
+  const location = useLocation()
+  const { can } = useSession()
+  const hit = findMenuItem(location.pathname)
+  useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
+  if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
+  return <ScreenErrorBoundary resetKey={location.key}>{outlet}</ScreenErrorBoundary>
+}
+
+/** If one screen fails, show the reason there instead of blanking the whole app. */
+class ScreenErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null; key: string }> {
+  state = { error: null as Error | null, key: this.props.resetKey }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  static getDerivedStateFromProps(props: { resetKey: string }, state: { key: string }) {
+    return props.resetKey !== state.key ? { error: null, key: props.resetKey } : null
+  }
+  componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    console.error('Screen crashed:', error, info.componentStack)
+  }
+  render() {
+    const { error } = this.state
+    if (!error) return this.props.children
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl bg-bg-white-0 p-6 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
+        <div className="text-label-md text-text-strong-950">This screen could not be shown</div>
+        <p className="mt-1 text-paragraph-sm text-text-sub-600">Please send a screenshot of this message to the developer. Other screens still work.</p>
+        <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-bg-weak-50 p-3 font-mono text-paragraph-xs text-error-base">{String(error?.message || error)}</pre>
+        <div className="mt-4 flex gap-2">
+          <button type="button" onClick={() => this.setState({ error: null })} className="rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white">Try again</button>
+          <button type="button" onClick={() => window.location.reload()} className="rounded-lg px-3 py-1.5 text-label-sm text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">Reload page</button>
+        </div>
+      </div>
+    )
+  }
+}
+
+function NoAccess({ label }: { label: string }) {
+  const navigate = useNavigate()
+  return (
+    <div className="mx-auto mt-16 max-w-md rounded-2xl bg-bg-white-0 p-8 text-center shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
+      <RiLock2Line className="mx-auto size-10 text-text-soft-400" />
+      <h1 className="mt-4 text-title-h6 text-text-strong-950">You don't have access to this screen</h1>
+      <p className="mt-2 text-paragraph-sm text-text-sub-600">
+        "{label}" is not in your rights. Ask your administrator to give you access in Users &amp; Rights.
+      </p>
+      <button type="button" onClick={() => navigate('/')}
+        className="mt-6 rounded-lg bg-primary-base px-4 py-2 text-label-sm text-static-white transition hover:bg-primary-darker">
+        Go to Home
+      </button>
+    </div>
+  )
+}

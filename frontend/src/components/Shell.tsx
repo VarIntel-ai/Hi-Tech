@@ -1,11 +1,11 @@
 import {
-  RiBuilding2Line, RiLockPasswordLine, RiUserSettingsLine,
+  RiApps2Line, RiBuilding2Line, RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
   RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line,
 } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import * as Dropdown from '../alignui/dropdown'
 import { api } from '../api/client'
 import { useSession } from '../auth/session'
@@ -14,6 +14,7 @@ import { useTheme, type ThemeMode } from '../theme'
 import { FactoryBackdrop } from '../screens/auth/Backdrop'
 import { ChangePasswordForm } from '../screens/auth/Login'
 import { HeaderSearch } from '../screens/home/search'
+import { ScreenOutlet } from './ScreenOutlet'
 import { Card, cn, Modal, Notice } from './ui'
 
 function initials(text: string) {
@@ -73,6 +74,16 @@ export function Shell() {
   // Close the phone menu after navigating.
   useEffect(() => { setMenuOpen(false) }, [location.pathname])
 
+  // The module the menu shows. It follows the open screen when the address changes, and the person's own pick
+  // (a module button, or a module icon while the menu is hidden) otherwise. Kept here so hiding and showing the
+  // menu does not lose it.
+  const [picked, setPicked] = useState(() => localStorage.getItem('erp.module') ?? '')
+  useEffect(() => {
+    const hit = findMenuItem(location.pathname)
+    if (hit) setPicked(hit.module.label)
+  }, [location.pathname])
+  useEffect(() => { localStorage.setItem('erp.module', picked) }, [picked])
+
   return (
     <div className="shell-themed app-frame min-h-screen">
       <header className="app-chrome app-header no-print fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 px-3 lg:gap-3">
@@ -90,6 +101,10 @@ export function Shell() {
         </div>
         <HeaderSearch className="mx-auto min-w-0 max-w-[560px] flex-1" />
         <CompanySwitcher />
+        <NavLink to="/apps" title="All apps" aria-label="All apps"
+          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
+          <RiApps2Line className="size-5" />
+        </NavLink>
         <UserMenu glass={glass} onToggleGlass={toggleGlass} />
       </header>
 
@@ -111,8 +126,8 @@ export function Shell() {
           </button>
         </div>
         {collapsed
-          ? <><div className="hidden min-h-0 flex-1 lg:flex"><Rail onOpen={() => setCollapsed(false)} /></div><div className="flex min-h-0 flex-1 flex-col lg:hidden"><Navigation /></div></>
-          : <Navigation />}
+          ? <><div className="hidden min-h-0 flex-1 lg:flex"><Rail onPick={(m) => { setPicked(m); setCollapsed(false) }} /></div><div className="flex min-h-0 flex-1 flex-col lg:hidden"><Navigation picked={picked} onPick={setPicked} /></div></>
+          : <Navigation picked={picked} onPick={setPicked} />}
       </aside>
 
       {/* the screen: one card on the same surface as the header and menu */}
@@ -120,7 +135,7 @@ export function Shell() {
         <div className="shell-work relative mx-2 mb-2 lg:ml-0">
           <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
           <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            {company ? <Outlet key={company.id} /> : <NoCompany />}
+            {company ? <ScreenOutlet key={company.id} /> : <NoCompany />}
           </main>
         </div>
       </div>
@@ -129,7 +144,7 @@ export function Shell() {
 }
 
 /** The menu shrunk to icons: Home, then one icon per module. Picking a module opens the menu on it. */
-function Rail({ onOpen }: { onOpen: () => void }) {
+function Rail({ onPick }: { onPick: (module: string) => void }) {
   const modules = useModules()
   const location = useLocation()
   const active = findMenuItem(location.pathname)?.module.label
@@ -141,7 +156,7 @@ function Rail({ onOpen }: { onOpen: () => void }) {
       <div className="my-1 h-px w-8 bg-stroke-soft-200" />
       {modules.map((m) => (
         <button key={m.label} type="button" title={m.label} aria-label={m.label}
-          onClick={() => { localStorage.setItem('erp.module', m.label); onOpen() }}
+          onClick={() => onPick(m.label)}
           className={cn('rail-btn', m.label === active && 'is-on')}>
           <m.icon className="size-5" />
         </button>
@@ -215,24 +230,21 @@ function TreeItem({ item }: { item: MenuItem }) {
 /**
  * Sidebar laid out like the old CMC ERP V5: the module buttons sit at the bottom;
  * the module you pick shows its screens above them as a tree with sections that open
- * and close (+ / –). Opening a screen from search or a tab switches to its module.
+ * and close (+ / –). Opening a screen from the search switches to its module.
  */
-function Navigation() {
+function Navigation({ picked, onPick }: { picked: string; onPick: (module: string) => void }) {
   const modules = useModules()
   const location = useLocation()
-  const [picked, setPicked] = useState(() => localStorage.getItem('erp.module') ?? '')
   // Sections start closed (+), like the old program; the one holding the open screen unfolds by itself.
   const [opened, setOpened] = useState<string[]>(() => readJson<string[]>('erp.openSections', []))
 
   useEffect(() => {
     const hit = findMenuItem(location.pathname)
     if (!hit) return
-    setPicked(hit.module.label)
     const sec = hit.module.sections.find((x) => x.items.includes(hit.item))
     const id = sec && `${hit.module.label}/${sec.label}`
     if (id) setOpened((o) => (o.includes(id) ? o : [...o, id]))
   }, [location.pathname])
-  useEffect(() => { localStorage.setItem('erp.module', picked) }, [picked])
   useEffect(() => { localStorage.setItem('erp.openSections', JSON.stringify(opened)) }, [opened])
 
   const current = modules.find((m) => m.label === picked) ?? modules[0]
@@ -285,7 +297,7 @@ function Navigation() {
             <button
               key={m.label}
               type="button"
-              onClick={() => setPicked(m.label)}
+              onClick={() => onPick(m.label)}
               aria-pressed={selected}
               className={cn('side-module', selected && 'is-selected')}
             >

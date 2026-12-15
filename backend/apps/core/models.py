@@ -314,10 +314,19 @@ class Branding(models.Model):
     class Meta:
         verbose_name = "branding"
         verbose_name_plural = "branding"
+        # Only ever one row, number 1: the database refuses a second.
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="branding_single_row")]
 
     def __str__(self):
         return self.name or "Branding"
 
     @classmethod
     def get(cls):
-        return cls.objects.order_by("pk").first() or cls()
+        """For reading: the row, or an unsaved empty one."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @classmethod
+    def for_update(cls):
+        """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
+        cls.objects.get_or_create(pk=1)
+        return cls.objects.select_for_update().get(pk=1)

@@ -39,34 +39,39 @@ def _data(b):
 @permission_classes([permissions.AllowAny])
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def branding(request):
-    b = Branding.get()
     if request.method == "GET":
-        return Response(_data(b))
+        return Response(_data(Branding.get()))
     if not (request.user and request.user.is_authenticated):
         raise NotAuthenticated()
     require_perm(request, "core.change_company")
-    before = {"name": b.name, "logo": b.logo.name if b.logo else ""}
-    if "name" in request.data:
-        b.name = str(request.data.get("name") or "").strip()[:60]
     upload = request.FILES.get("logo")
     remove = str(request.data.get("remove_logo") or "").lower() in ("1", "true", "yes")
+    kind = None
+    if upload is not None:
+        if upload.size > MAX_LOGO:
+            raise ValidationError({"logo": "The logo must be 1 MB or smaller."})
+        kind = _sniff(upload.read(16))
+        upload.seek(0)
+        if kind is None:
+            raise ValidationError({"logo": "Use a PNG, JPG or WebP picture."})
     with transaction.atomic():
+        # Locked: two people saving at once change the one row in turn, each on top of the other's change.
+        b = Branding.for_update()
+        before = {"name": b.name, "logo": b.logo.name if b.logo else ""}
+        if "name" in request.data:
+            b.name = str(request.data.get("name") or "").strip()[:60]
         old = b.logo.name if b.logo else ""
         if upload is not None:
-            if upload.size > MAX_LOGO:
-                raise ValidationError({"logo": "The logo must be 1 MB or smaller."})
-            kind = _sniff(upload.read(16))
-            upload.seek(0)
-            if kind is None:
-                raise ValidationError({"logo": "Use a PNG, JPG or WebP picture."})
             b.logo.save(f"logo{kind[1]}", upload, save=False)
         elif remove:
             b.logo = ""
         b.save()
         new = b.logo.name if b.logo else ""
-        if old and old != new:
-            b.logo.storage.delete(old)
         audit.record("UPDATE", b, request=request, changes={"before": before, "after": {"name": b.name, "logo": new}})
+        if old and old != new:
+            # the old picture goes only once the change is saved
+            storage = b.logo.storage
+            transaction.on_commit(lambda: storage.delete(old))
     return Response(_data(b))
 
 

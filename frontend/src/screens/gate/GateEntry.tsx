@@ -273,7 +273,7 @@ export function GateEntryEditor() {
     queryFn: async () => isPurchase
       ? (await api<{ po_line: number; order: number; order_number: string; order_date: string; item: number; item_code: string; item_name: string; ordered_qty: string; balance_qty: string; rate: string; discount_pct: string; open_ended: boolean }[]>(`/purchase/orders/pending-lines/?party=${form.party}&on=${entryAt.slice(0, 10)}`))
         .map((r): PendingOrderLine => ({ ...r, order_line: 0, customer_po_no: '' }))
-      : api<PendingOrderLine[]>(`/sales/orders/pending-lines/?party=${form.party}`),
+      : api<PendingOrderLine[]>(`/sales/orders/pending-lines/?party=${form.party}&all=1`),
     enabled: Boolean(form.party) && editable,
   })
 
@@ -315,7 +315,12 @@ export function GateEntryEditor() {
   /** A searched item that is on an open order is offered as that order line first, so the entry stays linked to the
    *  order; the guard can still say it isn't on an order (CMC allows free items). */
   function pickSearchedItem(rec: Item) {
-    const rows = (pending.data ?? []).filter((r) => r.item === rec.id && !byOrderLine.has(rowKey(r)))
+    if (!pending.isSuccess) {
+      // Not known yet whether the item is on an order: don't add it as a free line on a guess.
+      setNotice(pending.isError ? "The party's order lines could not be loaded. Reload the page, then search the item again." : "The party's order lines are still loading. Search the item again in a moment.")
+      return
+    }
+    const rows = pending.data.filter((r) => r.item === rec.id && !byOrderLine.has(rowKey(r)))
     if (rows.length === 1) {
       // Only one order line fits: it is ticked at once (the guard can untick it above if it isn't right).
       toggleOrderLine(rows[0], true)

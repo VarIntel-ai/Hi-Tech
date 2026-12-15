@@ -127,6 +127,17 @@ class GateLineRegisterTests(GateFlowTests):
         with self.assertRaises(ValidationError):
             ser.save(company=self.company, created_by=None)
 
+    def test_gate_lists_invoiced_out_lines_of_open_orders(self):
+        ol = self.order_lines[self.plate.pk]
+        ol.qty = 10
+        ol.save()
+        from unittest import mock
+        with mock.patch.object(type(ol), "invoiced_qty", return_value=10):
+            plain = self.client.get(f"/api/sales/orders/pending-lines/?party={self.party.pk}").data
+            gate = self.client.get(f"/api/sales/orders/pending-lines/?party={self.party.pk}&all=1").data
+        self.assertNotIn(ol.pk, [r["order_line"] for r in plain])
+        self.assertIn(ol.pk, [r["order_line"] for r in gate])
+
     def test_closed_customer_order_cannot_be_picked_but_job_work_has_no_qty_limit(self):
         ol = self.order_lines[self.plate.pk]
         res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "999999")}, format="json")

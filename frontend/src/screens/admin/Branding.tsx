@@ -18,6 +18,17 @@ async function save(data: FormData) {
 }
 
 export function BrandingScreen() {
+  return (
+    <div className="mx-auto max-w-[720px]">
+      <PageHeader title="Group Branding" icon={RiPaletteLine}
+        description="Your group's name and logo, shown at the top left of every screen, for every unit." />
+      <BrandingCard />
+    </div>
+  )
+}
+
+/** The logo and group name card; also shown in Company Setup. Its own buttons save it, apart from any form around it. */
+export function BrandingCard() {
   const { can } = useSession()
   const branding = useBranding()
   const qc = useQueryClient()
@@ -47,10 +58,7 @@ export function BrandingScreen() {
 
   const logo = branding.data?.logo
   return (
-    <div className="mx-auto max-w-[720px]">
-      <PageHeader title="Group Branding" icon={RiPaletteLine}
-        description="Your group's name and logo, shown at the top left of every screen, for every unit." />
-      <Card title="Name and logo">
+      <Card title="Group logo and name" description="Shown at the top left of every screen, for every unit">
         <div className="space-y-5 p-5">
           <ErrorBanner error={error} />
           {saved && <Notice tone="success">Saved. Everyone sees it the next time a screen opens.</Notice>}
@@ -71,7 +79,8 @@ export function BrandingScreen() {
             </div>
           </div>
           <Field label="Group name" hint="Empty: the header shows the unit's own name.">
-            <TextInput value={name} onChange={setName} maxLength={60} disabled={!may} placeholder="e.g. Hi-Tech Group" />
+            <TextInput value={name} onChange={setName} maxLength={60} disabled={!may} placeholder="e.g. Hi-Tech Group"
+              onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} />
           </Field>
           {may ? (
             <div className="flex justify-end">
@@ -80,6 +89,5 @@ export function BrandingScreen() {
           ) : <Notice>Only someone who may change the company settings can change these.</Notice>}
         </div>
       </Card>
-    </div>
   )
 }

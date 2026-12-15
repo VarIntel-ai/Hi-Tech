@@ -1,5 +1,5 @@
 import {
-  RiApps2Line, RiBuilding2Line, RiLockPasswordLine, RiUserSettingsLine,
+  RiApps2Line, RiBuilding2Line, RiSubtractLine, RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
   RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line,
 } from '@remixicon/react'
@@ -55,7 +55,7 @@ function GroupMark() {
  * search, or open a screen in a new browser tab.
  */
 export function Shell() {
-  const { company, user } = useSession()
+  const { company, units, user } = useSession()
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   // Hiding the menu is remembered on this computer.
@@ -101,11 +101,16 @@ export function Shell() {
         </div>
         <HeaderSearch className="mx-auto min-w-0 max-w-[560px] flex-1" />
         <CompanySwitcher />
+        <button type="button" onClick={toggleGlass} aria-pressed={glass}
+          title={glass ? 'Solid look' : 'See-through look'} aria-label={glass ? 'Make the header and menu solid' : 'Make the header and menu see-through'}
+          className={cn('glass-btn', glass && 'is-on')}>
+          <RiContrastDrop2Line className="size-[18px]" />
+        </button>
         <NavLink to="/apps" title="All apps" aria-label="All apps"
           className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
           <RiApps2Line className="size-5" />
         </NavLink>
-        <UserMenu glass={glass} onToggleGlass={toggleGlass} />
+        <UserMenu />
       </header>
 
       {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
@@ -135,7 +140,7 @@ export function Shell() {
         <div className="shell-work relative mx-2 mb-2 lg:ml-0">
           <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
           <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            {company ? <ScreenOutlet key={company.id} /> : <NoCompany />}
+            {company ? <ScreenOutlet key={`${company.id}:${units.map((u) => u.id).join(',')}`} /> : <NoCompany />}
           </main>
         </div>
       </div>
@@ -312,46 +317,83 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
   )
 }
 
+/** Tick one, several or all units. Lists and reports show the ticked units together; new entries are made in one. */
 function CompanySwitcher() {
-  const { company, companies, switchCompany } = useSession()
-  const fy = company?.financial_years[0]?.name
+  const { company, companies, units, pickUnits, switchCompany } = useSession()
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<number[]>([])
+  const all = companies.length > 1 && units.length === companies.length
+  const label = units.length > 1 ? (all ? 'All units' : `${units.length} units`) : company?.name ?? 'No unit'
+  const title = units.length > 1 ? units.map((u) => u.name).join(', ') : company ? `${company.name} · GSTIN ${company.gstin || '—'}` : undefined
   const trigger = (
-    <button type="button" disabled={companies.length < 2}
-      title={company ? `${company.name} · GSTIN ${company.gstin || '—'}${fy ? ` · FY ${fy}` : ''}` : undefined}
+    <button type="button" disabled={companies.length < 2} title={title}
       className="flex h-9 min-w-0 max-w-[240px] items-center gap-2 rounded-xl bg-bg-white-0 px-2.5 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 disabled:hover:bg-bg-white-0">
       <RiBuilding2Line className="size-4 shrink-0 text-text-sub-600" />
-      <span className="hidden min-w-0 flex-1 sm:block">
-        <span className="block truncate text-label-sm text-text-strong-950">{company?.name ?? 'No unit'}</span>
-      </span>
+      <span className="hidden min-w-0 flex-1 truncate text-label-sm text-text-strong-950 sm:block">{label}</span>
       {companies.length > 1 && <RiExpandUpDownLine className="size-4 shrink-0 text-text-sub-600" />}
     </button>
   )
   if (companies.length < 2) return <div className="min-w-0 shrink">{trigger}</div>
+  const toggle = (id: number) => setDraft((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]))
+  const draftAll = draft.length === companies.length
+  const apply = () => {
+    setOpen(false)
+    if (draft.length === 1) switchCompany(draft[0]!)
+    else pickUnits(draft)
+  }
   return (
     <div className="min-w-0 shrink">
-      <Dropdown.Root>
+      <Dropdown.Root open={open} onOpenChange={(o) => { setOpen(o); if (o) setDraft(units.map((u) => u.id)) }}>
         <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
-        <Dropdown.Content align="end" className="w-[280px]">
-          <Dropdown.Label>Switch unit</Dropdown.Label>
+        <Dropdown.Content align="end" className="w-[300px]">
+          <Dropdown.Label>Units to show</Dropdown.Label>
+          <Dropdown.Item onSelect={(e) => { e.preventDefault(); setDraft(draftAll ? [company?.id ?? companies[0]!.id] : companies.map((c) => c.id)) }}>
+            <Tick on={draftAll} partly={draft.length > 0 && !draftAll} />
+            <span className="flex-1">All units</span>
+            <span className="text-paragraph-xs text-text-soft-400">{companies.length}</span>
+          </Dropdown.Item>
+          <Dropdown.Separator />
           {companies.map((c) => (
-            <Dropdown.Item key={c.id} onSelect={() => switchCompany(c.id)}>
-              <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-bg-weak-50 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
-                {initials(c.code)}
-              </div>
+            <Dropdown.Item key={c.id} onSelect={(e) => { e.preventDefault(); toggle(c.id) }}>
+              <Tick on={draft.includes(c.id)} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{c.name}</span>
                 <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {c.gstin || '—'}</span>
               </span>
-              {c.id === company?.id && <Dropdown.ItemIcon as={RiCheckLine} className="text-primary-base" />}
+              <button type="button" title={`Show only ${c.name}`}
+                onClick={(e) => { e.stopPropagation(); setOpen(false); switchCompany(c.id) }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="rounded-md px-1.5 py-0.5 text-paragraph-xs text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950">
+                Only
+              </button>
             </Dropdown.Item>
           ))}
+          <Dropdown.Separator />
+          <div className="flex items-center gap-2 px-2 pb-1 pt-1.5">
+            <p className="flex-1 text-paragraph-xs text-text-sub-600">
+              {draft.length ? (draft.length > 1 ? 'Lists and reports show these together.' : 'One unit.') : 'Tick at least one unit.'}
+            </p>
+            <button type="button" disabled={!draft.length} onClick={apply}
+              className="rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white transition hover:bg-primary-darker disabled:opacity-40">
+              Show
+            </button>
+          </div>
         </Dropdown.Content>
       </Dropdown.Root>
     </div>
   )
 }
 
-function UserMenu({ glass, onToggleGlass }: { glass: boolean; onToggleGlass: () => void }) {
+function Tick({ on, partly }: { on: boolean; partly?: boolean }) {
+  return (
+    <span aria-hidden className={cn('flex size-4 shrink-0 items-center justify-center rounded ring-1 ring-inset',
+      on || partly ? 'bg-primary-base text-static-white ring-primary-base' : 'bg-bg-white-0 ring-stroke-sub-300')}>
+      {on ? <RiCheckLine className="size-3.5" /> : partly ? <RiSubtractLine className="size-3.5" /> : null}
+    </span>
+  )
+}
+
+function UserMenu() {
   const { user, logout, can } = useSession()
   const { mode, setMode } = useTheme()
   const navigate = useNavigate()
@@ -402,11 +444,6 @@ function UserMenu({ glass, onToggleGlass }: { glass: boolean; onToggleGlass: () 
             {mode === t.value && <Dropdown.ItemIcon as={RiCheckLine} className="text-primary-base" />}
           </Dropdown.Item>
         ))}
-        <Dropdown.Item onSelect={(e) => { e.preventDefault(); onToggleGlass() }}>
-          <Dropdown.ItemIcon as={RiContrastDrop2Line} />
-          <span className="flex-1">See-through header and menu</span>
-          {glass && <Dropdown.ItemIcon as={RiCheckLine} className="text-primary-base" />}
-        </Dropdown.Item>
         <Dropdown.Separator />
         <Dropdown.Item onSelect={() => void logout()}>
           <Dropdown.ItemIcon as={RiLogoutBoxRLine} />

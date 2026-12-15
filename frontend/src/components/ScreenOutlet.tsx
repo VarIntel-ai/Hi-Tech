@@ -3,19 +3,25 @@
  * notice instead of the screen; a screen that fails shows the reason instead of blanking the whole app; a new screen
  * opens at the top of the page.
  */
-import { RiLock2Line } from '@remixicon/react'
-import { Component, useLayoutEffect, type ReactNode } from 'react'
+import { RiBuilding2Line, RiLock2Line } from '@remixicon/react'
+import { Component, useLayoutEffect, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { useSession } from '../auth/session'
 import { findMenuItem } from '../menu'
 
+// The new entry whose unit was chosen. Outside React state: choosing another unit redraws the whole screen.
+let chosenFor: string | null = null
+const isNewEntry = (path: string) => /\/new(\/|$)/.test(path)
+
 export function ScreenOutlet() {
   const outlet = useOutlet()
   const location = useLocation()
-  const { can } = useSession()
+  const { can, units } = useSession()
   const hit = findMenuItem(location.pathname)
   useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
+  // With several units ticked, a new entry first asks which unit it is for: a bill or a challan belongs to one.
+  if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) return <WhichUnit forKey={location.key} />
   // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.
   return <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
 }
@@ -62,6 +68,34 @@ function NoAccess({ label }: { label: string }) {
         className="mt-6 rounded-lg bg-primary-base px-4 py-2 text-label-sm text-static-white transition hover:bg-primary-darker">
         Go to Home
       </button>
+    </div>
+  )
+}
+
+function WhichUnit({ forKey }: { forKey: string }) {
+  const { units, company, setWorkingUnit } = useSession()
+  const [, redraw] = useState(0)
+  const pick = (id: number) => {
+    chosenFor = forKey
+    if (id === company?.id) redraw((n) => n + 1)
+    else setWorkingUnit(id)
+  }
+  return (
+    <div className="mx-auto mt-16 max-w-md rounded-2xl bg-bg-white-0 p-8 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
+      <RiBuilding2Line className="mx-auto size-10 text-text-soft-400" />
+      <h1 className="mt-4 text-center text-title-h6 text-text-strong-950">Which unit is this for?</h1>
+      <p className="mt-2 text-center text-paragraph-sm text-text-sub-600">You have several units ticked. A new entry belongs to one of them.</p>
+      <div className="mt-6 space-y-2">
+        {units.map((u) => (
+          <button key={u.id} type="button" onClick={() => pick(u.id)}
+            className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 hover:ring-stroke-sub-300">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-label-sm text-text-strong-950">{u.name}</span>
+              <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {u.gstin || '—'}</span>
+            </span>
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

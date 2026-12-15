@@ -1,5 +1,6 @@
 const TOKEN_KEY = 'erp.token'
 const COMPANY_KEY = 'erp.company'
+const UNITS_KEY = 'erp.units'
 
 export const storage = {
   get token() {
@@ -17,6 +18,27 @@ export const storage = {
     if (value) localStorage.setItem(COMPANY_KEY, String(value))
     else localStorage.removeItem(COMPANY_KEY)
   },
+  /** The units ticked in the header (always including the working unit); empty = just the working unit. */
+  get units(): number[] {
+    try {
+      const v = JSON.parse(localStorage.getItem(UNITS_KEY) ?? '[]')
+      return Array.isArray(v) ? v.filter((n) => Number.isInteger(n)) : []
+    } catch {
+      return []
+    }
+  },
+  set units(value: number[]) {
+    if (value.length > 1) localStorage.setItem(UNITS_KEY, JSON.stringify(value))
+    else localStorage.removeItem(UNITS_KEY)
+  },
+}
+
+/** Reading only: the other ticked units go along so a list or report can show them together. Writing stays in one. */
+function unitHeaders(headers: Headers, method = 'GET') {
+  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
+  if (storage.company) headers.set('X-Company', String(storage.company))
+  const units = storage.units
+  if (units.length > 1 && method.toUpperCase() === 'GET') headers.set('X-Companies', units.join(','))
 }
 
 /** Error from the API, with field errors when the server sent them. */
@@ -80,8 +102,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers, init.method)
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -103,8 +124,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 /** Fetch a file with the session headers, as a blob. */
 export async function fetchFile(path: string): Promise<Blob> {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.blob()
@@ -112,8 +132,7 @@ export async function fetchFile(path: string): Promise<Blob> {
 
 export async function openFile(path: string) {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
@@ -124,8 +143,7 @@ export async function openFile(path: string) {
 /** Fetch a file with the session headers and save it under `filename`. */
 export async function downloadFile(path: string, filename: string) {
   const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
+  unitHeaders(headers)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())

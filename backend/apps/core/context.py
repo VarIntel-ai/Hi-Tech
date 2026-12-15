@@ -28,3 +28,30 @@ def get_company(request):
         raise PermissionDenied("You do not have access to this company.")
     request._erp_company = company
     return company
+
+
+def get_companies(request):
+    """The units the user has ticked in the header, for screens that show several units together (reading only).
+
+    The frontend sends them in `X-Companies` ("1,2,5") next to `X-Company`, the unit the screen works in. That
+    working unit is always included. Every unit must be one the user may use; one that is not refuses the request
+    rather than being dropped quietly. Writing (POST, PUT, PATCH, DELETE) always works in the single working unit.
+    """
+    cached = getattr(request, "_erp_companies", None)
+    if cached is not None:
+        return cached
+    working = get_company(request)
+    raw = request.headers.get("X-Companies") or ""
+    if request.method not in ("GET", "HEAD", "OPTIONS") or not raw.strip():
+        request._erp_companies = [working]
+        return request._erp_companies
+    try:
+        ids = {int(part) for part in raw.split(",") if part.strip()}
+    except ValueError:
+        raise ValidationError({"detail": "X-Companies must be unit numbers separated by commas."})
+    ids.add(working.pk)
+    allowed = list(user_companies(request.user).filter(pk__in=ids).order_by("code"))
+    if len(allowed) != len(ids):
+        raise PermissionDenied("You do not have access to one of the units you picked.")
+    request._erp_companies = allowed
+    return allowed

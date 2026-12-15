@@ -18,10 +18,11 @@ export function ScreenOutlet() {
   const location = useLocation()
   const { can, units } = useSession()
   const hit = findMenuItem(location.pathname)
+  const [, redraw] = useState(0)
   useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
   // With several units ticked, a new entry first asks which unit it is for: a bill or a challan belongs to one.
-  if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) return <WhichUnit forKey={location.key} />
+  if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) return <WhichUnit forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
   // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.
   return <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
 }
@@ -72,12 +73,12 @@ function NoAccess({ label }: { label: string }) {
   )
 }
 
-function WhichUnit({ forKey }: { forKey: string }) {
+function WhichUnit({ forKey, onChosen }: { forKey: string; onChosen: () => void }) {
   const { units, company, setWorkingUnit } = useSession()
-  const [, redraw] = useState(0)
+  // The choice is kept outside React, so it survives the redraw that changing the working unit causes.
   const pick = (id: number) => {
     chosenFor = forKey
-    if (id === company?.id) redraw((n) => n + 1)
+    if (id === company?.id) onChosen()
     else setWorkingUnit(id)
   }
   return (

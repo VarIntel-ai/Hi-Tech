@@ -322,14 +322,18 @@ function CompanySwitcher() {
   const { company, companies, units, pickUnits, switchCompany } = useSession()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<number[]>([])
-  const all = companies.length > 1 && units.length === companies.length
-  const label = units.length > 1 ? (all ? 'All units' : `${units.length} units`) : company?.name ?? 'No unit'
-  const title = units.length > 1 ? units.map((u) => u.name).join(', ') : company ? `${company.name} · GSTIN ${company.gstin || '—'}` : undefined
+  // The button always names the unit the screens work in; "+1" says how many more are ticked.
+  const label = company?.name ?? 'No unit'
+  const more = units.length > 1 ? units.length - 1 : 0
+  const title = units.length > 1
+    ? `Ticked: ${units.map((u) => u.name).join(', ')}. Screens work in ${company?.name}.`
+    : company ? `${company.name} · GSTIN ${company.gstin || '—'}` : undefined
   const trigger = (
     <button type="button" disabled={companies.length < 2} title={title}
       className="flex h-9 min-w-0 max-w-[240px] items-center gap-2 rounded-xl bg-bg-white-0 px-2.5 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 disabled:hover:bg-bg-white-0">
       <RiBuilding2Line className="size-4 shrink-0 text-text-sub-600" />
       <span className="hidden min-w-0 flex-1 truncate text-label-sm text-text-strong-950 sm:block">{label}</span>
+      {more > 0 && <span className="shrink-0 rounded-full bg-primary-alpha-10 px-1.5 text-label-xs text-primary-base">+{more}</span>}
       {companies.length > 1 && <RiExpandUpDownLine className="size-4 shrink-0 text-text-sub-600" />}
     </button>
   )
@@ -371,7 +375,9 @@ function CompanySwitcher() {
           <Dropdown.Separator />
           <div className="flex items-center gap-2 px-2 pb-1 pt-1.5">
             <p className="flex-1 text-paragraph-xs text-text-sub-600">
-              {draft.length ? (draft.length > 1 ? 'Lists and reports show these together.' : 'One unit.') : 'Tick at least one unit.'}
+              {!draft.length ? 'Tick at least one unit.'
+                : draft.length > 1 ? `Lists and reports still show ${company && draft.includes(company.id) ? company.name : 'the first ticked unit'} only, for now. New entries ask which unit.`
+                : 'Screens show this unit.'}
             </p>
             <button type="button" disabled={!draft.length} onClick={apply}
               className="rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white transition hover:bg-primary-darker disabled:opacity-40">

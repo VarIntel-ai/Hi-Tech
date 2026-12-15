@@ -58,6 +58,8 @@ export function GateEntryList() {
   // From the dashboard's "loads waiting at the gate": open job work and purchase entries no receipt was made from yet.
   const [waiting, setWaiting] = useParamState('waiting')
   const [trayOpen, setTrayOpen] = useState(false)
+  // Photos waiting in the tray, not yet attached to an entry: shown as a count on the button.
+  const waitingPhotos = useCopies(undefined, can('gate.view_gateentry')).data?.length ?? 0
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
   const [from, setFrom] = useState(status || waiting ? '' : firstOfMonth())
   const [to, setTo] = useState(status || waiting ? '' : today())
@@ -70,7 +72,11 @@ export function GateEntryList() {
   return (
     <div>
       <PageHeader title="Gate inward register" code="S3002" icon={RiDoorOpenLine} description="Material arriving at the gate against challans and bills.">
-        {can('gate.view_gateentry') && <Button icon={RiInboxArchiveLine} onClick={() => setTrayOpen(true)}>Photo tray</Button>}
+        {can('gate.view_gateentry') && <Button icon={RiInboxArchiveLine} onClick={() => setTrayOpen(true)}
+          aria-label={waitingPhotos ? `Photo tray, ${waitingPhotos} waiting` : 'Photo tray'}>
+          Photo tray
+          {waitingPhotos > 0 && <span className="tray-count" key={waitingPhotos}>{waitingPhotos > 99 ? '99+' : waitingPhotos}</span>}
+        </Button>}
         {can('gate.add_gateentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/entries/new">New gate entry</ButtonLink>}
       </PageHeader>
       {trayOpen && <CopiesDialog canEdit={can('gate.change_gateentry')} onClose={() => setTrayOpen(false)} />}

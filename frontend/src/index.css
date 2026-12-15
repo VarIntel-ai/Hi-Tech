@@ -2331,3 +2331,8 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
 @keyframes plate-pulse { 0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.25); opacity: 0; } }
 @keyframes plate-spark { 0%, 100% { opacity: 0; transform: scale(.4); } 40% { opacity: 1; transform: scale(1); } 70% { opacity: 0; transform: scale(.6) translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) { .plate-clear, .plate-ring, .plate-dish, .plate-tick, .plate-spark { animation: none; } .plate-spark { opacity: 0; } }
+
+/* Photo tray button: how many photos wait to be attached */
+.tray-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 2px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; line-height: 1; color: #fff; background: var(--warning-base, #f59e0b); font-variant-numeric: tabular-nums; animation: tray-count-pop .35s cubic-bezier(.3,1.6,.5,1) both; }
+@keyframes tray-count-pop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tray-count { animation: none; } }

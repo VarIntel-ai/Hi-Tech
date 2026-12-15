@@ -8,6 +8,7 @@ import { api, qs, type Page } from '../api/client'
 import type { CustomerOrder, Item, NumberSeries, OrderLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from '../components/Lookup'
+import { UnitTag } from '../components/UnitTag'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader, Select,
   StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
@@ -22,7 +23,7 @@ export function OrderList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/sales/orders', debounced, status],
-    queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`),
+    queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -43,7 +44,7 @@ export function OrderList() {
             <tbody>
               {(list.data?.results ?? []).map((o) => (
                 <Tr key={o.id} onClick={() => navigate(`/sales/orders/${o.id}`)}>
-                  <Td strong>{o.number}</Td>
+                  <Td strong>{o.number}<UnitTag row={o} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap" muted>{date(o.date)}</Td>
                   <Td>{o.party_name}</Td>
                   <Td>{o.customer_po_no} {o.customer_po_date && <span className="text-paragraph-xs text-text-sub-600">{date(o.customer_po_date)}</span>}</Td>

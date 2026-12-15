@@ -5,7 +5,7 @@
  * users can type them in the menu search. Modules with no screens yet are hidden.
  */
 import {
-  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine, RiStarLine, RiCameraLine,
+  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine, RiStarLine, RiCameraLine, RiPaletteLine,
 } from '@remixicon/react'
 
 export interface MenuItem {
@@ -304,6 +304,7 @@ export const MODULES: MenuModule[] = [
           { code: 'S8016', label: 'Log Audit', path: '/admin/audit', icon: RiHistoryLine, perm: 'core.view_auditlog' },
           // The default home screen for everyone. Each person arranges their own from the home page.
           { code: 'FAV', label: 'Home Screen Favourites', path: '/admin/favourites', icon: RiStarLine, perm: 'core.change_company', keywords: 'favourites favorites home screen default arrange shortcuts dashboard layout' },
+          { code: 'BRAND', label: 'Group Branding', path: '/admin/branding', icon: RiPaletteLine, perm: 'core.change_company', keywords: 'logo group name brand header' },
         ],
       },
       {

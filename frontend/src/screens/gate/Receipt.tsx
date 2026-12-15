@@ -13,6 +13,7 @@ import {
   ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr, useDebounced, useParamState,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 export function ReceiptList() {
   const navigate = useNavigate()
@@ -25,7 +26,7 @@ export function ReceiptList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gate/job-work-receipts', debounced, status, from, to],
-    queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`),
+    queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -48,7 +49,7 @@ export function ReceiptList() {
             <tbody>
               {(list.data?.results ?? []).map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/gate/receipts/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.gate_entry_number}</Td><Td>{r.party_name}</Td>
+                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.gate_entry_number}</Td><Td>{r.party_name}</Td>
                   <Td>{r.f57_no || r.challan_no} {r.challan_date && <span className="text-paragraph-xs text-text-sub-600">{date(r.challan_date)}</span>}</Td>
                   <Td>{r.job_work}</Td><Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
                   <Td><StatusBadge status={r.status} label={r.status_display} /></Td>

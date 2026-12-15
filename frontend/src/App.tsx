@@ -12,6 +12,7 @@ import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './scr
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
+import { BrandingScreen } from './screens/admin/Branding'
 import { Favourites } from './screens/admin/Favourites'
 import { Landing } from './screens/home/Landing'
 import { ForcedPasswordChange } from './screens/auth/Login'
@@ -173,6 +174,7 @@ export default function App() {
         <Route path="admin/years" element={<YearsScreen />} />
         <Route path="admin/audit" element={<AuditLog />} />
         <Route path="admin/favourites" element={<Favourites />} />
+        <Route path="admin/branding" element={<BrandingScreen />} />
         <Route path="*" element={<Card title="Page not found">This screen does not exist. Use the menu on the left.</Card>} />
       </Route>
     </Routes>

@@ -6,7 +6,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -16,6 +16,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [
   { value: 'D', label: 'Draft' },
@@ -34,7 +35,7 @@ export function PurchaseBillList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/bills', debounced, status, from, to, page],
-    queryFn: () => api<Page<PurchaseBill>>(`/purchase/bills/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PurchaseBill>>(`/purchase/bills/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -58,7 +59,7 @@ export function PurchaseBillList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/bills/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number || '—'}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
                   <Td muted className="whitespace-nowrap">{r.bill_no} · {date(r.bill_date)}</Td>
@@ -386,7 +387,7 @@ export function PendingMrn() {
   const [partyId, setPartyId] = useState<number | null>(null)
   const list = useQuery({
     queryKey: ['/purchase/pending-mrn', partyId],
-    queryFn: () => api<PendingMrnLine[]>(`/purchase/pending-mrn/${qs({ party: partyId })}`),
+    queryFn: () => api<PendingMrnLine[]>(`/purchase/pending-mrn/${qs({ party: partyId })}`, { oneUnit: true }),
   })
   const rows = list.data ?? []
   const total = rows.reduce((s, r) => s + Number(r.balance_qty) * Number(r.net_rate), 0)
@@ -406,7 +407,7 @@ export function PendingMrn() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.mrn_line}>
-                  <Td strong><a className="hover:underline" href={`/purchase/receipts/${r.receipt}`} onClick={(e) => { e.preventDefault(); navigate(`/purchase/receipts/${r.receipt}`) }}>{r.receipt_number}</a></Td>
+                  <Td strong><a className="hover:underline" href={`/purchase/receipts/${r.receipt}`} onClick={(e) => { e.preventDefault(); navigate(`/purchase/receipts/${r.receipt}`) }}>{r.receipt_number}</a><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
                   <Td align="right" className={r.age_days > 30 ? 'font-medium text-warning-base' : ''}>{r.age_days}</Td>
                   <Td>{r.party_name}</Td>
@@ -416,7 +417,7 @@ export function PendingMrn() {
                   <Td align="right" strong>{qty(r.balance_qty)}</Td>
                   <Td muted>{r.uom}</Td>
                   <Td align="right" className="tabular-nums">{money(Number(r.balance_qty) * Number(r.net_rate))}</Td>
-                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={`/purchase/bills/new?party=${r.party}`}>Pass bill</ButtonLink>}</Td>
+                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={(r as { _unit?: number })._unit ? `/purchase/bills/new?party=${r.party}&unit=${(r as { _unit?: number })._unit}` : fromThisUnit(`/purchase/bills/new?party=${r.party}`)}>Pass bill</ButtonLink>}</Td>
                 </Tr>
               ))}
               {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={11} icon={RiFileList3Line}>Every receipt has been billed.</EmptyRow>}

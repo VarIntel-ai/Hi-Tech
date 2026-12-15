@@ -14,6 +14,7 @@ import {
   PageHeader, Pager, Select, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, localInput, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const daysIn = (y: number, m: number) => new Date(y, m, 0).getDate()
@@ -31,7 +32,7 @@ export function DiList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/despatch/delivery-instructions', debounced, from, to, page],
-    queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`),
+    queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -55,7 +56,7 @@ export function DiList() {
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/despatch/di/${r.id}`)}>
                   <Td strong className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
+                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td muted>{r.di_numbers.slice(0, 6).join(', ')}{r.di_numbers.length > 6 ? ` +${r.di_numbers.length - 6}` : ''}</Td>
                   <Td align="right">{r.lines.length}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
@@ -203,7 +204,7 @@ export function ScheduleList() {
   const [page, setPage] = useState(1)
   const list = useQuery({
     queryKey: ['/despatch/schedules', year, month, page],
-    queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`),
+    queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -225,7 +226,7 @@ export function ScheduleList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/despatch/schedules/${r.id}`)}>
-                  <Td strong>{r.party_name} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.party_code}</span></Td>
+                  <Td strong>{r.party_name} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.party_code}</span><UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{MONTHS[r.month - 1]} {r.year}</Td>
                   <Td muted>{date(r.schedule_date)}</Td>
                   <Td align="right">{r.lines.length}</Td>

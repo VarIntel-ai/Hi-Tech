@@ -15,6 +15,19 @@ from .models import GateEntry, JobWorkReceipt, JobWorkReceiptLine
 ZERO = Decimal(0)
 
 
+def units_of(company):
+    """Reports take one unit or the list of units ticked in the header; always a list for `company__in`."""
+    return list(company) if isinstance(company, (list, tuple)) else [company]
+
+
+def tag_unit(row, unit_id, units):
+    """With several units, a report row says whose it is."""
+    if len(units) > 1:
+        row["_unit"] = unit_id
+        row["_unit_code"] = next((u.code for u in units if u.pk == unit_id), "")
+    return row
+
+
 def _q3(value):
     return str(Decimal(value).quantize(Decimal("0.001")))
 
@@ -117,8 +130,10 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
     Older invoices without that record are matched to the oldest open challans."""
     from apps.sales.models import JobWorkReturn
 
+    # `company` may be several units (reports); parties and items each belong to one unit, so nothing mixes.
+    units = units_of(company)
     explicit = JobWorkReturn.objects.filter(
-        invoice__company=company, invoice__status=DocStatus.POSTED,
+        invoice__company__in=units, invoice__status=DocStatus.POSTED,
         receipt_line__receipt__party_id__in=party_ids, receipt_line__item_id__in=item_ids,
     )
     if as_on:
@@ -128,10 +143,10 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
     returned = defaultdict(lambda: ZERO)
     for row in explicit.values("receipt_line_id").annotate(q=Sum("qty")):
         returned[row["receipt_line_id"]] = row["q"] or ZERO
-    _less_credited(company, returned, party_ids=party_ids, item_ids=item_ids, as_on=as_on)
+    _less_credited(units, returned, party_ids=party_ids, item_ids=item_ids, as_on=as_on)
 
     implicit = SalesInvoiceLine.objects.filter(
-        invoice__company=company, invoice__status=DocStatus.POSTED, invoice__party_id__in=party_ids,
+        invoice__company__in=units, invoice__status=DocStatus.POSTED, invoice__party_id__in=party_ids,
         item_id__in=item_ids, job_work_returns__isnull=True,
     )
     if as_on:
@@ -146,7 +161,7 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
     if pending:
         by_key = defaultdict(list)
         lines = JobWorkReceiptLine.objects.filter(
-            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED,
+            receipt__company__in=units, receipt__status=JobWorkReceipt.Status.AUTHORISED,
             receipt__party_id__in=party_ids, item_id__in=item_ids,
         ).select_related("receipt").order_by("receipt__date", "receipt_id", "line_no")
         for line in lines:
@@ -170,7 +185,7 @@ def _less_credited(company, returned, *, party_ids, item_ids, as_on=None):
     from apps.sales.models import JobWorkReturn, SalesNote, SalesNoteLine
 
     notes = SalesNoteLine.objects.filter(
-        note__company=company, note__status=DocStatus.POSTED, note__note_type=SalesNote.NoteType.CREDIT,
+        note__company__in=units_of(company), note__status=DocStatus.POSTED, note__note_type=SalesNote.NoteType.CREDIT,
         note__reason=SalesNote.Reason.REJECTION, note__party_id__in=party_ids, item_id__in=item_ids,
         note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
     )
@@ -208,9 +223,10 @@ def open_challan_lines(company, party, item, *, as_on, exclude_invoice=None):
 def pending_challans(company, *, date_from=None, date_to=None, party=None, item=None, show="pending", as_on=None):
     """Party and item wise pending job work challans (legacy "F57 pending" report)."""
     as_on = as_on or timezone.localdate()
+    units = units_of(company)
     lines = (
         JobWorkReceiptLine.objects.filter(
-            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__date__lte=as_on
+            receipt__company__in=units, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__date__lte=as_on
         )
         .select_related("receipt__party", "item", "gate_line__order_line__order")
         .order_by("receipt__date", "receipt_id", "line_no")
@@ -222,7 +238,7 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
 
     keys = {(l.receipt.party_id, l.item_id) for l in lines}
     returned = (
-        returned_by_receipt_line(company, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}, as_on=as_on)
+        returned_by_receipt_line(units, party_ids={k[0] for k in keys}, item_ids={k[1] for k in keys}, as_on=as_on)
         if keys else defaultdict(lambda: ZERO)
     )
 
@@ -234,7 +250,7 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
         receipt = line.receipt
         challan_date = receipt.f57_date or receipt.challan_date or receipt.date
         order_line = line.gate_line.order_line if line.gate_line_id else None
-        rows.append({
+        rows.append(tag_unit({
             "receipt_id": receipt.pk,
             "receipt_number": receipt.number,
             "receipt_date": receipt.date,
@@ -254,7 +270,7 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
             "rejected_qty": _q3(line.rejected_qty),
             "balance_qty": _q3(balance),
             "age_days": (as_on - challan_date).days,
-        })
+        }, receipt.company_id, units))
 
     if date_from:
         rows = [r for r in rows if r["receipt_date"] >= date_from]

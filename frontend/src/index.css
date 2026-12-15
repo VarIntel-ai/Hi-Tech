@@ -998,7 +998,7 @@
 }
 
 /* the see-through menu switch (bottom of the menu) and the look it turns on: the theme fills the whole window and the
-   menu, tab bar and slim strip become frosted glass over it */
+   header and menu become frosted glass over it */
 .glass-btn { display: flex; width: 36px; height: 36px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 10px; color: var(--text-soft-400); transition: background-color 120ms ease, color 120ms ease; }
 .glass-btn:hover { color: var(--text-strong-950); background: var(--bg-weak-50); }
 .glass-btn.is-on { color: #0e6f6a; background: rgba(14, 111, 106, 0.1); }
@@ -1013,10 +1013,17 @@
     background-attachment: fixed;
   }
   html.glass-nav.dark:root body { background: radial-gradient(55% 60% at 0% 0%, rgba(21, 89, 94, 0.45) 0%, transparent 70%), #061012; background-attachment: fixed; }
-  html.glass-nav:root .app-sidebar { background: rgba(255, 255, 255, 0.42); backdrop-filter: blur(22px) saturate(1.4); border-color: rgba(255, 255, 255, 0.6); }
-  html.glass-nav.dark:root .app-sidebar { background: rgba(10, 24, 26, 0.5); border-color: rgba(255, 255, 255, 0.06); }
-  html.glass-nav:root .app-tabs { background: rgba(255, 255, 255, 0.35); border-color: rgba(255, 255, 255, 0.55); }
-  html.glass-nav.dark:root .app-tabs { background: rgba(10, 24, 26, 0.45); border-color: rgba(255, 255, 255, 0.06); }
+  html.glass-nav:root .app-chrome { background: transparent; }
+  /* home screen cards and buttons turn frosted too */
+  html.glass-nav:root .shell-work { --dash-paper: rgba(255, 255, 255, 0.55); --dash-line: rgba(255, 255, 255, 0.75); }
+  html.glass-nav.dark:root .shell-work { --dash-paper: rgba(14, 26, 28, 0.55); --dash-line: rgba(255, 255, 255, 0.07); }
+  html.glass-nav:root .shell-themed .lp-row, html.glass-nav:root .shell-themed .dash-card { background: var(--dash-paper); backdrop-filter: blur(16px) saturate(1.3); }
+  html.glass-nav:root .shell-themed .lp-new, html.glass-nav:root .shell-themed .lp-customise { background: rgba(255, 255, 255, 0.5); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75); }
+  html.glass-nav.dark:root .shell-themed .lp-new, html.glass-nav.dark:root .shell-themed .lp-customise { background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
+  html.glass-nav:root .app-header, html.glass-nav:root .app-sidebar { background: rgba(255, 255, 255, 0.42); backdrop-filter: blur(22px) saturate(1.4); }
+  html.glass-nav.dark:root .app-header, html.glass-nav.dark:root .app-sidebar { background: rgba(10, 24, 26, 0.5); }
+  html.glass-nav:root .shell-work { box-shadow: 0 8px 28px -12px rgba(14, 66, 71, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.6); }
+  html.glass-nav.dark:root .shell-work { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06); }
   /* the work area's own backdrop gives way to the one behind the whole window, so it runs on under the menu unbroken */
   html.glass-nav:root .shell-home-bg { background: transparent; }
   /* panels (lists, forms) are frosted glass: the theme and bubbles show through, fields and rows stay easy to read */
@@ -1049,14 +1056,6 @@
   html.glass-nav:root .side-avatar { color: var(--glass-ink); background: var(--glass-tint); }
   html.glass-nav:root .side-search:focus-visible, html.glass-nav:root .side-item:focus-visible, html.glass-nav:root .side-group:focus-visible,
   html.glass-nav:root .side-leaf:focus-visible, html.glass-nav:root .side-module:focus-visible { outline-color: var(--glass-ink); }
-  /* tab bar: the open tab is a frosted pill, the strip has no hard line */
-  html.glass-nav:root .app-tabs { box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5); }
-  html.glass-nav.dark:root .app-tabs { box-shadow: none; }
-  html.glass-nav:root .app-tab.is-active { background: rgba(255, 255, 255, 0.78); box-shadow: 0 1px 3px rgba(14, 66, 71, 0.08), inset 0 0 0 1px rgba(14, 66, 71, 0.07); }
-  html.glass-nav.dark:root .app-tab.is-active { background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
-  html.glass-nav:root .app-tab.is-active::before { background: #0e8f87; }
-  html.glass-nav:root .app-tab:hover:not(.is-active) { background: rgba(255, 255, 255, 0.4); }
-  html.glass-nav.dark:root .app-tab:hover:not(.is-active) { background: rgba(255, 255, 255, 0.05); }
 }
 
 /* the slim strip left when the menu is hidden */
@@ -1066,9 +1065,9 @@
 .rail-btn.is-main { color: var(--text-strong-950); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
 
 /* ------------------------------------------------ work area backdrop
-   The Hi-Tech theme of the sign-in page and launcher, behind every screen's work area (not the sidebar or tab bar): soft teal and amber clouds, the dot grid
+   The Hi-Tech theme of the sign-in page and launcher, behind every screen's work area (not the header or menu): soft teal and amber clouds, the dot grid
    and the faint gear and plating-line drawings. It fills the content column (the sidebar keeps its own white). */
-.shell-themed .shell-work { min-height: calc(100vh - 49px); }
+.shell-themed .shell-work { min-height: calc(100vh - 64px); }
 .shell-home-bg {
   position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
   background:
@@ -1089,7 +1088,7 @@
 .dark .shell-home-bg .login-decor .bd-accent { color: rgba(245, 165, 36, 0.1); }
 .shell-home-bg .bd-bubble { color: rgba(14, 111, 106, 0.3); background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.9) 0 18%, rgba(255, 255, 255, 0.25) 22%); }
 .dark .shell-home-bg .bd-bubble { color: rgba(127, 200, 194, 0.18); background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.18) 0 18%, transparent 22%); }
-/* the tab bar and search stay readable over it */
+/* rows stay readable over it */
 .shell-themed .lp-row { background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(6px); }
 .dark .shell-themed .lp-row { background: rgba(13, 26, 28, 0.86); }
 
@@ -1173,47 +1172,23 @@
   html:not(.dark) body {
     background: #F3F7F6;
   }
-  /* the sidebar lets the tint through a little */
-  html:not(.dark) .app-sidebar {
-    background: rgba(255, 255, 255, 0.72);
-    backdrop-filter: blur(18px) saturate(1.2);
-    border-color: rgba(14, 66, 71, 0.09);
-  }
 }
 
-/* ------------------------------------------------ screen tabs (components/Tabs.tsx)
-   A see-through strip above every screen; the open screen's tab is a white pill. */
-.app-tabs {
-  background: color-mix(in srgb, var(--bg-white-0) 78%, transparent);
-  backdrop-filter: blur(14px) saturate(1.2);
-}
+/* ------------------------------------------------ the frame (components/Shell.tsx)
+   Header and menu are one surface with no line between them; the screen is one raised card on it. */
+.app-chrome { background: var(--bg-white-0); }
 @media screen {
-  html:not(.dark) .app-tabs { background: rgba(243, 247, 246, 0.82); border-color: rgba(14, 66, 71, 0.09); }
+  html:not(.dark) .app-chrome { background: #f3f7f6; }
 }
-.app-tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  border-radius: 8px;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--text-sub-600);
-  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
-  user-select: none;
+.shell-work {
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.04), 0 0 0 1px var(--stroke-soft-200);
 }
-.app-tab:hover { background: color-mix(in srgb, var(--bg-white-0) 70%, transparent); color: var(--text-strong-950); }
-.app-tab.is-active {
-  background: var(--bg-white-0);
-  color: var(--text-strong-950);
-  box-shadow: 0 1px 2px rgba(10, 13, 20, 0.05), inset 0 0 0 1px var(--stroke-soft-200);
+.shell-work > .shell-home-bg { border-radius: inherit; }
+@media print {
+  .app-chrome { background: none; padding: 0 !important; }
+  .shell-work { margin: 0; border-radius: 0; box-shadow: none; }
 }
-.app-tab.is-active::before {
-  content: '';
-  width: 6px; height: 6px; border-radius: 9999px; flex: none;
-  background: var(--primary-base);
-}
-.app-tab:focus-visible { outline: 2px solid var(--primary-base); outline-offset: 1px; }
 .nav-tree { animation: nav-tree-in 0.2s ease-out; }
 @keyframes nav-tree-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .nav-tree { animation: none; } }
@@ -2337,3 +2312,27 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
 .up-item.is-refused { box-shadow: inset 0 0 0 1px rgba(208, 37, 51, 0.35); }
 .up-thumb { width: 56px; height: 56px; flex-shrink: 0; border-radius: 10px; object-fit: cover; background: var(--bg-weak-50); }
 .copy-legacy { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; font-size: 0.875rem; color: var(--text-sub-600); background: var(--bg-weak-50); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+
+/* Photo tray: nothing waiting */
+.plate-clear { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 28px 16px 30px; border-radius: 16px; text-align: center; background: var(--bg-weak-50); animation: plate-in .45s cubic-bezier(.2,.8,.2,1) both; }
+.plate-art { position: relative; width: 84px; height: 84px; margin-bottom: 10px; display: grid; place-items: center; }
+.plate-ring { position: absolute; inset: 0; border-radius: 9999px; border: 2px solid color-mix(in srgb, var(--success-base) 35%, transparent); animation: plate-pulse 2.4s ease-out infinite; }
+.plate-dish { position: absolute; inset: 12px; border-radius: 9999px; background: color-mix(in srgb, var(--success-base) 14%, var(--bg-white-0)); box-shadow: inset 0 0 0 6px color-mix(in srgb, var(--success-base) 8%, transparent); animation: plate-float 3.2s ease-in-out infinite; }
+.plate-tick { position: relative; width: 30px; height: 30px; color: var(--success-base); animation: plate-pop .5s .2s cubic-bezier(.3,1.6,.5,1) both, plate-float 3.2s ease-in-out infinite; }
+.plate-spark { position: absolute; width: 6px; height: 6px; border-radius: 9999px; background: var(--warning-base, #f59e0b); opacity: 0; animation: plate-spark 2.4s ease-in-out infinite; }
+.plate-spark.s1 { top: 4px; right: 6px; }
+.plate-spark.s2 { bottom: 10px; left: 0; animation-delay: .8s; background: var(--primary-base); }
+.plate-spark.s3 { top: 18px; left: -4px; width: 4px; height: 4px; animation-delay: 1.6s; background: var(--success-base); }
+.plate-title { font-size: 1rem; font-weight: 600; color: var(--text-strong-950); }
+.plate-sub { font-size: 0.8125rem; color: var(--text-sub-600); max-width: 340px; }
+@keyframes plate-in { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes plate-pop { from { opacity: 0; transform: scale(.3) rotate(-20deg); } to { opacity: 1; transform: none; } }
+@keyframes plate-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -4px; } }
+@keyframes plate-pulse { 0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.25); opacity: 0; } }
+@keyframes plate-spark { 0%, 100% { opacity: 0; transform: scale(.4); } 40% { opacity: 1; transform: scale(1); } 70% { opacity: 0; transform: scale(.6) translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .plate-clear, .plate-ring, .plate-dish, .plate-tick, .plate-spark { animation: none; } .plate-spark { opacity: 0; } }
+
+/* Photo tray button: how many photos wait to be attached */
+.tray-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 2px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; line-height: 1; color: #fff; background: var(--warning-base, #f59e0b); font-variant-numeric: tabular-nums; animation: tray-count-pop .35s cubic-bezier(.3,1.6,.5,1) both; }
+@keyframes tray-count-pop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tray-count { animation: none; } }

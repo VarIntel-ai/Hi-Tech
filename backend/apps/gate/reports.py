@@ -14,7 +14,7 @@ from django.utils import timezone
 from apps.sales.models import DocStatus, JobWorkReturn
 
 from .models import JobWorkReceipt, JobWorkReceiptLine
-from .services import returned_by_receipt_line
+from .services import returned_by_receipt_line, tag_unit, units_of
 
 ZERO = Decimal(0)
 
@@ -28,7 +28,7 @@ def _q2(value):
 
 
 def _lines(company, *, party=None, item=None, upto=None):
-    qs = JobWorkReceiptLine.objects.filter(receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED)
+    qs = JobWorkReceiptLine.objects.filter(receipt__company__in=units_of(company), receipt__status=JobWorkReceipt.Status.AUTHORISED)
     if upto:
         qs = qs.filter(receipt__date__lte=upto)
     if party:
@@ -48,6 +48,7 @@ def _returned(company, lines, as_on):
 def job_work_register(company, *, date_from=None, date_to=None, party=None, item=None, show="all"):
     """One row per challan line received in the period, with the invoices that sent its parts back."""
     as_on = timezone.localdate()
+    units = units_of(company)
     lines = list(_lines(company, party=party, item=item, upto=date_to))
     if date_from:
         lines = [l for l in lines if l.receipt.date >= date_from]
@@ -82,7 +83,7 @@ def job_work_register(company, *, date_from=None, date_to=None, party=None, item
             # Sent back on ordinary invoices that were not tied to a challan
             rows_out.append({"invoice_id": None, "invoice_number": "Other invoices", "invoice_date": None,
                              "qty": _q3(other), "value": _q2(other * l.rate)})
-        out.append({
+        out.append(tag_unit({
             "receipt_id": receipt.pk, "receipt_number": receipt.number, "receipt_date": receipt.date,
             "party": receipt.party_id, "party_code": receipt.party.code, "party_name": receipt.party.name,
             "f57_no": receipt.f57_no or receipt.challan_no, "f57_date": receipt.f57_date or receipt.challan_date,
@@ -92,12 +93,13 @@ def job_work_register(company, *, date_from=None, date_to=None, party=None, item
             "rate": str(l.rate), "received_value": _q2(l.value),
             "despatched_qty": _q3(sent), "balance_qty": _q3(balance), "balance_value": _q2(balance * l.rate),
             "despatches": rows_out,
-        })
+        }, receipt.company_id, units))
     return out
 
 
 def job_work_stock_register(company, *, date_from, date_to, party=None, item=None):
     """Customer and part wise movement of customer-owned parts between two dates."""
+    units = units_of(company)
     lines = list(_lines(company, party=party, item=item, upto=date_to))
     before = _returned(company, lines, date_from - timedelta(days=1))
     upto = _returned(company, lines, date_to)
@@ -106,6 +108,7 @@ def job_work_stock_register(company, *, date_from, date_to, party=None, item=Non
     for l in lines:
         key = (l.receipt.party_id, l.item_id)
         g = groups.setdefault(key, {
+            **tag_unit({}, l.receipt.company_id, units),
             "party": l.receipt.party_id, "party_code": l.receipt.party.code, "party_name": l.receipt.party.name,
             "item": l.item_id, "item_code": l.item.code, "item_name": l.item.name, "uom": l.item.uom.code,
             "opening": ZERO, "received": ZERO, "rejected": ZERO, "despatched": ZERO, "closing": ZERO, "closing_value": ZERO,

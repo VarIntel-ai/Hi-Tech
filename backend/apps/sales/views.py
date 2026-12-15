@@ -14,7 +14,7 @@ from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.context import get_companies, get_company
 from apps.core.models import State
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party, PartyAddress, PartyItem
@@ -116,6 +116,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
 
         Used by 'fill from order' on the invoice screen and by the gate entry.
         """
+        # One unit only: picks order lines into an invoice or gate entry of the working unit.
         party = request.query_params.get("party")
         lines = CustomerOrderLine.objects.filter(
             order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
@@ -356,16 +357,18 @@ def preview_totals(company, data):
 def sales_register(request):
     """Posted invoices and notes for a period, with tax break-up (legacy sales register)."""
     require_perm(request, "sales.view_salesinvoice")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = {c.pk: c.code for c in companies} if len(companies) > 1 else None
     start = parse_date(request.query_params.get("from", "")) or timezone.localdate().replace(day=1)
     end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
     rows = []
     fields = ["taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total"]
     for model, label, sign in ((SalesInvoice, "Invoice", 1), (SalesNote, None, None)):
-        qs = model.objects.filter(company=company, date__range=(start, end), status=DocStatus.POSTED).order_by("date", "number")
+        qs = model.objects.filter(company__in=companies, date__range=(start, end), status=DocStatus.POSTED).order_by("date", "number")
         for doc in qs:
             s = sign if sign is not None else (-1 if doc.note_type == "CN" else 1)
             rows.append({
+                **({"_unit": doc.company_id, "_unit_code": codes[doc.company_id]} if codes else {}),
                 "id": doc.pk, "kind": "invoice" if model is SalesInvoice else "note",
                 "type": label or doc.get_note_type_display(), "number": doc.number, "date": doc.date,
                 "party": doc.bill_name, "gstin": doc.bill_gstin, "invoice_type": doc.invoice_type,
@@ -377,29 +380,29 @@ def sales_register(request):
 
 @api_view(["GET"])
 def dashboard(request):
-    """Headline numbers for the home screen."""
-    company = get_company(request)
+    """Headline numbers for the home screen (added up over every ticked unit)."""
+    companies = get_companies(request)
     if not request.user.has_perm("sales.view_salesinvoice"):
         # Gate, stores and shop-floor users see the home screen without the money figures.
         return Response({"restricted": True, **{k: "0" for k in ("sales_today", "sales_month", "receivable", "overdue")},
                          **{k: 0 for k in ("invoices_month", "drafts", "einvoice_pending", "einvoice_failed", "open_orders")}})
     today = timezone.localdate()
     month_start = today.replace(day=1)
-    posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
+    posted = SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED)
     from apps.accounts.models import OpenItem
     from apps.gst.models import EInvoice
 
-    receivables = OpenItem.objects.filter(company=company, side=OpenItem.Side.RECEIVABLE, is_cancelled=False)
+    receivables = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False)
     open_items = receivables.aggregate(a=Sum("amount"), s=Sum("settled"))
     overdue = receivables.filter(due_date__lt=today)
     return Response({
         "sales_today": str(posted.filter(date=today).aggregate(t=Sum("grand_total"))["t"] or 0),
         "sales_month": str(posted.filter(date__gte=month_start).aggregate(t=Sum("grand_total"))["t"] or 0),
         "invoices_month": posted.filter(date__gte=month_start).count(),
-        "drafts": SalesInvoice.objects.filter(company=company, status=DocStatus.DRAFT).count(),
+        "drafts": SalesInvoice.objects.filter(company__in=companies, status=DocStatus.DRAFT).count(),
         "receivable": str((open_items["a"] or 0) - (open_items["s"] or 0)),
         "overdue": str(sum((i.outstanding for i in overdue), Decimal(0))),
-        "einvoice_pending": EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING).count(),
-        "einvoice_failed": EInvoice.objects.filter(company=company, status=EInvoice.Status.FAILED).count(),
-        "open_orders": CustomerOrder.objects.filter(company=company, status=CustomerOrder.Status.OPEN).count(),
+        "einvoice_pending": EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.PENDING).count(),
+        "einvoice_failed": EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.FAILED).count(),
+        "open_orders": CustomerOrder.objects.filter(company__in=companies, status=CustomerOrder.Status.OPEN).count(),
     })

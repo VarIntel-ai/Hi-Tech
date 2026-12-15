@@ -1,4 +1,5 @@
-/** Search box on the home screen: type any bill, challan, vehicle, customer or item and go straight to it. */
+/** The one search box, in the header of every screen: a screen name or old menu code (S5052), or any bill, challan,
+ *  vehicle, customer or item, and go straight to it. ⌘K / Ctrl+K or "/" puts the cursor in it from anywhere. */
 import { RiArrowRightUpLine, RiCornerDownLeftLine, RiSearchLine } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -10,10 +11,9 @@ import { SlideText } from '../../components/SlideText'
 import { cn, useDebounced } from '../../components/ui'
 import { MENU } from '../../menu'
 import type { SearchHit } from './types'
-import { useScreenActive } from '../../components/Tabs'
 
-export function GlobalSearch({ className }: { className?: string }) {
-  const { can } = useSession()
+export function HeaderSearch({ className }: { className?: string }) {
+  const { can, company } = useSession()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
@@ -22,18 +22,18 @@ export function GlobalSearch({ className }: { className?: string }) {
   const debounced = useDebounced(q.trim(), 250)
 
   const remote = useQuery({
-    queryKey: ['/home/search', debounced],
-    queryFn: () => api<SearchHit[]>(`/home/search/${qs({ q: debounced })}`),
+    queryKey: ['/home/search', company?.id, debounced],
+    queryFn: () => api<SearchHit[]>(`/home/search/${qs({ q: debounced })}`, { allUnits: true }),
     enabled: debounced.length >= 2,
     staleTime: 30_000,
   })
 
   const screens = useMemo<SearchHit[]>(() => {
     const needle = debounced.toLowerCase()
-    if (needle.length < 2) return []
+    if (needle.length < 1) return []
     return MENU.flatMap((g) => g.items)
-      .filter((i) => (!i.perm || can(i.perm)) && (i.label.toLowerCase().includes(needle) || i.code.toLowerCase().includes(needle)))
-      .slice(0, 4)
+      .filter((i) => (!i.perm || can(i.perm)) && `${i.label} ${i.code} ${i.keywords ?? ''}`.toLowerCase().includes(needle))
+      .slice(0, 6)
       .map((i) => ({ kind: 'Screen', label: i.label, sub: i.code, to: i.path }))
   }, [debounced, can])
 
@@ -46,17 +46,16 @@ export function GlobalSearch({ className }: { className?: string }) {
 
   useEffect(() => { setActive(0) }, [hits.length, debounced])
 
-  // "/" focuses the box from anywhere on the page (not while typing elsewhere).
-  const screenActive = useScreenActive()
-  const screenActiveRef = useRef(screenActive)
-  screenActiveRef.current = screenActive
+  // ⌘K / Ctrl+K from anywhere, or "/" when not typing elsewhere, puts the cursor in the box.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
-      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && screenActiveRef.current) {
+      const cmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k'
+      if (cmdK || (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey)) {
         e.preventDefault()
         inputRef.current?.focus()
+        inputRef.current?.select()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -69,10 +68,10 @@ export function GlobalSearch({ className }: { className?: string }) {
     navigate(hit.to)
   }
 
-  const showList = open && debounced.length >= 2
+  const showList = open && debounced.length >= 1
   return (
     <div className={cn('relative', className)}>
-      <div className={cn('flex h-10 items-center gap-2 rounded-xl bg-bg-white-0 px-3 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition-shadow focus-within:shadow-regular-md focus-within:ring-stroke-sub-300')}>
+      <div className={cn('flex h-9 items-center gap-2 rounded-xl bg-bg-white-0 px-3 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition-shadow focus-within:shadow-regular-md focus-within:ring-stroke-sub-300')}>
         <RiSearchLine className="size-5 shrink-0 text-text-soft-400" />
         <input
           ref={inputRef}
@@ -86,21 +85,21 @@ export function GlobalSearch({ className }: { className?: string }) {
             else if (e.key === 'Enter' && hits[active]) go(hits[active])
             else if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur() }
           }}
-          placeholder="Search a bill, challan, vehicle, customer or item"
-          aria-label="Search bills, challans, vehicles, customers and items"
+          placeholder="Search screens, bills, challans, vehicles, parties"
+          aria-label="Search screens, bills, challans, vehicles, customers and items"
           aria-expanded={showList}
           aria-controls="home-search-results"
           role="combobox"
           aria-autocomplete="list"
           className="min-w-0 flex-1 text-ellipsis bg-transparent text-paragraph-sm text-text-strong-950 outline-none placeholder:text-text-soft-400"
         />
-        {!q && <Kbd.Root aria-hidden className="hidden text-label-sm sm:flex">/</Kbd.Root>}
+        {!q && <Kbd.Root aria-hidden className="hidden text-label-sm sm:flex">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>}
       </div>
       {showList && (
-        <div id="home-search-results" role="listbox" className="dash-pop absolute left-0 top-full z-30 sm:left-auto sm:right-0 mt-2 max-h-[420px] w-full min-w-[min(440px,calc(100vw-48px))] overflow-y-auto rounded-2xl bg-bg-white-0 p-2 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200" style={{ animationDuration: '220ms' }}>
+        <div id="home-search-results" role="listbox" className="dash-pop absolute left-0 top-full z-30 mt-2 max-h-[420px] w-full min-w-[min(440px,calc(100vw-48px))] overflow-y-auto rounded-2xl bg-bg-white-0 p-2 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200" style={{ animationDuration: '220ms' }}>
           {hits.length === 0 && (
             <div className="px-3 py-6 text-center text-paragraph-sm text-text-sub-600">
-              {remote.isFetching ? 'Searching…' : `Nothing matches “${debounced}”.`}
+              {remote.isFetching || debounced.length < 2 ? (debounced.length < 2 ? 'Keep typing…' : 'Searching…') : `Nothing matches “${debounced}”.`}
             </div>
           )}
           {groups.map(([kind, rows]) => (

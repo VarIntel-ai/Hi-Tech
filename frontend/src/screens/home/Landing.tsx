@@ -16,7 +16,6 @@ import { useSession } from '../../auth/session'
 import { cn } from '../../components/ui'
 import { today as localToday } from '../../format'
 import { ArrangeMyHome } from '../admin/Favourites'
-import { GlobalSearch } from './search'
 import { cardFor, effectiveLayout, toneOf, useLayoutFeed, type Card } from './layout'
 import { longDate } from './story'
 import type { AttentionItem, HomeData } from './types'
@@ -31,7 +30,7 @@ export function Landing() {
   // sends only the rows this user may see.
   const home = useQuery({
     queryKey: ['/home', ''],
-    queryFn: () => api<HomeData>('/home/'),
+    queryFn: () => api<HomeData>('/home/', { allUnits: true }),
     refetchInterval: 60_000, refetchOnWindowFocus: true,
   })
   const feed = useLayoutFeed()
@@ -57,10 +56,6 @@ export function Landing() {
       </header>
       {arranging && <ArrangeMyHome onClose={() => setArranging(false)} />}
 
-      <div className="lp-find">
-        <GlobalSearch className="min-w-0 flex-1" />
-      </div>
-      <p className="lp-find-help">Type a bill number, challan number, truck number or party name.</p>
 
       {feed.isLoading ? null : sections.length === 0 ? (
         <p className="lp-none">You have no screens yet. Ask the office to give you access.</p>

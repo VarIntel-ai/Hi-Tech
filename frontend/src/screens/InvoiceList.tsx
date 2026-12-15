@@ -6,6 +6,7 @@ import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { UnitTag } from '../components/UnitTag'
 import { ButtonLink, Card, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Pager, Select, StatusBadge, Table, Td, Tf, TextInput, Th, Tr, useDebounced, useParamState } from '../components/ui'
 import { date, firstOfMonth, money, today } from '../format'
 import * as Tooltip from '../alignui/tooltip'
@@ -60,7 +61,7 @@ export function DocumentList({ kind }: Props) {
   }
   const cell = (k: string, r: SalesInvoice | SalesNote): ReactNode => {
     switch (k) {
-      case 'number': return <Td strong className="whitespace-nowrap">{r.number || <span className="font-normal text-text-sub-600">draft #{r.id}</span>}</Td>
+      case 'number': return <Td strong className="whitespace-nowrap">{r.number || <span className="font-normal text-text-sub-600">draft #{r.id}</span>}<UnitTag row={r} className="ml-1.5" /></Td>
       case 'date': return <Td className="whitespace-nowrap">{date(r.date)}</Td>
       case 'type': return <Td>{(r as SalesNote).note_type_display}</Td>
       case 'party': return <Td><span className="block max-w-56 truncate" title={r.party_name}>{r.party_name}</span></Td>
@@ -103,6 +104,7 @@ export function DocumentList({ kind }: Props) {
     queryFn: () =>
       api<Page<SalesInvoice | SalesNote>>(
         `/sales/${kind}/${qs({ search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page, ordering: '-date' })}`,
+        { allUnits: true },
       ),
     placeholderData: keepPreviousData,
   })
@@ -285,7 +287,7 @@ type TileDef = { key: string; label: string; icon: RemixiconComponentType; tone:
 function CountTile({ kind, tile: t, onClick }: { kind: string; tile: TileDef; onClick: () => void }) {
   const count = useQuery({
     queryKey: ['/sales/' + kind, 'count', t.params],
-    queryFn: () => api<Page<unknown>>(`/sales/${kind}/${qs({ ...t.params, page_size: 1 })}`).then((d) => d.count),
+    queryFn: () => api<Page<unknown>>(`/sales/${kind}/${qs({ ...t.params, page_size: 1 })}`, { allUnits: true }).then((d) => d.count),
   })
   return (
     <button type="button" aria-pressed={t.on} onClick={onClick}

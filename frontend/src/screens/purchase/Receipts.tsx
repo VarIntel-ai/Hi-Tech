@@ -15,6 +15,7 @@ import {
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, useParty, useSeries } from './common'
+import { UnitTag } from '../../components/UnitTag'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting authorisation' },
@@ -34,7 +35,7 @@ export function MaterialReceiptList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/receipts', debounced, status, from, to, page],
-    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -58,7 +59,7 @@ export function MaterialReceiptList() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.id} onClick={() => navigate(`/purchase/receipts/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
+                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td>
                   <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
                   <Td muted>{r.gate_entry_number}</Td>

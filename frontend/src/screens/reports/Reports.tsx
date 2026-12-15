@@ -11,6 +11,7 @@ import {
   Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr, useParamState,
 } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -47,7 +48,7 @@ export function SalesRegister() {
   const [to, setTo] = useState(today())
   const report = useQuery({
     queryKey: ['sales-register', from, to],
-    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`),
+    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`, { allUnits: true }),
   })
   const rows = report.data?.rows ?? []
   return (
@@ -75,7 +76,7 @@ export function SalesRegister() {
                   <Td className="whitespace-nowrap" muted>{date(r.date)}</Td>
                   <Td>{r.type}</Td>
                   <Td strong className="whitespace-nowrap">
-                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link>
+                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link><UnitTag row={r} className="ml-1.5" />
                   </Td>
                   <Td>{r.party}</Td>
                   <Td muted className="font-mono text-paragraph-xs">{r.gstin}</Td>
@@ -120,7 +121,7 @@ export function Outstanding() {
   const [asOn, setAsOn] = useState(today())
   const [sideParam] = useParamState('side', 'R')
   const [side, setSide] = useState<'R' | 'P'>(sideParam === 'P' ? 'P' : 'R')
-  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
+  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`, { allUnits: true }) })
   const rows = ageing.data ?? []
   const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
   const cols: [keyof AgeingRow, string][] = [['not_due', 'Not due'], ['0_30', '1–30 days'], ['31_60', '31–60'], ['61_90', '61–90'], ['over_90', 'Over 90'], ['total', 'Total']]
@@ -149,7 +150,7 @@ export function Outstanding() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.party}>
-                  <Td strong>{r.party_name}</Td>
+                  <Td strong>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                   {cols.map(([k]) => (
                     <Td key={k} align="right" strong={k === 'total'} className={cn('tabular-nums', k === 'over_90' && Number(r[k]) > 0 && 'text-error-base')}>
                       {money(r[k] as string)}
@@ -189,7 +190,7 @@ interface StockRow {
 
 export function StockSummary() {
   const [asOn, setAsOn] = useState(today())
-  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`) })
+  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`, { allUnits: true }) })
   const rows = stock.data ?? []
   return (
     <div>
@@ -211,7 +212,7 @@ export function StockSummary() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={`${r.item}-${r.location_code}`}>
-                  <Td strong>{r.item_code}</Td>
+                  <Td strong>{r.item_code}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{r.item_name}</Td>
                   <Td muted>{r.location_code}</Td>
                   <Td muted>{r.uom}</Td>

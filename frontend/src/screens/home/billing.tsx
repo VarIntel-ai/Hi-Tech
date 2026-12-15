@@ -18,6 +18,7 @@ import { DayBars } from './pieces'
 import { PlainRow, Section, Stat, useMayOpen, useShowAll } from './shared'
 import { num, onDay, plural, rupees, shortDate, shortRupees, tipDate, whole } from './story'
 import type { BillingSection } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 type Tone = 'over' | 'warn' | 'calm' | 'good'
 
@@ -179,7 +180,7 @@ export function BillingDesk({ b, today }: { b: BillingSection; today: string }) 
                         <RiDraftLine className="mt-0.5 size-[18px] shrink-0" style={{ color: 'var(--dash-warn)' }} aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-paragraph-sm font-medium text-text-strong-950">{r.party}</span>
-                          <span className="block text-paragraph-sm text-text-sub-600">Draft · {shortDate(r.date)}</span>
+                          <span className="block text-paragraph-sm text-text-sub-600">Draft<UnitTag row={r} className="ml-1.5" /> · {shortDate(r.date)}</span>
                         </span>
                         <span className="text-paragraph-sm tabular-nums text-text-strong-950">{shortRupees(num(r.value))}</span>
                       </>
@@ -205,7 +206,7 @@ export function BillingDesk({ b, today }: { b: BillingSection; today: string }) 
                         <RiInboxUnarchiveLine className="mt-0.5 size-[18px] shrink-0" style={{ color: 'var(--dash-mark)' }} aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-paragraph-sm font-medium text-text-strong-950">{r.party}</span>
-                          <span className="block text-paragraph-sm text-text-sub-600">Packed {r.number} · {shortDate(r.date)} · {plural(r.lines, 'line', 'lines')}</span>
+                          <span className="block text-paragraph-sm text-text-sub-600">Packed {r.number}<UnitTag row={r} className="ml-1.5" /> · {shortDate(r.date)} · {plural(r.lines, 'line', 'lines')}</span>
                         </span>
                         <RiArrowRightSLine className="dash-chevron mt-0.5 size-[18px] shrink-0 text-text-soft-400" aria-hidden="true" />
                       </>
@@ -240,7 +241,7 @@ export function BillingDesk({ b, today }: { b: BillingSection; today: string }) 
                   <>
                     <span className="bill-row-main min-w-0 flex-1">
                       <span className="block truncate text-paragraph-sm font-medium text-text-strong-950">{r.party}</span>
-                      <span className="block truncate text-paragraph-sm text-text-sub-600"><span className="bill-no">{r.number}</span> · {tipDate(r.date)}{r.job_work ? ' · Job work' : ''}</span>
+                      <span className="block truncate text-paragraph-sm text-text-sub-600"><span className="bill-no">{r.number}</span><UnitTag row={r} className="ml-1.5" /> · {tipDate(r.date)}{r.job_work ? ' · Job work' : ''}</span>
                     </span>
                     <span className="bill-row-state"><BillState einvoice={r.einvoice} ewb={r.ewb} jobWork={r.job_work} /></span>
                     <span className="bill-row-value text-right text-paragraph-sm font-medium tabular-nums text-text-strong-950" title={rupees(num(r.value))}>{shortRupees(num(r.value))}</span>

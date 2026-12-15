@@ -11,7 +11,7 @@ from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.context import get_companies, get_company
 from apps.core.models import NumberSeries
 from apps.core.permissions import require_perm
 from apps.masters.models import Location, Party
@@ -61,6 +61,7 @@ class MonthlyScheduleViewSet(CreatedByMixin, CompanyScopedViewSet):
     @action(detail=False, url_path="copy-items")
     def copy_items(self, request):
         """Items for a new schedule: the customer's previous schedule plus items on open orders (legacy ppGetLastSCHorCO)."""
+        # One unit only: fills a new schedule of the working unit.
         company = self.get_company()
         party = _party(request, company)
         last = MonthlySchedule.objects.filter(company=company, party=party).order_by("-year", "-month").first()
@@ -163,6 +164,7 @@ class PackingListViewSet(CreatedByMixin, CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
+        # One unit only: picks order lines into a packing list of the working unit.
         company = self.get_company()
         party = _party(request, company)
         location = Location.objects.filter(company=company, pk=request.query_params.get("location") or 0).first()
@@ -174,6 +176,7 @@ class PackingListViewSet(CreatedByMixin, CompanyScopedViewSet):
 def billable(request):
     """Autopack candidates: packing lines not billed, not expired (legacy vsPackingList_GST)."""
     require_perm(request, "despatch.view_packinglist")
+    # One unit only: Autopack turns the ticked lines into an invoice of the working unit.
     company = get_company(request)
     party = _party(request, company, required=False)
     rows = []
@@ -222,16 +225,18 @@ def expire(request):
 @api_view(["GET"])
 def expired_lines(request):
     require_perm(request, "despatch.view_packinglist")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = {c.pk: c.code for c in companies} if len(companies) > 1 else None
     from .models import PackingLine
 
-    qs = (PackingLine.objects.filter(packing_list__company=company, expired_at__isnull=False)
+    qs = (PackingLine.objects.filter(packing_list__company__in=companies, expired_at__isnull=False)
           .select_related("packing_list__party", "item", "expired_by").order_by("-expired_at"))
     party = request.query_params.get("party")
     if party:
         qs = qs.filter(packing_list__party_id=party)
     qs = qs[:500]
     return Response([{
+        **({"_unit": l.packing_list.company_id, "_unit_code": codes[l.packing_list.company_id]} if codes else {}),
         "id": l.pk, "packing_number": l.packing_list.number, "packing_date": l.packing_list.date.isoformat(),
         "party_name": l.packing_list.party.name, "item_code": l.item.code, "item_name": l.item.name, "qty": str(l.qty),
         "expired_at": l.expired_at.isoformat(), "expired_by": l.expired_by.username if l.expired_by else "",
@@ -241,19 +246,19 @@ def expired_lines(request):
 @api_view(["GET"])
 def despatch_planning(request):
     require_perm(request, "despatch.view_deliveryinstruction")
-    company = get_company(request)
+    companies = get_companies(request)
     today = timezone.localdate()
     date_from = parse_date(request.query_params.get("date_from", "")) or today.replace(day=1)
     date_to = parse_date(request.query_params.get("date_to", "")) or today
     return Response(services.despatch_planning(
-        company, date_from=date_from, date_to=date_to, party=request.query_params.get("party") or None,
+        companies, date_from=date_from, date_to=date_to, party=request.query_params.get("party") or None,
         item=request.query_params.get("item") or None, pending_only=request.query_params.get("pending", "1") != "0"))
 
 
 @api_view(["GET"])
 def schedule_performance(request):
     require_perm(request, "despatch.view_monthlyschedule")
-    company = get_company(request)
+    companies = get_companies(request)
     today = timezone.localdate()
     try:
         year = int(request.query_params.get("year") or today.year)
@@ -261,4 +266,4 @@ def schedule_performance(request):
         date(year, month, 1)
     except ValueError:
         raise ValidationError({"month": "Pick a valid month."})
-    return Response(services.schedule_performance(company, year=year, month=month, party=request.query_params.get("party") or None))
+    return Response(services.schedule_performance(companies, year=year, month=month, party=request.query_params.get("party") or None))

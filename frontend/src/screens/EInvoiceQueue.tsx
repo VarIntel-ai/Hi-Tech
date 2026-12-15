@@ -1,6 +1,7 @@
 import { NewEinvoiceMenu } from './EInvoiceNew'
 import { ShareMenu } from '../components/ShareMenu'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -54,13 +55,13 @@ export function EInvoiceQueue() {
   const [endsToday, setEndsToday] = useParamState('ends_today')
   const list = useQuery({
     queryKey: ['/gst/einvoices', debounced, status, endsToday],
-    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`),
+    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
   const useCount = (s: string) => useQuery({
     queryKey: ['/gst/einvoices', 'count', s],
-    queryFn: () => api<Page<unknown>>(`/gst/einvoices/${qs({ status: s, page_size: '1' })}`),
+    queryFn: () => api<Page<unknown>>(`/gst/einvoices/${qs({ status: s, page_size: '1' })}`, { allUnits: true }),
     refetchInterval: 15_000,
   }).data?.count
   const counts = { GENERATED: useCount('GENERATED'), PENDING: useCount('PENDING'), FAILED: useCount('FAILED'), CANCELLED: useCount('CANCELLED') }
@@ -93,7 +94,7 @@ export function EInvoiceQueue() {
     switch (k) {
       case 'document': return (
 <Td>
-                    <div className="whitespace-nowrap text-label-sm text-text-strong-950">{r.document_number}</div>
+                    <div className="whitespace-nowrap text-label-sm text-text-strong-950">{r.document_number}<UnitTag row={r} className="ml-1.5" /></div>
                     <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">{date(r.document_date)} · {r.document_type === 'invoice' ? 'Invoice' : r.document_type === 'note' ? 'Note' : 'Typed by hand'}{r.recorded ? ' · IRN from portal' : ''}</div>
                   </Td>
       )

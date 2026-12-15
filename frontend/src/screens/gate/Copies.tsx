@@ -55,6 +55,22 @@ function Thumb({ copy }: { copy: GateCopy }) {
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
 const dayKey = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` }
+/** Nothing waiting: say so warmly, with a little life. */
+function ClearPlate() {
+  return (
+    <div className="plate-clear" role="status">
+      <div className="plate-art" aria-hidden>
+        <span className="plate-ring" />
+        <span className="plate-dish" />
+        <RiCheckLine className="plate-tick" />
+        <i className="plate-spark s1" /><i className="plate-spark s2" /><i className="plate-spark s3" />
+      </div>
+      <p className="plate-title">Your plate is clear!</p>
+      <p className="plate-sub">No challan photos waiting. New ones from the gate will show up here.</p>
+    </div>
+  )
+}
+
 function dayLabel(iso: string) {
   const d = new Date(iso), now = new Date()
   const y = new Date(now); y.setDate(now.getDate() - 1)
@@ -163,7 +179,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
         ? 'Upload or tick this challan’s photos. They are attached to the entry when you save it.'
         : entry
         ? 'Copies of this entry’s challan: its pages, the bill, the e-way bill. Upload new ones, or tick photos in the tray and attach them together. A second challan needs its own gate entry.'
-        : 'Photos and scans waiting to be attached to a gate entry. Once attached they leave the tray for good.'}>
+        : 'Challan photos shared by the gate, waiting to be attached to a gate entry. Once attached they leave the tray for good.'}>
       <div className="copies">
         <ErrorBanner error={upload.error ?? attach.error ?? remove.error} />
         {added > 0 && <Notice tone="success">{added === 1 ? '1 file' : `${added} files`} {entry ? 'attached' : picking ? 'uploaded and ticked' : 'added to the tray'}.</Notice>}
@@ -174,7 +190,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
           </Notice>
         )}
 
-        {canEdit && (
+        {canEdit && (entry || picking) && (
           <div className={cn('copy-drop', dragging && 'is-over')}
             onDragOver={(e) => { e.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)}
             onDrop={(e) => { e.preventDefault(); setDragging(false); send(e.dataTransfer.files) }}>
@@ -209,10 +225,10 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
           <section>
             <div className="copy-tray-head">
               <h3 className="copy-h">{entry || picking ? 'Waiting in the photo tray' : 'In the tray'} <span>{tray.data?.length ?? 0}</span></h3>
-              <div className="copy-tabs" role="tablist" aria-label="Order">
+              {(tray.data?.length ?? 0) > 1 && <div className="copy-tabs" role="tablist" aria-label="Order">
                 <button type="button" role="tab" aria-selected={order === 'new'} className={cn(order === 'new' && 'is-on')} onClick={() => setOrder('new')}>Newest first</button>
                 <button type="button" role="tab" aria-selected={order === 'old'} className={cn(order === 'old' && 'is-on')} onClick={() => setOrder('old')}>Oldest first</button>
-              </div>
+              </div>}
             </div>
             {tray.data?.length ? (
               groupByDay(tray.data, order).map((g) => (
@@ -226,7 +242,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
                   ))}</div>
                 </div>
               ))
-            ) : <p className="copy-empty">{tray.isLoading ? 'Loading…' : 'The tray is empty.'}</p>}
+            ) : tray.isLoading ? <p className="copy-empty">Loading…</p> : <ClearPlate />}
             {picking && (
               <div className="copy-pickbar">
                 <span className="flex-1 text-label-sm text-text-strong-950">{picked.length ? `${picked.length} ${picked.length === 1 ? 'photo' : 'photos'} ticked` : 'Nothing ticked'}</span>

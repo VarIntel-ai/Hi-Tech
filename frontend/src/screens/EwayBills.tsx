@@ -7,11 +7,12 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, qs, type Page } from '../api/client'
+import { api, qs, type Page, fromThisUnit } from '../api/client'
 import type { EwayBillDoc, EwayBillLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, EwbRoute, showAnswer, type GenPhase } from '../components/EwbMotion'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
@@ -272,20 +273,20 @@ export function EwayBillList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gst/eway-bills', debounced, status, endsToday],
-    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`),
+    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   // E-way bills made with the e-invoice are listed in the e-invoice queue; say so when some of those end today too.
   const withEinvoice = useQuery({
     queryKey: ['/gst/einvoices', 'ends_today'],
-    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1'),
+    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1', { allUnits: true }),
     enabled: Boolean(endsToday) && can('gst.view_einvoice'),
   })
   const alsoThere = withEinvoice.data?.count ?? 0
   // The counts on the tiles: one small query each.
   const useCount = (key: string, q: Record<string, string>) => useQuery({
     queryKey: ['/gst/eway-bills', 'count', key],
-    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`),
+    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`, { allUnits: true }),
   }).data?.count
   const live = useCount('live', { status: 'GENERATED' })
   const today = useCount('today', { ends_today: '1' })
@@ -316,7 +317,7 @@ export function EwayBillList() {
     switch (k) {
       case 'ewb': return (
 <Td>
-                    <div className="whitespace-nowrap font-mono text-label-sm text-text-strong-950">{r.ewb_no || <span className="font-sans text-paragraph-sm text-text-soft-400">Not generated</span>}</div>
+                    <div className="whitespace-nowrap font-mono text-label-sm text-text-strong-950">{r.ewb_no || <span className="font-sans text-paragraph-sm text-text-soft-400">Not generated</span>}<UnitTag row={r} className="ml-1.5" /></div>
                     {r.ewb_date && <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">made {dateTime(r.ewb_date)}</div>}
                   </Td>
       )
@@ -722,7 +723,7 @@ export function InvoiceEwayBills({ invoiceId, liveElsewhere }: { invoiceId: numb
       )}
       {!active && !liveElsewhere && can('gst.manage_ewaybill') && (
         <div className="no-print pt-2">
-          <ButtonLink size="xsmall" icon={RiTruckLine} to={`/gst/eway-bills/new?invoice=${invoiceId}`}>Make e-way bill</ButtonLink>
+          <ButtonLink size="xsmall" icon={RiTruckLine} to={fromThisUnit(`/gst/eway-bills/new?invoice=${invoiceId}`)}>Make e-way bill</ButtonLink>
         </div>
       )}
     </Card>

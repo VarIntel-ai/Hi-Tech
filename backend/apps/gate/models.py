@@ -170,3 +170,29 @@ class JobWorkReceiptLine(models.Model):
 
     class Meta:
         ordering = ["line_no"]
+
+
+class GateCopy(models.Model):
+    """A scanned copy or photo of a challan or bill (PDF, JPG or PNG).
+
+    Uploads wait in the company's photo tray (entry empty) until someone attaches them to a gate entry; once attached a
+    copy never goes back to the tray, even if that entry is later cancelled. The same file (by its SHA-256) can be held
+    only once per company, so one photo can never be attached to two challans.
+    """
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="+")
+    entry = models.ForeignKey(GateEntry, null=True, blank=True, on_delete=models.PROTECT, related_name="copies")
+    file = models.FileField(upload_to="gate/copies/%Y/%m/")
+    name = models.CharField(max_length=200)
+    size = models.PositiveIntegerField(default=0)
+    sha256 = models.CharField(max_length=64)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    attached_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-uploaded_at", "-id"]
+        constraints = [models.UniqueConstraint(fields=["company", "sha256"], name="gate_copy_once_per_company")]
+
+    def __str__(self):
+        return self.name

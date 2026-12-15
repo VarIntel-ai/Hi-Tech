@@ -5,7 +5,7 @@ import {
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Page } from '../api/client'
 import type { DocLine, Location, NumberSeries, Party, SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
@@ -31,7 +31,9 @@ export function NoteEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [form, setForm] = useState<Form>({ note_type: 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null })
+  // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
+  const [params] = useSearchParams()
+  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 

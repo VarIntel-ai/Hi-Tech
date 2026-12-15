@@ -56,6 +56,9 @@ class Company(models.Model):
     einvoice_enabled = models.BooleanField(default=False)
     allow_negative_stock = models.BooleanField(default=False)
     round_off_invoice = models.BooleanField(default=True)
+    # The home screen everyone in this company starts from: sections of favourite screens, in order, set by an
+    # administrator ([{"label": "Billing", "items": ["S5052", "EWB"]}, ...]). Empty means the built-in layout.
+    home_layout = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -82,6 +85,8 @@ class CompanyMembership(models.Model):
                                             help_text="Customers and suppliers of these account groups only")
     item_types = models.JSONField(default=list, blank=True, help_text="Items of these types only, e.g. FG, RM")
     series_codes = models.JSONField(default=list, blank=True, help_text="Number series with these codes only")
+    # This user's own home screen in this company, in the same shape as Company.home_layout. Null follows the company's.
+    home_layout = models.JSONField(null=True, blank=True)
 
     class Meta:
         unique_together = [("user", "company")]

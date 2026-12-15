@@ -5,7 +5,7 @@
  * users can type them in the menu search. Modules with no screens yet are hidden.
  */
 import {
-  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine,
+  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine, RiStarLine, RiCameraLine,
 } from '@remixicon/react'
 
 export interface MenuItem {
@@ -94,6 +94,7 @@ export const MODULES: MenuModule[] = [
         label: 'Gate',
         items: [
           { code: 'S3002', label: 'Gate Inward Entry', path: '/gate/entries', icon: RiDoorOpenLine, perm: 'gate.view_gateentry' },
+          { code: 'S3002P', label: 'Upload Challan Photos', path: '/gate/photos', icon: RiCameraLine, perm: 'gate.change_gateentry', keywords: 'camera mobile phone picture scan tray' },
         ],
       },
       {
@@ -232,7 +233,12 @@ export const MODULES: MenuModule[] = [
           { code: 'S7003', label: 'Cash Voucher Entry', path: '/accounts/cash', icon: RiWallet3Line, perm: 'accounts.view_accountvoucher' },
           { code: 'S7004', label: 'Bank Voucher Entry', path: '/accounts/bank', icon: RiBankLine, perm: 'accounts.view_accountvoucher' },
           { code: 'S7002', label: 'Journal Voucher Entry', path: '/accounts/journal', icon: RiBookOpenLine, perm: 'accounts.view_accountvoucher' },
-          { code: 'S7055', label: 'Debit / Credit Notes (Sales) – GST', path: '/sales/notes', icon: RiExchangeDollarLine, perm: 'sales.view_salesnote' },
+        ],
+      },
+      {
+        label: 'Credit & Debit Notes',
+        items: [
+          { code: 'S7055', label: 'Credit / Debit Notes (Sales) – GST', path: '/sales/notes', icon: RiExchangeDollarLine, perm: 'sales.view_salesnote', keywords: 'credit note debit note cn dn rate difference rejection return' },
         ],
       },
       {
@@ -296,6 +302,8 @@ export const MODULES: MenuModule[] = [
           { code: 'S9002', label: 'Users & Rights', path: '/admin/users', icon: RiUserSettingsLine, perm: 'auth.view_user' },
           { code: 'S9020', label: 'Financial Year & Date Locking', path: '/admin/years', icon: RiCalendarScheduleLine, perm: 'core.view_financialyear' },
           { code: 'S8016', label: 'Log Audit', path: '/admin/audit', icon: RiHistoryLine, perm: 'core.view_auditlog' },
+          // The default home screen for everyone. Each person arranges their own from the home page.
+          { code: 'FAV', label: 'Home Screen Favourites', path: '/admin/favourites', icon: RiStarLine, perm: 'core.change_company', keywords: 'favourites favorites home screen default arrange shortcuts dashboard layout' },
         ],
       },
       {

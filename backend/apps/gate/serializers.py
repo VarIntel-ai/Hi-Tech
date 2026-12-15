@@ -86,7 +86,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
         return str(sum((l.challan_qty for l in obj.lines.all()), start=0))
 
     def get_has_bill_copy(self, obj):
-        return bool(obj.bill_copy)
+        return bool(obj.bill_copy) or obj.copies.exists()
 
     def get_receipt(self, obj):
         r = next((r for r in obj.receipts.all() if r.status != JobWorkReceipt.Status.CANCELLED), None)

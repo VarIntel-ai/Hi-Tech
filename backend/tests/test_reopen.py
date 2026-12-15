@@ -75,3 +75,46 @@ class ReopenTests(IrnPageTests):
         info = self.client.get(f"/api/sales/invoices/{pk}/").data["edit_info"]
         self.assertFalse(info["allowed"])
         self.assertEqual(self.client.post(f"/api/sales/invoices/{pk}/reopen/").status_code, 400)
+
+
+@override_settings(EINVOICE_PROVIDER="mock", EINVOICE_HOLD_MINUTES=30)
+class CancelDeadlineTests(ReopenTests):
+    """The cancel dialog cancels a bill's e-way bills one by one before the bill and its IRN. If the IRN's
+    24 hours ran out while the page sat open, the first e-way bill must be refused too, or the bill is left
+    half-cancelled: e-way bill gone, bill and IRN still live."""
+
+    test_a_bill_without_an_irn_opens_again_with_its_number = None
+    test_a_bill_with_an_irn_can_not_change = None
+    test_an_e_way_bill_past_its_24_hours_stops_the_change = None
+
+    def _bill_with_irn(self, irn_made):
+        pk = self._posted_bill()
+        self.client.post(f"/api/gst/einvoices/{EInvoice.objects.get(invoice_id=pk).pk}/retry/")
+        EInvoice.objects.filter(invoice_id=pk).update(ack_date=irn_made)
+        return pk, self._ewb(pk)  # e-way bill made just now: its own window is wide open
+
+    def test_an_expired_irn_stops_the_first_e_way_bill(self):
+        pk, ewb = self._bill_with_irn(timezone.now() - timedelta(hours=25))
+        res = self.client.post(f"/api/gst/eway-bills/{ewb.pk}/cancel/",
+                               {"reason_code": 2, "remarks": "Wrong rate", "with_invoice": True}, format="json")
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn("IRN", str(res.data))
+        self.assertIn("Nothing was cancelled", str(res.data))
+        ewb.refresh_from_db()
+        self.assertEqual(ewb.status, EwayBill.Status.GENERATED)
+        self.assertEqual(SalesInvoice.objects.get(pk=pk).status, "P")
+
+    def test_within_every_window_the_run_goes_through(self):
+        pk, ewb = self._bill_with_irn(timezone.now() - timedelta(hours=2))
+        res = self.client.post(f"/api/gst/eway-bills/{ewb.pk}/cancel/",
+                               {"reason_code": 2, "remarks": "Wrong rate", "with_invoice": True}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.post(f"/api/sales/invoices/{pk}/cancel/", {"reason": "Wrong rate"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(EInvoice.objects.get(invoice_id=pk).status, EInvoice.Status.CANCELLED)
+
+    def test_an_e_way_bill_cancelled_on_its_own_is_not_held_by_the_irn(self):
+        # Cancelling just the e-way bill (to make a new one) does not touch the IRN, so its deadline doesn't matter.
+        _, ewb = self._bill_with_irn(timezone.now() - timedelta(hours=25))
+        res = self.client.post(f"/api/gst/eway-bills/{ewb.pk}/cancel/", {"reason_code": 2, "remarks": "Vehicle broke down"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)

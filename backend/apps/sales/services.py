@@ -867,6 +867,18 @@ def _cancel_einvoice(doc):
 
 
 @transaction.atomic
+def check_invoice_cancellable(invoice):
+    """Everything cancel_invoice would refuse, checked against the clock now. The cancel dialog sends this
+    bill's e-way bills to the portal one by one before the bill and its IRN: each of those requests runs this
+    first, so a deadline that passed while the page sat open stops the whole run before anything is cancelled."""
+    if invoice.status != DocStatus.POSTED:
+        raise ValidationError("Only posted invoices can be cancelled.")
+    invoice.financial_year.check_date(invoice.date)
+    if invoice.notes.exclude(status=DocStatus.CANCELLED).exists():
+        raise ValidationError("Cancel the debit/credit notes raised against this invoice first.")
+    _check_cancel(invoice)
+
+
 def cancel_invoice(invoice, *, reason, user=None, request=None):
     invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != DocStatus.POSTED:

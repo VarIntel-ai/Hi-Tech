@@ -658,10 +658,12 @@ function CancelInvoiceDialog({ invoice, onClose, fromIrn }: { invoice: SalesInvo
     setTouched(true)
     if (!reason.trim()) return
     setRun('running'); setError('')
-    // Each e-way bill on its own (when this user may), then one request for whatever is left.
+    // Each e-way bill on its own (when this user may), then one request for whatever is left. `with_invoice` makes
+    // the server check the whole bill (IRN deadline included) against its clock before cancelling the first one,
+    // so a deadline that passed while this page was open stops the run before anything is cancelled.
     const own = can('gst.manage_ewaybill') ? steps.map((st, i) => (st.url ? i : -1)).filter((i) => i >= 0) : []
     const calls: { idx: number[]; send: () => Promise<unknown> }[] = [
-      ...own.map((i) => ({ idx: [i], send: () => api(steps[i].url!, { method: 'POST', json: { reason_code: 2, remarks: reason.trim().slice(0, 50) } }) })),
+      ...own.map((i) => ({ idx: [i], send: () => api(steps[i].url!, { method: 'POST', json: { reason_code: 2, remarks: reason.trim().slice(0, 50), with_invoice: true } }) })),
       { idx: steps.map((_, i) => i).filter((i) => !own.includes(i)),
         send: () => api(`/sales/invoices/${invoice.id}/cancel/`, { method: 'POST', json: { reason: reason.trim() } }) },
     ]

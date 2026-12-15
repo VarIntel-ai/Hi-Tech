@@ -19,6 +19,19 @@ from .models import EInvoice, EwayBill
 from .serializers import EInvoiceSerializer, EwayBillSerializer
 
 
+def check_whole_invoice(request, invoice):
+    """With `with_invoice`, an e-way bill is being cancelled as the first part of cancelling its bill: refuse
+    unless the bill, its IRN and all its e-way bills can still be cancelled, so the run never stops half-way."""
+    if not request.data.get("with_invoice") or invoice is None:
+        return
+    from apps.sales.services import check_invoice_cancellable
+
+    try:
+        check_invoice_cancellable(invoice)
+    except DjangoValidationError as exc:
+        raise ValidationError({"detail": " ".join(exc.messages) + " Nothing was cancelled."})
+
+
 MODES = [("1", "Road"), ("2", "Rail"), ("3", "Air"), ("4", "Ship")]
 
 
@@ -92,6 +105,7 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
 
     @action(detail=True, methods=["post"], url_path="cancel-e-way-bill")
     def cancel_e_way_bill(self, request, pk=None):
+        check_whole_invoice(request, self.get_object().invoice)
         return self._ewb(request, EwbCancelInput, services.cancel_ewb)
 
     @action(detail=True, methods=["post"])
@@ -282,6 +296,7 @@ class EwayBillViewSet(CompanyScopedViewSet):
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
+        check_whole_invoice(request, self.get_object().invoice)
         return self._act(request, ewaybill.cancel, EwbCancelInput)
 
     @action(detail=True, methods=["post"])

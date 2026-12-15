@@ -128,7 +128,8 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
         # One unit only: picks order lines into a material receipt of the working unit.
-        return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None))
+        on = parse_date(request.query_params.get("on") or "")
+        return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None, on=on))
 
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser])
     def import_sheet(self, request):

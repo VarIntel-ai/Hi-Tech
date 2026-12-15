@@ -12,7 +12,7 @@ import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../compo
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, HintText, IconButton, InlineField,
-  Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr,
+  Loading, Modal, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, Th, TextInput, Tr,
 } from '../../components/ui'
 import { CopiesDialog, useCopies } from './Copies'
 import { NewItemDialog } from './NewItemDialog'
@@ -233,6 +233,8 @@ export function GateEntryEditor() {
   const [itemSearch, setItemSearch] = useState<number | null>(null)
   // "Add new item": material that isn't in the item master yet
   const [newItemOpen, setNewItemOpen] = useState(false)
+  // An item searched for that is on an open order of this party: the guard is shown those order lines to tick.
+  const [orderMatch, setOrderMatch] = useState<{ item: Item; rows: PendingOrderLine[] } | null>(null)
   const [copiesOpen, setCopiesOpen] = useState(false)
   // photos ticked on a new entry, attached right after its first save
   const [pendingCopies, setPendingCopies] = useState<number[]>([])
@@ -265,9 +267,9 @@ export function GateEntryEditor() {
   // A purchase entry is received against the party's purchase-order lines; every other type against customer order lines.
   const isPurchase = form.entry_type === 'PUR'
   const pending = useQuery({
-    queryKey: ['pending-lines', form.party, isPurchase],
+    queryKey: ['pending-lines', form.party, isPurchase, entryAt.slice(0, 10)],
     queryFn: async () => isPurchase
-      ? (await api<{ po_line: number; order: number; order_number: string; order_date: string; item: number; item_code: string; item_name: string; ordered_qty: string; balance_qty: string; rate: string; discount_pct: string; open_ended: boolean }[]>(`/purchase/orders/pending-lines/?party=${form.party}`))
+      ? (await api<{ po_line: number; order: number; order_number: string; order_date: string; item: number; item_code: string; item_name: string; ordered_qty: string; balance_qty: string; rate: string; discount_pct: string; open_ended: boolean }[]>(`/purchase/orders/pending-lines/?party=${form.party}&on=${entryAt.slice(0, 10)}`))
         .map((r): PendingOrderLine => ({ ...r, order_line: 0, customer_po_no: '' }))
       : api<PendingOrderLine[]>(`/sales/orders/pending-lines/?party=${form.party}`),
     enabled: Boolean(form.party) && editable,
@@ -303,6 +305,17 @@ export function GateEntryEditor() {
     setForm((f) => (f.lines.some((l) => !l.order_line && !l.po_line && l.item === rec.id) ? f : {
       ...f, lines: [...f.lines, { item: rec.id, item_code: rec.code, item_name: rec.name, order_line: null, challan_qty: '' }],
     }))
+  }
+  /** A searched item that is on an open order is offered as that order line first, so the entry stays linked to the
+   *  order; the guard can still say it isn't on an order (CMC allows free items). */
+  function pickSearchedItem(rec: Item) {
+    const rows = (pending.data ?? []).filter((r) => r.item === rec.id && !byOrderLine.has(rowKey(r)))
+    if (rows.length === 1) {
+      // Only one order line fits: it is ticked at once (the guard can untick it above if it isn't right).
+      toggleOrderLine(rows[0], true)
+      setNotice(`${rec.code} is on one open order, ${rows[0].customer_po_no || rows[0].order_number}: ticked there. Enter its challan quantity, or untick it if it isn't on that order.`)
+    } else if (rows.length) setOrderMatch({ item: rec, rows })
+    else addFreeItem(rec)
   }
   function setLine(match: (l: GateEntryLine) => boolean, patch: Partial<GateEntryLine>) {
     set({ lines: form.lines.map((l) => (match(l) ? { ...l, ...patch } : l)) })
@@ -586,7 +599,7 @@ export function GateEntryEditor() {
                     <Lookup<Item> endpoint="/masters/items/" params={{ is_active: 'true' }} value={itemSearch} display={(r) => `${r.code} - ${r.name}`} aria-label="Search item"
                       onChange={(iid, rec) => {
                         setItemSearch(null)
-                        if (iid && rec) addFreeItem(rec)
+                        if (iid && rec) pickSearchedItem(rec)
                       }} />
                   </div>
                   <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => setNewItemOpen(true)}>Add new item</Button>
@@ -625,6 +638,35 @@ export function GateEntryEditor() {
             addFreeItem(item)
             setNotice(`${item.code} - ${item.name} added to the lines. Enter its challan quantity.`)
           }} />
+      )}
+      {orderMatch && (
+        <Modal wide icon={RiFileList3Line} title={`${orderMatch.item.code} is on an open order`}
+          description="Tick the order line this material came against, so the gate entry stays linked to the order."
+          onClose={() => setOrderMatch(null)}
+          footer={<>
+            <Button tone="neutral" onClick={() => setOrderMatch(null)}>Cancel</Button>
+            <Button tone="soft" onClick={() => { addFreeItem(orderMatch.item); setOrderMatch(null) }}>Not on an order</Button>
+          </>}>
+          <Table dense>
+            <thead><tr><Th>{isPurchase ? 'PO no.' : 'Customer PO no.'}</Th><Th>Our order no.</Th><Th>Date</Th><Th align="right">Balance on order</Th><Th align="right">Rate</Th><Th /></tr></thead>
+            <tbody>
+              {orderMatch.rows.map((r) => (
+                <Tr key={rowKey(r)}>
+                  <Td strong>{r.customer_po_no || r.order_number}</Td>
+                  <Td muted>{r.order_number}</Td>
+                  <Td muted className="whitespace-nowrap">{date(r.order_date)}</Td>
+                  <Td align="right" className="tabular-nums">{r.open_ended ? <span className="text-text-sub-600">Open order</span> : qty(r.balance_qty)}</Td>
+                  <Td align="right" className="tabular-nums">{money(r.rate)}</Td>
+                  <Td align="right"><Button size="xsmall" onClick={() => {
+                    toggleOrderLine(r, true)
+                    setOrderMatch(null)
+                    setNotice(`${orderMatch.item.code} ticked on order ${r.customer_po_no || r.order_number}. Enter its challan quantity.`)
+                  }}>Use this order line</Button></Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </Modal>
       )}
       {cancelling && <ReasonDialog title="Cancel this gate entry?" busy={cancel.isPending} onClose={() => setCancelling(false)} onSubmit={(r) => cancel.mutate(r)} />}
     </div>

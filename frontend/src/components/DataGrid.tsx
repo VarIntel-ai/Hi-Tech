@@ -22,7 +22,7 @@ import { cn } from '../alignui/utils/cn'
 import type { Page } from '../api/client'
 import { ColumnsMenu, useColumns, type ColumnDef } from './ColumnsMenu'
 import { FilterLine } from './FilterLine'
-import { ErrorBanner, Modal, useFilters, usePage } from './ui'
+import { ErrorBanner, Loading, Modal, useFilters, usePage } from './ui'
 
 export type GridFilter = 'text' | 'number' | 'date' | { options: { value: string; label: string }[] }
 
@@ -410,6 +410,9 @@ export function DataGrid<T>({ listKey, title, grid, data, loading, error, rowKey
                   ))}
                 </tr>
               ))}
+              {loading && rows.length === 0 && (
+                <tr><td colSpan={shown.length}><Loading /></td></tr>
+              )}
               {!loading && rows.length === 0 && (
                 <tr><td colSpan={shown.length} className="py-12 text-center text-paragraph-sm text-text-sub-600">{empty ?? 'No records match.'}</td></tr>
               )}

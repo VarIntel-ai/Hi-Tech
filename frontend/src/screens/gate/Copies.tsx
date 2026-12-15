@@ -7,7 +7,7 @@ import {
 } from '@remixicon/react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, openFile, storage } from '../../api/client'
-import { Button, cn, ErrorBanner, Modal, Notice } from '../../components/ui'
+import { Button, cn, ErrorBanner, Loading, Modal, Notice } from '../../components/ui'
 
 export interface GateCopy {
   id: number
@@ -217,7 +217,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
             )}
             {mine.data?.length
               ? <div className="copy-grid">{mine.data.map((c) => <CopyBox key={c.id} copy={c} action={canEdit && removeBtn(c, 'Delete this copy')} />)}</div>
-              : !legacy && <p className="copy-empty">{mine.isLoading ? 'Loading…' : 'No copy attached yet.'}</p>}
+              : !legacy && (mine.isLoading ? <Loading compact /> : <p className="copy-empty">No copy attached yet.</p>)}
           </section>
         )}
 
@@ -242,7 +242,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
                   ))}</div>
                 </div>
               ))
-            ) : tray.isLoading ? <p className="copy-empty">Loading…</p> : <ClearPlate />}
+            ) : tray.isLoading ? <Loading compact /> : <ClearPlate />}
             {picking && (
               <div className="copy-pickbar">
                 <span className="flex-1 text-label-sm text-text-strong-950">{picked.length ? `${picked.length} ${picked.length === 1 ? 'photo' : 'photos'} ticked` : 'Nothing ticked'}</span>

@@ -87,33 +87,68 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
         raise ValidationError({"reason": "Give a reason for cancelling."})
     receipt.financial_year.check_date(receipt.date)
     if receipt.status == JobWorkReceipt.Status.AUTHORISED:
-        from apps.sales.models import JobWorkReturn
-
-        billed = JobWorkReturn.objects.filter(receipt_line__receipt=receipt, invoice__status=DocStatus.POSTED).select_related("invoice").first()
-        if billed:
-            raise ValidationError(
-                f"Parts from this challan have been sent back on invoice {billed.invoice.number}. Cancel that invoice first."
-            )
-        rlines = list(receipt.lines.all())
-        sent = returned_by_receipt_line(receipt.company, party_ids=[receipt.party_id], item_ids=[l.item_id for l in rlines])
-        if any(sent[l.pk] > 0 for l in rlines):
-            raise ValidationError("Parts from this challan have already been sent back on an invoice, so it can't be cancelled.")
-        movements = StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_in__gt=0)
-        for m in movements:
-            if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
-                raise ValidationError(
-                    f"{m.item.code} from this receipt has already been used or dispatched; it cannot be taken back out of stock."
-                )
-            StockMovement.objects.create(
-                company=m.company, item=m.item, location=m.location, date=m.date, qty_out=m.qty_in, rate=m.rate,
-                reference=f"Cancelled job work receipt {receipt.number}", source_model=m.source_model, source_id=m.source_id,
-            )
+        _take_out_of_stock(receipt, "Cancelled", "cancelled")
     receipt.status = JobWorkReceipt.Status.CANCELLED
     receipt.cancel_reason = reason[:200]
     receipt.save(update_fields=["status", "cancel_reason", "updated_at"])
     GateEntry.objects.filter(pk=receipt.gate_entry_id, status=GateEntry.Status.RECEIVED).update(status=GateEntry.Status.OPEN)
     _refresh_drafts(receipt)
     audit.record("CANCEL", receipt, user=user, request=request, changes={"reason": reason})
+    return receipt
+
+
+def _take_out_of_stock(receipt, label, verb):
+    """Undo what authorising put into stock. Refused once parts from the challan have gone back to the party,
+    or the material has been used (legacy: "it can't be cancelled, its bill has been created")."""
+    from apps.sales.models import JobWorkReturn
+
+    billed = JobWorkReturn.objects.filter(receipt_line__receipt=receipt, invoice__status=DocStatus.POSTED).select_related("invoice").first()
+    if billed:
+        raise ValidationError(
+            f"Parts from this challan have been sent back on invoice {billed.invoice.number}, so it can't be {verb}. Cancel that invoice first."
+        )
+    rlines = list(receipt.lines.all())
+    sent = returned_by_receipt_line(receipt.company, party_ids=[receipt.party_id], item_ids=[l.item_id for l in rlines])
+    if any(sent[l.pk] > 0 for l in rlines):
+        raise ValidationError(f"Parts from this challan have already been sent back on an invoice, so it can't be {verb}.")
+    # What the receipt still holds in each store: a receipt reopened and authorised again has its earlier
+    # movements in and out, so only the net is taken back.
+    held = {}
+    for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk).select_related("item", "location").order_by("pk"):
+        key = (m.item_id, m.location_id)
+        entry = held.setdefault(key, [m, Decimal(0)])
+        entry[0] = m
+        entry[1] += m.qty_in - m.qty_out
+    for m, qty in held.values():
+        if qty <= 0:
+            continue
+        if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < qty:
+            raise ValidationError(
+                f"{m.item.code} from this receipt has already been used or dispatched; it cannot be taken back out of stock."
+            )
+        StockMovement.objects.create(
+            company=m.company, item=m.item, location=m.location, date=receipt.date, qty_out=qty, rate=m.rate,
+            reference=f"{label} job work receipt {receipt.number}"[:60], source_model=receipt._meta.label, source_id=receipt.pk,
+        )
+
+
+@transaction.atomic
+def unauthorise_receipt(receipt, *, user=None, request=None):
+    """Open an authorised receipt for changes (legacy S3012: untick Authorise). Its stock is taken back out and the
+    gate entry waits again; saving it in full authorises it again."""
+    receipt = JobWorkReceipt.objects.select_for_update().get(pk=receipt.pk)
+    if receipt.status != JobWorkReceipt.Status.AUTHORISED:
+        raise ValidationError("Only an authorised receipt can be opened for changes.")
+    receipt.financial_year.check_date(receipt.date)
+    _take_out_of_stock(receipt, "Reopened", "changed")
+    # The movements in and out stay as a record; the next authorisation adds fresh ones.
+    receipt.status = JobWorkReceipt.Status.DRAFT
+    receipt.authorised_by = None
+    receipt.authorised_at = None
+    receipt.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
+    GateEntry.objects.filter(pk=receipt.gate_entry_id, status=GateEntry.Status.RECEIVED).update(status=GateEntry.Status.OPEN)
+    _refresh_drafts(receipt)
+    audit.record("UPDATE", receipt, user=user, request=request, changes={"authorised": False})
     return receipt
 
 
@@ -217,6 +252,27 @@ def open_challan_lines(company, party, item, *, as_on, exclude_invoice=None):
         balance = line.received_qty - line.rejected_qty - returned[line.pk]
         if balance > 0:
             out.append((line, balance))
+    return out
+
+
+def pending_challan_totals(rows):
+    """Pending challan rows added up per party and item, in party then item order."""
+    totals = {}
+    for r in rows:
+        t = totals.get((r["party"], r["item"]))
+        if t is None:
+            t = totals[(r["party"], r["item"])] = {
+                k: r[k] for k in ("party", "party_code", "party_name", "item", "item_code", "item_name")
+            } | {"challans": 0, "received_qty": ZERO, "dispatched_qty": ZERO, "rejected_qty": ZERO, "balance_qty": ZERO,
+                 "oldest_age_days": 0}
+        t["challans"] += 1
+        for k in ("received_qty", "dispatched_qty", "rejected_qty", "balance_qty"):
+            t[k] += Decimal(r[k])
+        t["oldest_age_days"] = max(t["oldest_age_days"], r["age_days"])
+    out = sorted(totals.values(), key=lambda t: (t["party_code"], t["item_code"]))
+    for t in out:
+        for k in ("received_qty", "dispatched_qty", "rejected_qty", "balance_qty"):
+            t[k] = _q3(t[k])
     return out
 
 

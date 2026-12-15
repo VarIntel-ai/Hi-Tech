@@ -758,6 +758,22 @@ export interface PendingChallanRow {
   age_days: number
 }
 
+/** Pending challans added up for one party and item (?group=item). */
+export interface PendingChallanTotal {
+  party: number
+  party_code: string
+  party_name: string
+  item: number
+  item_code: string
+  item_name: string
+  challans: number
+  received_qty: Decimal
+  dispatched_qty: Decimal
+  rejected_qty: Decimal
+  balance_qty: Decimal
+  oldest_age_days: number
+}
+
 /* ------------------------------------------------------------------ purchase */
 
 export interface TaxAmounts {

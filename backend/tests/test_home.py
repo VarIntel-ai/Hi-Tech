@@ -293,9 +293,10 @@ class HomeFeedTests(TestCase):
         self.assertEqual(entry.status_code, 201, entry.data)
         receipt = self.client.post("/api/gate/job-work-receipts/", {
             "series": NumberSeries.objects.get(company=c, doc_type="JR").pk, "date": "2026-06-15", "gate_entry": entry.data["id"],
-            "lines": [{"gate_line": entry.data["lines"][0]["id"], "received_qty": "100", "rate": "120",
+            "lines": [{"gate_line": entry.data["lines"][0]["id"], "received_qty": "99", "rate": "120",
                        "location": Location.objects.get(company=c, code="JWS").pk}]}, format="json")
         self.assertEqual(receipt.status_code, 201, receipt.data)
+        self.assertEqual(receipt.data["status"], "D")  # one short, so it waits for authorisation
         self.assertEqual(self.home()["jobwork"]["challans"], before)  # a receipt not yet approved is not a challan lying here
         self.assertEqual(self.client.post(f"/api/gate/job-work-receipts/{receipt.data['id']}/authorise/").status_code, 200)
         self.assertEqual(self.home()["jobwork"]["challans"], before + 1)

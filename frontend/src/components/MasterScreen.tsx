@@ -1,16 +1,16 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, qs, type Page } from '../api/client'
 import type { State } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
 import { UnitTag } from './UnitTag'
 import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
-import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
+import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine } from '@remixicon/react'
 import { MENU } from '../menu'
+import { DataGrid, useGrid, type GridAction, type GridColumn, type GridFilter } from './DataGrid'
 import {
-  Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Modal, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
-  TextInput, Th, Tr, useDebounced, useParamState,
+  Button, Card, Checkbox, cn, ErrorBanner, Field, fieldError, IconButton, Modal, Notice, PageHeader, Select, TextArea, TextInput,
 } from './ui'
 
 export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date' | 'address'
@@ -33,10 +33,41 @@ export interface FieldDef {
 }
 
 export interface Column<T> {
+  /** The column's key: the same key in the view's grid_fields on the server (it filters and sorts by it). */
+  key: string
   label: string
   render: (row: T) => ReactNode
   align?: 'right'
   strong?: boolean
+  /** How the column's filter box works; leave out (or false) for none. */
+  filter?: GridFilter | false
+  /** Plain value for downloads when `render` gives more than text (a badge, a placeholder). */
+  text?: (row: T) => string | number | null | undefined
+  /** Starting width in px. */
+  width?: number
+  /** false: hidden until the user picks it (Columns). */
+  on?: boolean
+}
+
+/** Yes / No options for a boolean column's filter. */
+export const YES_NO: GridFilter = { options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] }
+
+function gridColumns<T>(columns: Column<T>[]): GridColumn<T>[] {
+  return columns.map((c, j) => {
+    const strong = c.strong ?? j === 0
+    const plain = (row: T) => {
+      const v = c.render(row)
+      return typeof v === 'string' || typeof v === 'number' ? v : ''
+    }
+    return {
+      key: c.key, label: c.label, width: c.width, on: c.on, fixed: j === 0 || undefined, align: c.align,
+      filter: c.filter ?? false, sortable: c.filter ? undefined : false,
+      text: c.text ?? plain,
+      cell: (row: T) => j === 0
+        ? <span className={cn('inline-flex items-center gap-1.5', strong && 'font-medium')}>{c.render(row)}<UnitTag row={row} /></span>
+        : strong ? <span className="font-medium">{c.render(row)}</span> : c.render(row),
+    }
+  })
 }
 
 export interface MasterConfig<T extends { id: number }> {
@@ -72,19 +103,22 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const [askUnit, setAskUnit] = useState(false)
   const queryClient = useQueryClient()
   const states = useStates()
-  const [search, setSearch] = useParamState('q')
-  const [page, setPage] = useState(1)
+  // The grid's search box is the Find box: it searches when Enter is pressed, like the filters on every list.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => gridColumns(config.columns), [config])
+  const grid = useGrid(columns, {})
+  const { page, size } = grid
   const [editing, setEditing] = useState<Record<string, any> | null>(null)
-  const searchRef = useRef<HTMLInputElement>(null)
-  const debounced = useDebounced(search, 300)
   const paginated = config.paginated !== false
 
+  const fetchPage = async (p: number, n: number): Promise<Page<T>> => {
+    const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ ...grid.params, page: paginated ? p : undefined, page_size: paginated ? n : undefined, ...config.filters })}`, { allUnits: true })
+    // A list the server sends whole is paged here, so the grid's footer works the same.
+    return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data.slice((p - 1) * n, p * n) } : data
+  }
   const list = useQuery({
-    queryKey: [config.endpoint, 'list', debounced, page, config.filters],
-    queryFn: async () => {
-      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, page: paginated ? page : undefined, ...config.filters })}`, { allUnits: true })
-      return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data } : data
-    },
+    queryKey: [config.endpoint, 'list', grid.params, page, size, config.filters],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -133,9 +167,10 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F3 opens the grid's search box, as Find did in the old program (the grid's own key for it is /).
       if (e.key === 'F3') {
         e.preventDefault()
-        searchRef.current?.focus()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' }))
       }
     }
     window.addEventListener('keydown', onKey)
@@ -167,30 +202,15 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     if (next) open(next)
   }
 
+  const actions: GridAction[] = canAdd
+    ? [{ label: 'Add', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => (units.length > 1 ? setAskUnit(true) : open(null)) }]
+    : []
+
   const icon = MENU.flatMap((g) => g.items).find((i) => i.code === config.code)?.icon
 
   return (
     <div>
-      <PageHeader title={config.title} code={config.code} icon={icon}>
-        <TextInput
-          ref={searchRef}
-          icon={RiSearchLine}
-          className="w-64"
-          placeholder="Find (F3)"
-          aria-label="Find"
-          value={search}
-          onChange={(v) => {
-            setSearch(v)
-            setPage(1)
-          }}
-        />
-        {canAdd && (
-          <Button tone="primary" icon={RiAddLine} onClick={() => (units.length > 1 ? setAskUnit(true) : open(null))}>
-            Add
-          </Button>
-        )}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
+      <PageHeader title={config.title} code={config.code} icon={icon} />
       {askUnit && (
         <Modal title="Which unit is this for?" description="You have several units ticked. A new record belongs to one of them." onClose={() => setAskUnit(false)}>
           <div className="space-y-2">
@@ -212,34 +232,9 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
         </Modal>
       )}
       <div className={cn('grid items-start gap-6', editing && 'xl:grid-cols-[minmax(0,1fr)_480px]')}>
-        <Card flush bodyClassName="p-2">
-          <Table>
-            <thead>
-              <tr>
-                {config.columns.map((c) => (
-                  <Th key={c.label} align={c.align}>
-                    {c.label}
-                  </Th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <Tr key={row.id} selected={editing?.id === row.id} onClick={() => open(row)}>
-                  {config.columns.map((c, j) => (
-                    <Td key={c.label} align={c.align} strong={c.strong ?? j === 0} className="whitespace-nowrap">
-                      {j === 0 ? <span className="inline-flex items-center gap-1.5">{c.render(row)}<UnitTag row={row} /></span> : c.render(row)}
-                    </Td>
-                  ))}
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={config.columns.length} icon={icon} />}
-            </tbody>
-          </Table>
-          {paginated && list.data && (
-            <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} />
-          )}
-        </Card>
+        <DataGrid listKey={`master-${config.code}`} title={config.title} grid={grid} fetchPage={fetchPage} data={list.data}
+          loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={open} actions={actions} noun="records"
+          onRefresh={() => void list.refetch()} />
         {editing && (
           <form
             className="xl:sticky xl:top-20"

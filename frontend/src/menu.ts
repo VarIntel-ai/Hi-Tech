@@ -64,6 +64,7 @@ export const MODULES: MenuModule[] = [
         items: [
           { code: 'S1002', label: 'Plant Master', path: '/masters/plants', icon: RiBuilding2Line, perm: 'masters.view_plant', keywords: 'plant factory works unit branch dispatch address gstin' },
           { code: 'S1003', label: 'Store / Location Master', path: '/masters/locations', icon: RiMapPin2Line, perm: 'masters.view_location', keywords: 'store location godown dispatch from' },
+          { code: 'S1003R', label: 'Rack Master', path: '/masters/racks', icon: RiMapPin2Line, perm: 'masters.view_rack', keywords: 'rack bin shelf store location put away' },
         ],
       },
       {
@@ -299,6 +300,7 @@ export const MODULES: MenuModule[] = [
         label: 'Setup',
         items: [
           { code: 'S9001', label: 'Company Setup', path: '/admin/company', icon: RiBuilding2Line, perm: 'core.change_company' },
+          { code: 'S9003', label: 'Settings', path: '/admin/settings', icon: RiSettings3Line, perm: 'core.change_company', keywords: 'company settings rules switches e-invoice round off negative stock f57 options configuration' },
           { code: 'S9002', label: 'Users & Rights', path: '/admin/users', icon: RiUserSettingsLine, perm: 'auth.view_user' },
           { code: 'S9020', label: 'Financial Year & Date Locking', path: '/admin/years', icon: RiCalendarScheduleLine, perm: 'core.view_financialyear' },
           { code: 'S8016', label: 'Log Audit', path: '/admin/audit', icon: RiHistoryLine, perm: 'core.view_auditlog' },

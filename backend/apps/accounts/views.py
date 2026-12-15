@@ -2,7 +2,8 @@ from decimal import Decimal
 
 import django_filters
 from django.core.exceptions import ValidationError
-from django.db.models import F, Q, Sum
+from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Greatest, NullIf
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -13,6 +14,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet, with_units
 from apps.core.context import get_companies, get_company
+from apps.core.grid import CHOICE, DATE, NUMBER, Col
 from apps.core.models import FinancialYear
 from apps.core.permissions import require_perm
 from apps.masters.models import Party
@@ -20,7 +22,7 @@ from apps.masters.models import Party
 from . import reports
 from . import serializers as s
 from . import vouchers as voucher_services
-from .models import AccountGroup, AccountVoucher, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
+from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
 
 
 class AccountGroupViewSet(CompanyScopedViewSet):
@@ -33,6 +35,7 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
     queryset = LedgerAccount.objects.select_related("group")
     serializer_class = s.LedgerAccountSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "group": "group__name", "system": "system_key", "opening": "opening_balance"}
     filterset_fields = ["group", "is_active"]
 
     @action(detail=True)
@@ -135,6 +138,20 @@ class AccountVoucherFilter(django_filters.FilterSet):
         fields = ["kind", "status", "book", "series", "is_pdc"]
 
 
+_DEC = DecimalField(max_digits=16, decimal_places=2)
+
+
+def _line_total(field):
+    """A voucher's total debit or credit, as a sub-query so a search through its lines cannot multiply it."""
+    total = (AccountVoucherLine.objects.filter(voucher=OuterRef("pk")).order_by().values("voucher")
+             .annotate(t=Sum(field)).values("t"))
+    return Coalesce(Subquery(total, output_field=_DEC), Value(Decimal(0)), output_field=_DEC)
+
+
+# Into the cash or bank book (received) less out of it (paid), as the list shows it.
+_BOOK_IN = _line_total("credit") - _line_total("debit")
+
+
 class AccountVoucherViewSet(CompanyScopedViewSet):
     """Cash voucher (legacy S7003), bank voucher (S7004), journal voucher (S7002)."""
 
@@ -144,6 +161,19 @@ class AccountVoucherViewSet(CompanyScopedViewSet):
     filterset_class = AccountVoucherFilter
     search_fields = ["number", "narration", "cheque_no", "utr_no", "lines__account__name"]
     ordering_fields = ["date", "number"]
+    # The voucher lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "book": Col("book__name"),
+        "accounts": Col("lines__account__name", many=True),
+        "narration": Col("narration"),
+        "cheque": Col("grid_cheque", annotate=Coalesce(NullIf("cheque_no", Value("")), "utr_no")),
+        "amount": Col("grid_amount", NUMBER, annotate=Greatest(_line_total("debit"), _line_total("credit"), output_field=_DEC)),
+        "received": Col("grid_received", NUMBER, annotate=Greatest(_BOOK_IN, Value(Decimal(0)), output_field=_DEC)),
+        "paid": Col("grid_paid", NUMBER, annotate=Greatest(Value(Decimal(0)) - _BOOK_IN, Value(Decimal(0)), output_field=_DEC)),
+        "status": Col("status", CHOICE),
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()

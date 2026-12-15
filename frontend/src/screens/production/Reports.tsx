@@ -1,9 +1,8 @@
 import { RiBarChart2Line, RiFileExcel2Line, RiFileList2Line, RiPieChart2Line } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
 import { api, qs } from '../../api/client'
 import { Link } from 'react-router-dom'
-import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr } from '../../components/ui'
+import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useProdList } from './Masters'
 import type { Machine, Operator, Shift } from './types'
@@ -38,11 +37,8 @@ interface RegRow {
 
 /** Legacy S4005 Production Register / S4025 Daily Production. */
 export function ProductionRegister() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [machine, setMachine] = useState('')
-  const [operator, setOperator] = useState('')
-  const [shift, setShift] = useState('')
+  const f = useFilters({ from: firstOfMonth(), to: today(), machine: '', operator: '', shift: '' })
+  const { from, to, machine, operator, shift } = f.applied
   const machines = useProdList<Machine>('/production/machines/')
   const operators = useProdList<Operator>('/production/operators/')
   const shifts = useProdList<Shift>('/production/shifts/')
@@ -59,11 +55,11 @@ export function ProductionRegister() {
       </PageHeader>
       <ErrorBanner error={reg.error} />
       <Card flush>
-        <FilterBar>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-          <Select aria-label="Machine" className="w-40" value={machine} placeholder="All machines" options={(machines.data ?? []).map((m) => ({ value: m.id, label: m.code }))} onChange={setMachine} />
-          <Select aria-label="Operator" className="w-44" value={operator} placeholder="All operators" options={(operators.data ?? []).map((o) => ({ value: o.id, label: o.name }))} onChange={setOperator} />
-          <Select aria-label="Shift" className="w-32" value={shift} placeholder="All shifts" options={(shifts.data ?? []).map((s) => ({ value: s.id, label: s.name }))} onChange={setShift} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+          <Select aria-label="Machine" className="w-40" value={f.draft.machine} placeholder="All machines" options={(machines.data ?? []).map((m) => ({ value: m.id, label: m.code }))} onChange={f.set('machine')} />
+          <Select aria-label="Operator" className="w-44" value={f.draft.operator} placeholder="All operators" options={(operators.data ?? []).map((o) => ({ value: o.id, label: o.name }))} onChange={f.set('operator')} />
+          <Select aria-label="Shift" className="w-32" value={f.draft.shift} placeholder="All shifts" options={(shifts.data ?? []).map((s) => ({ value: s.id, label: s.name }))} onChange={f.set('shift')} />
         </FilterBar>
         <div className="p-2">
           <Table dense>
@@ -111,9 +107,8 @@ interface PvaRow {
 
 /** Legacy S4015 Production Plan v/s Actual and S4029 Work Order Status. */
 export function PlanVsActual() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [status, setStatus] = useState('A')
+  const f = useFilters({ from: firstOfMonth(), to: today(), status: 'A' })
+  const { from, to, status } = f.applied
   const pva = useQuery({
     queryKey: ['/production/reports/plan-vs-actual', from, to, status],
     queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`, { allUnits: true }),
@@ -126,9 +121,9 @@ export function PlanVsActual() {
       </PageHeader>
       <ErrorBanner error={pva.error} />
       <Card flush>
-        <FilterBar>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-          <Select aria-label="Status" className="w-44" value={status} placeholder="Open and closed" options={[{ value: 'A', label: 'Open (approved)' }, { value: 'C', label: 'Closed' }]} onChange={setStatus} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+          <Select aria-label="Status" className="w-44" value={f.draft.status} placeholder="Open and closed" options={[{ value: 'A', label: 'Open (approved)' }, { value: 'C', label: 'Closed' }]} onChange={f.set('status')} />
         </FilterBar>
         <div className="p-2">
           <Table dense>
@@ -164,9 +159,8 @@ interface RejRow { key: string; production: string; qc: string; total: string; p
 
 /** Legacy S1526 Rejection Analysis. */
 export function RejectionAnalysis() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [group, setGroup] = useState('reason')
+  const f = useFilters({ from: firstOfMonth(), to: today(), group: 'reason' })
+  const { from, to, group } = f.applied
   const rej = useQuery({
     queryKey: ['/production/reports/rejection-analysis', from, to, group],
     queryFn: () => api<RejRow[]>(`/production/reports/rejection-analysis/${qs({ from, to, group })}`, { allUnits: true }),
@@ -181,9 +175,9 @@ export function RejectionAnalysis() {
       </PageHeader>
       <ErrorBanner error={rej.error} />
       <Card flush>
-        <FilterBar>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-          <Select aria-label="Group by" className="w-44" value={group} onChange={setGroup}
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+          <Select aria-label="Group by" className="w-44" value={f.draft.group} onChange={f.set('group')}
             options={[{ value: 'reason', label: 'By reason' }, { value: 'item', label: 'By item' }, { value: 'machine', label: 'By machine' }, { value: 'operator', label: 'By operator' }]} />
         </FilterBar>
         <div className="p-2">

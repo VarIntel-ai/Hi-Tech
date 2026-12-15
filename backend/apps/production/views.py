@@ -2,6 +2,8 @@ from decimal import Decimal, InvalidOperation
 
 import django_filters
 from django.core.exceptions import ValidationError
+from django.db.models import DecimalField, F, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import mixins, viewsets
@@ -11,6 +13,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet, with_units
 from apps.core.context import get_companies, get_company
+from apps.core.grid import NUMBER, Col, auto_col
 from apps.core.permissions import require_perm
 
 from . import serializers as s
@@ -31,6 +34,17 @@ from .models import (
 )
 
 
+def _sum_of(qs, group, field):
+    """A per-row total from a sub-query, so joins elsewhere (search, filters) never multiply it."""
+    total = qs.values(group).annotate(t=Sum(field)).values("t")[:1]
+    return Coalesce(Subquery(total, output_field=DecimalField(max_digits=18, decimal_places=3)), Value(0, output_field=DecimalField()))
+
+
+def _grid(model, fields, **computed):
+    """Grid columns read from the model, plus computed (annotated) ones."""
+    return {**{key: auto_col(model, path) for key, path in fields.items()}, **computed}
+
+
 def _qty(value, field):
     try:
         q = Decimal(str(value if value not in (None, "") else 0))
@@ -48,6 +62,8 @@ class MachineViewSet(CompanyScopedViewSet):
     queryset = Machine.objects.all()
     serializer_class = s.MachineSerializer
     search_fields = ["code", "name", "line"]
+    grid_fields = {"code": "code", "name": "name", "line": "line", "department": "department", "per_hour": "capacity_per_hour",
+                   "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -55,6 +71,7 @@ class OperatorViewSet(CompanyScopedViewSet):
     queryset = Operator.objects.all()
     serializer_class = s.OperatorSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "department": "department", "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -62,6 +79,7 @@ class ShiftViewSet(CompanyScopedViewSet):
     queryset = Shift.objects.all()
     serializer_class = s.ShiftSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -69,6 +87,7 @@ class ReasonViewSet(CompanyScopedViewSet):
     queryset = Reason.objects.all()
     serializer_class = s.ReasonSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "kind": "kind", "active": "is_active"}
     filterset_fields = ["kind", "is_active"]
 
 
@@ -128,6 +147,8 @@ class BomViewSet(_RevisionedViewSet):
     serializer_class = s.BomSerializer
     filterset_class = BomFilter
     search_fields = ["item__code", "item__name", "location__code"]
+    grid_fields = {"item": "item__code", "process": "location__code", "rev": "rev_no", "rev_date": "rev_date",
+                   "materials": "lines__component__code", "cycle": "cycle_time_sec", "jobwork": "is_jobwork", "status": "status"}
     approve_perm = "production.approve_bom"
     add_perm = "production.add_bom"
     approve_fn = staticmethod(services.approve_bom)
@@ -146,6 +167,7 @@ class InspectionPlanViewSet(_RevisionedViewSet):
     serializer_class = s.InspectionPlanSerializer
     filterset_fields = ["item", "status"]
     search_fields = ["item__code", "item__name"]
+    grid_fields = {"item": "item__code", "rev": "rev_no", "rev_date": "rev_date", "parameters": "parameters__parameter", "status": "status"}
     approve_perm = "production.approve_inspectionplan"
     add_perm = "production.add_inspectionplan"
     approve_fn = staticmethod(services.approve_plan)
@@ -175,6 +197,13 @@ class WorkOrderViewSet(CompanyScopedViewSet):
     filterset_class = WorkOrderFilter
     search_fields = ["number", "lot_no", "party__name", "lines__item__code", "lines__item__name"]
     ordering_fields = ["date", "number"]
+    grid_columns = _grid(WorkOrder, {
+        "number": "number", "date": "date", "type": "wo_type", "party": "party__name", "process": "location__code", "lot": "lot_no",
+        "items": "lines__item__code", "status": "status",
+    }, planned=Col("grid_planned", NUMBER, annotate=_sum_of(WorkOrderLine.objects.filter(work_order=OuterRef("pk")), "work_order", "plan_qty")),
+        made=Col("grid_made", NUMBER, annotate=_sum_of(
+            ProductionLine.objects.filter(wo_line__work_order=OuterRef("pk"), entry__status=ProductionEntry.Status.POSTED),
+            "wo_line__work_order", "prod_qty")))
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -227,6 +256,11 @@ class ProductionEntryViewSet(CompanyScopedViewSet):
     filterset_class = EntryFilter
     search_fields = ["number", "lines__item__code", "lines__item__name", "lines__wo_line__work_order__number"]
     ordering_fields = ["date", "number"]
+    grid_columns = _grid(ProductionEntry, {
+        "number": "number", "date": "date", "shift": "shift__code", "items": "lines__item__code", "status": "status",
+    }, made=Col("grid_made", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", "prod_qty")),
+        rejected=Col("grid_rejected", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", "rej_qty")),
+        good=Col("grid_good", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", F("prod_qty") - F("rej_qty"))))
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -276,6 +310,11 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
     serializer_class = s.InspectionSerializer
     filterset_fields = ["result", "is_cancelled", "hold_reason"]
     search_fields = ["production_line__item__code", "production_line__item__name", "production_line__entry__number", "form_no"]
+    grid_columns = _grid(Inspection, {
+        "date": "date", "entry": "production_line__entry__number", "party": "production_line__wo_line__work_order__party__name",
+        "item": "production_line__item__code", "accepted": "accepted_qty", "rejected": "rejected_qty", "hold": "hold_qty",
+        "hold_reason": "hold_reason", "result": "result", "remarks": "remarks", "by": "inspected_by__username",
+    }, lot=Col("grid_lot", NUMBER, annotate=F("production_line__prod_qty") - F("production_line__rej_qty")))
 
     def get_queryset(self):
         # Reading may cover every ticked unit; inspecting, cancelling and deciding work in the one unit.

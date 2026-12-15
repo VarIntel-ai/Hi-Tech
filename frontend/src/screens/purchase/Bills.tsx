@@ -1,7 +1,7 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiBankCardLine, RiCalculatorLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiFileTextLine,
-  RiReceiptLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiTruckLine, RiUser3Line,
+  RiReceiptLine, RiSaveLine, RiSendPlaneLine, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -9,11 +9,11 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
@@ -24,58 +24,52 @@ const STATUSES = [
   { value: 'X', label: 'Cancelled' },
 ]
 
+const BILL_COLUMNS: GridColumn<PurchaseBill>[] = [
+  { key: 'number', label: 'Voucher no.', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'party', label: 'Supplier', width: 240, filter: 'text', text: (r) => r.party_name,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'bill', label: 'Supplier bill', width: 180, filter: 'text', text: (r) => `${r.bill_no} · ${date(r.bill_date)}`,
+    cell: (r) => <span className="text-text-sub-600">{r.bill_no} · {date(r.bill_date)}</span> },
+  { key: 'taxable', label: 'Taxable', width: 120, align: 'right', filter: 'number', text: (r) => r.taxable_value, cell: (r) => money(r.taxable_value) },
+  { key: 'gst', label: 'GST', width: 110, align: 'right', filter: 'number', text: (r) => sumTax(r).toFixed(2), cell: (r) => money(sumTax(r)) },
+  { key: 'total', label: 'Bill total', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total, cell: (r) => money(r.grand_total) },
+  { key: 'net', label: 'Net payable', width: 120, align: 'right', filter: 'number', text: (r) => r.net_payable,
+    cell: (r) => <span className="font-medium text-text-strong-950">{money(r.net_payable)}</span> },
+  { key: 'status', label: 'Status', width: 120, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function PurchaseBillList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(BILL_COLUMNS, { status: '', from: firstOfMonth(), to: today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PurchaseBill>>(`/purchase/bills/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, status, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/purchase/bills', debounced, status, from, to, page],
-    queryFn: () => api<Page<PurchaseBill>>(`/purchase/bills/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/purchase/bills', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('purchase.add_purchasebill')
+    ? [{ label: 'New bill', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/bills/new') }] : []
   return (
     <div>
       <PageHeader title="Purchase bills" code="S7048" icon={RiReceiptLine}
-        description="Supplier invoices passed against material receipts. Posting a bill makes the accounting entry and the amount payable to the supplier.">
-        {can('purchase.add_purchasebill') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/bills/new">New bill</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Voucher, supplier bill no., supplier" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Voucher no.</Th><Th>Date</Th><Th>Supplier</Th><Th>Supplier bill</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Bill total</Th><Th align="right">Net payable</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/bills/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td muted className="whitespace-nowrap">{r.bill_no} · {date(r.bill_date)}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
-                  <Td align="right" className="tabular-nums">{money(sumTax(r))}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
-                  <Td align="right" strong className="tabular-nums">{money(r.net_payable)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiReceiptLine}>No bills in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="bills" />}
-      </Card>
+        description="Supplier invoices passed against material receipts. Posting a bill makes the accounting entry and the amount payable to the supplier." />
+      <DataGrid listKey="purchase-bills" title="Purchase bills" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/bills/${r.id}`)} actions={actions} noun="bills"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No bills match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
+        </>} />
     </div>
   )
 }

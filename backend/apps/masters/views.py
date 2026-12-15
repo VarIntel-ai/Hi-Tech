@@ -18,7 +18,7 @@ from apps.inventory.models import stock_on_hand
 
 from . import serializers as s
 from . import vendor_form
-from .models import Hsn, Item, Location, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 DOCUMENT_TYPES = {".pdf", ".jpg", ".jpeg", ".png", ".xlsx", ".xls", ".doc", ".docx"}
 MAX_DOCUMENT = 10 * 1024 * 1024
@@ -28,18 +28,21 @@ class UomViewSet(CompanyScopedViewSet):
     queryset = Uom.objects.all()
     serializer_class = s.UomSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "uqc": "gst_uqc", "decimals": "decimals"}
 
 
 class HsnViewSet(CompanyScopedViewSet):
     queryset = Hsn.objects.prefetch_related("rates")
     serializer_class = s.HsnSerializer
     search_fields = ["code", "description"]
+    grid_fields = {"code": "code", "description": "description", "service": "is_service"}
 
 
 class PlantViewSet(CompanyScopedViewSet):
     queryset = Plant.objects.select_related("state", "company")
     serializer_class = s.PlantSerializer
     search_fields = ["code", "name", "city", "gstin"]
+    grid_fields = {"code": "code", "name": "name", "city": "city", "state": "state__name", "gstin": "gstin", "active": "is_active"}
 
     @action(detail=True, methods=["post"], url_path="make-series", permission_classes=[IsAuthenticated])
     def make_series(self, request, pk=None):
@@ -77,12 +80,21 @@ class LocationViewSet(CompanyScopedViewSet):
     queryset = Location.objects.select_related("plant", "company")
     serializer_class = s.LocationSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "plant": "plant__code", "active": "is_active"}
+
+
+class RackViewSet(CompanyScopedViewSet):
+    queryset = Rack.objects.select_related("location")
+    serializer_class = s.RackSerializer
+    search_fields = ["code", "name", "location__code"]
+    filterset_fields = ["location", "is_active"]
 
 
 class ItemViewSet(CompanyScopedViewSet):
-    queryset = Item.objects.select_related("uom", "hsn")
+    queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack")
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
+    grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate"}
     filterset_fields = ["item_type", "is_active", "is_stocked"]
 
     def get_queryset(self):
@@ -148,6 +160,11 @@ class PartyViewSet(CompanyScopedViewSet):
     serializer_class = s.PartySerializer
     search_fields = ["code", "name", "gstin", "city", "registration_no"]
     filterset_class = PartyFilter
+    # The supplier list's grid (purchase/Suppliers.tsx): column filters and heading sort (apps/core/grid.py).
+    grid_fields = {
+        "code": "code", "name": "name", "group": "supplier_group__name", "category": "category__name", "gstin": "gstin",
+        "msme": "msme", "credit_days": "credit_days", "approval": "approval_status", "city": "city", "state": "state__name",
+    }
 
     def get_queryset(self):
         return limit_parties(super().get_queryset(), self.request)
@@ -274,6 +291,8 @@ class PartyItemViewSet(CompanyScopedViewSet):
     queryset = PartyItem.objects.select_related("party", "item")
     serializer_class = s.PartyItemSerializer
     search_fields = ["party__name", "item__code", "item__name", "customer_item_code"]
+    grid_fields = {"customer": "party__name", "item": "item__code", "part_no": "customer_item_code", "rate": "rate",
+                   "discount": "discount_pct", "valid_from": "valid_from"}
     filterset_fields = ["party", "item"]
 
 
@@ -281,6 +300,7 @@ class TransporterViewSet(CompanyScopedViewSet):
     queryset = Transporter.objects.all()
     serializer_class = s.TransporterSerializer
     search_fields = ["code", "name", "transporter_id"]
+    grid_fields = {"code": "code", "name": "name", "transporter_id": "transporter_id", "phone": "phone", "active": "is_active"}
 
 
 class VehicleViewSet(CompanyScopedViewSet):
@@ -289,6 +309,8 @@ class VehicleViewSet(CompanyScopedViewSet):
     queryset = Vehicle.objects.select_related("transporter")
     serializer_class = s.VehicleSerializer
     search_fields = ["vehicle_no", "transporter__name", "driver_name"]
+    grid_fields = {"vehicle_no": "vehicle_no", "transporter": "transporter__name", "transporter_id": "transporter__transporter_id",
+                   "driver": "driver_name", "type": "vehicle_type", "active": "is_active"}
 
     def get_queryset(self):
         qs = super().get_queryset()

@@ -1,6 +1,6 @@
 import {
   RiAddLine, RiArrowLeftLine, RiBankCardLine, RiBankLine, RiBookOpenLine, RiCloseCircleLine, RiDeleteBinLine, RiFileTextLine, RiLinksLine,
-  RiMagicLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiWallet3Line,
+  RiMagicLine, RiSaveLine, RiSendPlaneLine, RiTimeLine, RiWallet3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -8,10 +8,11 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { AccountVoucher, AccountVoucherLine, Book, LedgerAccount, OpenBill, PartyBills } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
+  Modal, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -37,72 +38,71 @@ export function useBooks() {
   return useQuery({ queryKey: ['/accounts/books'], queryFn: () => api<Book[]>('/accounts/books/') })
 }
 
+const bookAmt = (r: AccountVoucher) => Number(r.book_amount ?? 0)
+
+/** A voucher list's columns; the server knows the same keys (AccountVoucherViewSet.grid_columns). */
+function voucherColumns(kind: Kind): GridColumn<AccountVoucher>[] {
+  return [
+    { key: 'number', label: 'Number', width: 150, fixed: true, filter: 'text', text: (r) => r.number,
+      cell: (r) => <span className="font-medium">{r.number || '—'}<UnitTag row={r} className="ml-1.5" />{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</span> },
+    { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+    ...(kind !== 'J' ? [{ key: 'book', label: kind === 'C' ? 'Cash account' : 'Bank', width: 170, filter: 'text', text: (r: AccountVoucher) => r.book_name,
+      cell: (r: AccountVoucher) => <span className="text-text-sub-600">{r.book_name}</span> } as GridColumn<AccountVoucher>] : []),
+    { key: 'accounts', label: 'Accounts', width: 240, filter: 'text', sortable: false, text: (r) => r.lines.map((l) => l.account_name).join(', '),
+      cell: (r) => { const t = r.lines.map((l) => l.account_name).join(', '); return <span title={t}>{t}</span> } },
+    { key: 'narration', label: 'Narration', width: 260, filter: 'text', text: (r) => r.narration, cell: (r) => <span className="text-text-sub-600" title={r.narration}>{r.narration}</span> },
+    ...(kind === 'B' ? [{ key: 'cheque', label: 'Cheque / UTR', width: 140, filter: 'text', text: (r: AccountVoucher) => r.cheque_no || r.utr_no,
+      cell: (r: AccountVoucher) => <span className="text-text-sub-600">{r.cheque_no || r.utr_no}</span> } as GridColumn<AccountVoucher>] : []),
+    ...(kind === 'J'
+      ? [{ key: 'amount', label: 'Amount (₹)', width: 120, align: 'right', filter: 'number', text: (r: AccountVoucher) => r.amount, cell: (r: AccountVoucher) => money(r.amount) } as GridColumn<AccountVoucher>]
+      : [
+          { key: 'received', label: 'Received (₹)', width: 120, align: 'right', filter: 'number', text: (r: AccountVoucher) => (bookAmt(r) > 0 ? bookAmt(r).toFixed(2) : ''),
+            cell: (r: AccountVoucher) => (bookAmt(r) > 0 ? money(bookAmt(r)) : '') } as GridColumn<AccountVoucher>,
+          { key: 'paid', label: 'Paid (₹)', width: 120, align: 'right', filter: 'number', text: (r: AccountVoucher) => (bookAmt(r) < 0 ? (-bookAmt(r)).toFixed(2) : ''),
+            cell: (r: AccountVoucher) => (bookAmt(r) < 0 ? money(-bookAmt(r)) : '') } as GridColumn<AccountVoucher>,
+        ]),
+    { key: 'status', label: 'Status', width: 120, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+  ]
+}
+const VOUCHER_COLUMNS: Record<Kind, GridColumn<AccountVoucher>[]> = { C: voucherColumns('C'), B: voucherColumns('B'), J: voucherColumns('J') }
+
 export function AccountVoucherList({ kind }: { kind: Kind }) {
   const k = KINDS[kind]
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
-  const [pdc, setPdc] = useParamState('pdc')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(VOUCHER_COLUMNS[kind], { status: '', pdc: '', from: firstOfMonth(), to: today() })
+  const { f, page, size } = grid
+  const { status, pdc, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ ...grid.params, from: undefined, to: undefined, pdc: undefined, kind, status,
+      is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page, pdc],
-    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/accounts/account-vouchers', kind, grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('accounts.add_accountvoucher')
+    ? [{ label: `New ${k.noun}`, icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate(`${k.path}/new`) }]
+    : []
   return (
     <div>
-      <PageHeader title={k.title} code={k.code} icon={k.icon} description={k.description}>
-        {can('accounts.add_accountvoucher') && <ButtonLink tone="primary" icon={RiAddLine} to={`${k.path}/new`}>New {k.noun}</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, narration, account, cheque" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-          {pdc && (
-            <button type="button" onClick={() => { setPdc(''); setPage(1) }} className="rounded-lg bg-information-lighter px-2.5 py-1.5 text-label-xs text-information-base ring-1 ring-inset ring-information-light" title="Remove this filter">
-              Post-dated cheques only ×
-            </button>
-          )}
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr>
-              <Th>Number</Th><Th>Date</Th>{kind !== 'J' && <Th>{kind === 'C' ? 'Cash account' : 'Bank'}</Th>}<Th>Accounts</Th><Th>Narration</Th>
-              {kind === 'B' && <Th>Cheque / UTR</Th>}
-              {kind === 'J' ? <Th align="right">Amount</Th> : <><Th align="right">Received</Th><Th align="right">Paid</Th></>}<Th>Status</Th>
-            </tr></thead>
-            <tbody>
-              {rows.map((r) => {
-                const amt = Number(r.book_amount ?? 0)
-                return (
-                  <Tr key={r.id} onClick={() => navigate(`${k.path}/${r.id}`)}>
-                    <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" />{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</Td>
-                    <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                    {kind !== 'J' && <Td muted>{r.book_name}</Td>}
-                    <Td>{r.lines.map((l) => l.account_name).join(', ')}</Td>
-                    <Td muted className="max-w-[280px] truncate">{r.narration}</Td>
-                    {kind === 'B' && <Td muted className="whitespace-nowrap">{r.cheque_no || r.utr_no}</Td>}
-                    {kind === 'J'
-                      ? <Td align="right" className="tabular-nums">{money(r.amount)}</Td>
-                      : <><Td align="right" className="tabular-nums">{amt > 0 ? money(amt) : ''}</Td><Td align="right" className="tabular-nums">{amt < 0 ? money(-amt) : ''}</Td></>}
-                    <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                  </Tr>
-                )
-              })}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={k.icon}>No {k.noun}s in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="vouchers" />}
-      </Card>
+      <PageHeader title={k.title} code={k.code} icon={k.icon} description={k.description} />
+      {pdc && (
+        <Notice tone="information">
+          Post-dated cheques only, of every date.{' '}
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => f.apply({ pdc: '' })}>Show all vouchers</button>
+        </Notice>
+      )}
+      <DataGrid listKey={`account-vouchers-${kind}`} title={k.title} grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`${k.path}/${r.id}`)} actions={actions} noun="vouchers" onRefresh={() => void list.refetch()}
+        empty={`No ${k.noun}s match. Widen the period or clear a filter.`}
+        summary={<>{pdc ? 'Post-dated cheques, all dates' : from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-40" value={f.draft.status} placeholder="All statuses" options={STATUSES} onChange={(v) => f.apply({ status: v })} />
+        </>} />
     </div>
   )
 }

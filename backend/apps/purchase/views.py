@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import django_filters
 from django.core.exceptions import ValidationError
+from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -13,6 +14,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet, with_units
 from apps.core.context import get_companies, get_company
+from apps.core.grid import CHOICE, DATE, NUMBER, Col
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party
 
@@ -30,6 +32,10 @@ from .serializers import (
 )
 
 MAX_UPLOAD = 5 * 1024 * 1024
+
+# The GST column of the order and bill lists: CGST + SGST + IGST + cess, so it can be filtered and sorted.
+_GST = ExpressionWrapper(F("cgst_amount") + F("sgst_amount") + F("igst_amount") + F("cess_amount"),
+                         output_field=DecimalField(max_digits=16, decimal_places=2))
 
 
 class DateFilter(django_filters.FilterSet):
@@ -74,6 +80,18 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
     filterset_class = OrderFilter
     search_fields = ["number", "party__name", "party__code", "quotation_ref"]
     ordering_fields = ["date", "number", "grand_total"]
+    # The list screen's grid: each column's filter box and heading sort (apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "type": Col("po_type", CHOICE),
+        "party": Col("party__name"),
+        "revision": Col("revision_no", NUMBER),
+        "taxable": Col("taxable_value", NUMBER),
+        "gst": Col("grid_gst", NUMBER, annotate=_GST),
+        "total": Col("grand_total", NUMBER),
+        "status": Col("status", CHOICE),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT or instance.revision_no:
@@ -153,6 +171,19 @@ class MaterialReceiptViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = MaterialReceiptSerializer
     filterset_class = ReceiptFilter
     search_fields = ["number", "party__name", "party__code", "challan_no", "bill_no", "gate_entry__number"]
+    # The list screen's grid; "value" is the accepted quantity at the order rate, as the serializer's total_value.
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "gate_entry": Col("gate_entry__number"),
+        "challan": Col("challan_no"),
+        "bill": Col("bill_no"),
+        "value": Col("grid_value", NUMBER, annotate=Sum(ExpressionWrapper(
+            (F("lines__received_qty") - F("lines__rejected_qty")) * F("lines__rate"),
+            output_field=DecimalField(max_digits=20, decimal_places=4)))),
+        "status": Col("status", CHOICE),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != MaterialReceipt.Status.DRAFT:
@@ -180,6 +211,18 @@ class PurchaseBillViewSet(CreatedByMixin, CompanyScopedViewSet):
     filterset_class = BillFilter
     search_fields = ["number", "bill_no", "party__name", "party__code"]
     ordering_fields = ["date", "number", "grand_total"]
+    # The list screen's grid: each column's filter box and heading sort (apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "bill": Col("bill_no"),
+        "taxable": Col("taxable_value", NUMBER),
+        "gst": Col("grid_gst", NUMBER, annotate=_GST),
+        "total": Col("grand_total", NUMBER),
+        "net": Col("net_payable", NUMBER),
+        "status": Col("status", CHOICE),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != BillStatus.DRAFT:
@@ -280,6 +323,10 @@ class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = IndentSerializer
     filterset_class = IndentFilter
     search_fields = ["number", "department", "requested_by_name", "lines__item__code", "lines__item__name"]
+    grid_fields = {
+        "number": "number", "date": "date", "department": "department", "asked_by": "requested_by_name",
+        "items": "lines__item__code", "needed_by": "required_by", "priority": "priority", "status": "status",
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -339,6 +386,11 @@ class IncomingInspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin
     serializer_class = IncomingInspectionSerializer
     filterset_fields = ["status", "mrn_line", "mrn_line__receipt"]
     search_fields = ["mrn_line__receipt__number", "mrn_line__item__code", "mrn_line__receipt__party__name", "report_no"]
+    grid_fields = {
+        "date": "date", "receipt": "mrn_line__receipt__number", "party": "mrn_line__receipt__party__name",
+        "item": "mrn_line__item__code", "accepted": "accepted_qty", "rejected": "rejected_qty",
+        "reason": "reject_reason__name", "report": "report_no", "by": "inspected_by__username", "status": "status",
+    }
 
     def get_queryset(self):
         # Reading may cover every ticked unit; inspecting and cancelling work in the one unit.
@@ -399,6 +451,10 @@ class PurchaseReturnViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = PurchaseReturnSerializer
     filterset_class = ReturnFilter
     search_fields = ["number", "party__name", "party__code", "bill__bill_no", "reason"]
+    grid_fields = {
+        "number": "number", "date": "date", "party": "party__name", "bill": "bill__bill_no", "reason": "reason",
+        "value": "grand_total", "status": "status",
+    }
 
     def perform_destroy(self, instance):
         if instance.status != BillStatus.DRAFT:

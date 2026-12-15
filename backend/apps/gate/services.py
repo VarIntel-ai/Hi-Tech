@@ -65,7 +65,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
         if accepted > 0 and line.item.is_stocked:
             StockMovement.objects.create(
                 company=receipt.company, item=line.item, location=line.location, date=receipt.date,
-                qty_in=accepted, rate=line.rate, reference=f"Job work receipt {receipt.number} / challan {receipt.challan_no}",
+                qty_in=accepted, rate=line.rate, reference=f"Job work receipt {receipt.number} / challan {receipt.challan_no}"[:60],  # a long challan no. must not stop the receipt
                 source_model=receipt._meta.label, source_id=receipt.pk,
             )
     receipt.status = JobWorkReceipt.Status.AUTHORISED

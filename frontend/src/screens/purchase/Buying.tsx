@@ -1,6 +1,6 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
-  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiSearchLine,
+  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine,
   RiShieldCheckLine, RiShoppingBag3Line, RiStopCircleLine, RiTruckLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -9,10 +9,11 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Modal,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty } from './common'
@@ -65,50 +66,43 @@ interface PendingIndentLine {
   stock: string; last_rate: string
 }
 
+const INDENT_COLUMNS: GridColumn<Indent>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'department', label: 'Department', width: 160, filter: 'text', cell: (r) => r.department },
+  { key: 'asked_by', label: 'Asked by', width: 150, filter: 'text', cell: (r) => r.requested_by_name },
+  { key: 'items', label: 'Items', width: 240, filter: 'text', sortable: false, cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
+  { key: 'needed_by', label: 'Needed by', width: 110, filter: 'date', text: (r) => date(r.required_by), cell: (r) => date(r.required_by) },
+  { key: 'priority', label: 'Priority', width: 100, filter: { options: PRIORITIES }, text: (r) => r.priority_display,
+    cell: (r) => (r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal') },
+  { key: 'status', label: 'Status', width: 150, filter: { options: INDENT_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function IndentList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(INDENT_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Indent>>(`/purchase/indents/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/purchase/indents', debounced, status, page],
-    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/purchase/indents', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = [
+    ...(can('purchase.view_purchaseorder') ? [{ label: 'Pending indents', icon: RiShoppingBag3Line, onClick: () => navigate('/purchase/pending-indents') }] : []),
+    ...(can('purchase.add_indent') ? [{ label: 'New indent', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/indents/new') }] : []),
+  ]
   return (
     <div>
       <PageHeader title="Indents" code="S2001" icon={RiFileList3Line}
-        description="A department asks for material. Once approved, purchase makes orders from it and it closes when everything is ordered.">
-        {can('purchase.view_purchaseorder') && <ButtonLink icon={RiShoppingBag3Line} to="/purchase/pending-indents">Pending indents</ButtonLink>}
-        {can('purchase.add_indent') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/indents/new">New indent</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, department, item" aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={INDENT_STATUS} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Department</Th><Th>Asked by</Th><Th>Items</Th><Th>Needed by</Th><Th>Priority</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/indents/${r.id}`)}>
-                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.department}</Td><Td>{r.requested_by_name}</Td>
-                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td><Td className="whitespace-nowrap">{date(r.required_by)}</Td>
-                  <Td>{r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal'}</Td>
-                  <Td><StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiFileList3Line}>No indents yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="indents" />}
-      </Card>
+        description="A department asks for material. Once approved, purchase makes orders from it and it closes when everything is ordered." />
+      <DataGrid listKey="purchase-indents" title="Indents" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/indents/${r.id}`)} actions={actions} noun="indents"
+        onRefresh={() => void list.refetch()} empty="No indents match." />
     </div>
   )
 }
@@ -214,12 +208,12 @@ export function PendingIndents() {
   const { can } = useSession()
   const [picked, setPicked] = useState<Record<number, string>>({})
   const [party, setParty] = useState<number | null>(null)
-  const [department, setDepartment] = useState('')
-  const debounced = useDebounced(department, 300)
+  const f = useFilters({ department: '' })
+  const department = f.applied.department
   const series = useSeries('PO')
   const pending = useQuery({
-    queryKey: ['/purchase/indents/pending-lines', debounced],
-    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department: debounced })}`, { oneUnit: true }),
+    queryKey: ['/purchase/indents/pending-lines', department],
+    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department })}`, { oneUnit: true }),
   })
   const make = useMutation({
     mutationFn: () => api<{ id: number }>('/purchase/indents/make-order/', {
@@ -238,15 +232,14 @@ export function PendingIndents() {
       </PageHeader>
       <ErrorBanner error={pending.error ?? make.error} />
       <Card flush>
-        <FilterBar>
-          <TextInput className="w-56" placeholder="Department" aria-label="Department" value={department} onChange={setDepartment} />
-          {can('purchase.add_purchaseorder') && <>
-            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
-              display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" /></div>
-            <Button tone="primary" icon={RiShoppingBag3Line} disabled={!party || !count || make.isPending} onClick={() => make.mutate()}>
-              Make purchase order{count ? ` (${count})` : ''}
-            </Button>
-          </>}
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty} extra={can('purchase.add_purchaseorder') && <>
+          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
+            display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" /></div>
+          <Button tone="primary" icon={RiShoppingBag3Line} disabled={!party || !count || make.isPending} onClick={() => make.mutate()}>
+            Make purchase order{count ? ` (${count})` : ''}
+          </Button>
+        </>}>
+          <TextInput className="w-56" placeholder="Department" aria-label="Department" value={f.draft.department} onChange={f.set('department')} />
         </FilterBar>
         <div className="p-2">
           <Table>
@@ -296,20 +289,55 @@ interface Inspection {
   rejected_qty: string; reject_reason_name: string; report_no: string; remarks: string; status: string; status_display: string; inspected_by_name: string
 }
 
-export function IncomingInspections() {
+const INSPECTION_STATUS = [{ value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
+
+const INSPECTION_COLUMNS: GridColumn<Inspection>[] = [
+  { key: 'date', label: 'Date', width: 110, fixed: true, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'receipt', label: 'Receipt', width: 140, filter: 'text', text: (r) => r.receipt_number,
+    cell: (r) => <span className="font-medium text-text-strong-950">{r.receipt_number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'party', label: 'Supplier', width: 220, filter: 'text', cell: (r) => r.party_name },
+  { key: 'item', label: 'Item', width: 140, filter: 'text', cell: (r) => r.item_code },
+  { key: 'accepted', label: 'Accepted', width: 100, align: 'right', filter: 'number', text: (r) => r.accepted_qty, cell: (r) => qty(r.accepted_qty) },
+  { key: 'rejected', label: 'Rejected', width: 100, align: 'right', filter: 'number', text: (r) => r.rejected_qty, cell: (r) => qty(r.rejected_qty) },
+  { key: 'reason', label: 'Reason', width: 160, filter: 'text', cell: (r) => r.reject_reason_name },
+  { key: 'report', label: 'Report', width: 110, filter: 'text', cell: (r) => r.report_no },
+  { key: 'by', label: 'By', width: 110, filter: 'text', cell: (r) => <span className="text-text-sub-600">{r.inspected_by_name}</span>, text: (r) => r.inspected_by_name },
+  { key: 'status', label: 'Status', width: 110, filter: { options: INSPECTION_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+  { key: 'cancel', label: 'Cancel', width: 70, align: 'right', filter: false, text: () => '', cell: (r) => <CancelInspection row={r} /> },
+]
+
+/** Per-row "cancel inspection" button inside the done grid. */
+function CancelInspection({ row }: { row: Inspection }) {
   const { can } = useSession()
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState<PendingIncoming | null>(null)
-  const [page, setPage] = useState(1)
-  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
-  const done = useQuery({
-    queryKey: ['/purchase/incoming-inspections', 'done', page],
-    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`, { allUnits: true }),
-    placeholderData: keepPreviousData,
-  })
   const cancel = useMutation({
     mutationFn: (id: number) => api(`/purchase/incoming-inspections/${id}/cancel/`, { method: 'POST', json: {} }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['/purchase/incoming-inspections'] }),
+    onError: (e) => window.alert(e instanceof Error ? e.message : 'Could not cancel the inspection.'),
+  })
+  if (row.status !== 'P' || !can('purchase.cancel_incominginspection')) return null
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <IconButton icon={RiCloseCircleLine} label="Cancel inspection" disabled={cancel.isPending}
+        onClick={() => confirm('Cancel this inspection? The quantity goes back to the QC store.') && cancel.mutate(row.id)} />
+    </span>
+  )
+}
+
+export function IncomingInspections() {
+  const { can } = useSession()
+  const [open, setOpen] = useState<PendingIncoming | null>(null)
+  const navigate = useNavigate()
+  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
+  const grid = useGrid(INSPECTION_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
+  const done = useQuery({
+    queryKey: ['/purchase/incoming-inspections', 'done', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
   })
   const rows = pending.data ?? []
   return (
@@ -318,7 +346,7 @@ export function IncomingInspections() {
         description="Purchased items marked 'needs inspection' wait in the QC store after the receipt. Accepted quantity goes to the receiving store, rejected quantity to the rejection store.">
         <ButtonLink icon={RiArrowGoBackLine} to="/purchase/returns/new">Return rejected material</ButtonLink>
       </PageHeader>
-      <ErrorBanner error={pending.error ?? done.error ?? cancel.error} />
+      <ErrorBanner error={pending.error} />
       <Card title="Waiting for inspection" flush>
         <div className="p-2">
           <Table>
@@ -339,27 +367,11 @@ export function IncomingInspections() {
           </Table>
         </div>
       </Card>
-      <Card title="Inspections done" className="mt-4" flush>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Date</Th><Th>Receipt</Th><Th>Supplier</Th><Th>Item</Th><Th align="right">Accepted</Th><Th align="right">Rejected</Th><Th>Reason</Th><Th>Report</Th><Th>By</Th><Th>Status</Th><Th /></tr></thead>
-            <tbody>
-              {(done.data?.results ?? []).map((r) => (
-                <Tr key={r.id}>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /></Td><Td>{r.party_name}</Td>
-                  <Td>{r.item_code}</Td><Td align="right" className="tabular-nums">{qty(r.accepted_qty)}</Td><Td align="right" className="tabular-nums">{qty(r.rejected_qty)}</Td>
-                  <Td>{r.reject_reason_name}</Td><Td>{r.report_no}</Td><Td muted>{r.inspected_by_name}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                  <Td align="right">{r.status === 'P' && can('purchase.cancel_incominginspection') &&
-                    <IconButton icon={RiCloseCircleLine} label="Cancel inspection" onClick={() => confirm('Cancel this inspection? The quantity goes back to the QC store.') && cancel.mutate(r.id)} />}</Td>
-                </Tr>
-              ))}
-              {done.data?.results.length === 0 && <EmptyRow colSpan={11} icon={RiShieldCheckLine}>No inspections yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {done.data && <Pager page={page} count={done.data.count} hasPrev={Boolean(done.data.previous)} hasNext={Boolean(done.data.next)} onPage={setPage} noun="inspections" />}
-      </Card>
+      <div className="mt-4">
+        <DataGrid listKey="purchase-inspections-done" title="Inspections done" grid={grid} fetchPage={fetchPage} data={done.data} loading={done.isFetching}
+          error={done.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/receipts/${r.receipt}`)} noun="inspections"
+          onRefresh={() => void done.refetch()} empty="No inspections match." />
+      </div>
       {open && <InspectDialog line={open} onClose={() => setOpen(null)} />}
     </div>
   )
@@ -415,49 +427,40 @@ interface Returnable {
   location: number; location_code: string; returnable_qty: string; billed_qty: string
 }
 
+const RETURN_COLUMNS: GridColumn<PurchaseReturn>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'party', label: 'Supplier', width: 230, filter: 'text', cell: (r) => <span title={r.party_name}>{r.party_name}</span>, text: (r) => r.party_name },
+  { key: 'bill', label: 'Against bill', width: 180, filter: 'text', text: (r) => (r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : ''),
+    cell: (r) => (r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>) },
+  { key: 'reason', label: 'Reason', width: 220, filter: 'text', cell: (r) => r.reason },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total, cell: (r) => money(r.grand_total) },
+  { key: 'status', label: 'Status', width: 120, filter: { options: RETURN_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function PurchaseReturnList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(RETURN_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/purchase/returns', debounced, status, page],
-    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/purchase/returns', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('purchase.add_purchasereturn')
+    ? [{ label: 'New return', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/returns/new') }] : []
   return (
     <div>
       <PageHeader title="Purchase returns" code="S7049" icon={RiArrowGoBackLine}
-        description="Material sent back to a supplier. Against a passed bill it also makes a debit note that reduces what we owe the supplier.">
-        {can('purchase.add_purchasereturn') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/returns/new">New return</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, supplier, bill no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={RETURN_STATUS} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Supplier</Th><Th>Against bill</Th><Th>Reason</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/returns/${r.id}`)}>
-                  <Td strong>{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name}</Td>
-                  <Td>{r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>}</Td>
-                  <Td>{r.reason}</Td><Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={7} icon={RiArrowGoBackLine}>No purchase returns yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="returns" />}
-      </Card>
+        description="Material sent back to a supplier. Against a passed bill it also makes a debit note that reduces what we owe the supplier." />
+      <DataGrid listKey="purchase-returns" title="Purchase returns" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/returns/${r.id}`)} actions={actions} noun="returns"
+        onRefresh={() => void list.refetch()} empty="No purchase returns match." />
     </div>
   )
 }

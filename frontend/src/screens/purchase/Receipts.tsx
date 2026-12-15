@@ -1,17 +1,18 @@
 import {
   RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiFileTextLine,
-  RiInboxArchiveLine, RiSaveLine, RiSearchLine, RiTimeLine, RiTruckLine, RiUser3Line,
+  RiInboxArchiveLine, RiSaveLine, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { GateEntry, Location, MaterialReceipt, MaterialReceiptLine, Party, PendingPoLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, useParty, useSeries } from './common'
@@ -23,58 +24,53 @@ const STATUSES = [
   { value: 'X', label: 'Cancelled' },
 ]
 
+const RECEIPT_COLUMNS: GridColumn<MaterialReceipt>[] = [
+  { key: 'number', label: 'MRN no.', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'party', label: 'Supplier', width: 240, filter: 'text', text: (r) => r.party_name,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'gate_entry', label: 'Gate entry', width: 130, filter: 'text', text: (r) => r.gate_entry_number, cell: (r) => <span className="text-text-sub-600">{r.gate_entry_number}</span> },
+  { key: 'challan', label: 'Challan', width: 130, filter: 'text', text: (r) => r.challan_no, cell: (r) => <span className="text-text-sub-600">{r.challan_no}</span> },
+  { key: 'bill', label: 'Supplier bill', width: 170, filter: 'text', text: (r) => `${r.bill_no}${r.bill_date ? ` · ${date(r.bill_date)}` : ''}`,
+    cell: (r) => <span className="text-text-sub-600">{r.bill_no}{r.bill_date ? ` · ${date(r.bill_date)}` : ''}</span> },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.total_value, cell: (r) => money(r.total_value) },
+  { key: 'status', label: 'Status', width: 170, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function MaterialReceiptList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
-  const [from, setFrom] = useState(status ? '' : firstOfMonth())
-  const [to, setTo] = useState(status ? '' : today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const [params] = useSearchParams()
+  const anyDate = params.has('status') || params.has('f_status')
+  const grid = useGrid(RECEIPT_COLUMNS, { status: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, status, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/purchase/receipts', debounced, status, from, to, page],
-    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/purchase/receipts', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('purchase.add_materialreceipt')
+    ? [{ label: 'New receipt', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/receipts/new') }] : []
   return (
     <div>
       <PageHeader title="Material receipts (MRN)" code="S3003" icon={RiInboxArchiveLine}
-        description="Goods received against authorised purchase orders. Authorising a receipt adds the accepted quantity to stock.">
-        {can('purchase.add_materialreceipt') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/receipts/new">New receipt</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="MRN, supplier, challan, bill" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-52" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>MRN no.</Th><Th>Date</Th><Th>Supplier</Th><Th>Gate entry</Th><Th>Challan</Th><Th>Supplier bill</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/receipts/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td muted>{r.gate_entry_number}</Td>
-                  <Td muted>{r.challan_no}</Td>
-                  <Td muted>{r.bill_no}{r.bill_date ? ` · ${date(r.bill_date)}` : ''}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiInboxArchiveLine}>No receipts in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="receipts" />}
-      </Card>
+        description="Goods received against authorised purchase orders. Authorising a receipt adds the accepted quantity to stock." />
+      <DataGrid listKey="purchase-receipts" title="Material receipts" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/receipts/${r.id}`)} actions={actions} noun="receipts"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No receipts match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
+        </>} />
     </div>
   )
 }

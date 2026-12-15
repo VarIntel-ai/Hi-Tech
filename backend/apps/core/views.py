@@ -148,6 +148,7 @@ class FinancialYearViewSet(CompanyScopedViewSet):
     queryset = FinancialYear.objects.all()
     serializer_class = FinancialYearSerializer
     pagination_class = None
+    grid_fields = {"name": "name", "start": "start_date", "end": "end_date", "locked": "locked_until", "closed": "is_closed"}
 
     @action(detail=False, url_path="next-year")
     def next_year(self, request):
@@ -173,6 +174,7 @@ class NumberSeriesViewSet(CompanyScopedViewSet):
     serializer_class = NumberSeriesSerializer
     pagination_class = None
     filterset_fields = ["doc_type", "financial_year", "is_active"]
+    grid_fields = {"document": "doc_type", "code": "code", "name": "name", "year": "financial_year__name", "default": "is_default"}
 
     def get_queryset(self):
         # People who keep the series master see every series; others only the series they may use.

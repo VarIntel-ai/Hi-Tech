@@ -36,6 +36,12 @@ export interface Company {
   einvoice_enabled: boolean
   allow_negative_stock: boolean
   round_off_invoice: boolean
+  /** Job work receipts need the F57 no. typed in, digits only. */
+  f57_mandatory: boolean
+  /** An invoice may go above the balance on the customer order. */
+  allow_over_order_invoice: boolean
+  /** Every purchase receipt line must come from a purchase order. */
+  purchase_receipt_needs_po: boolean
   is_active: boolean
   financial_years: FinancialYear[]
   /** Whether e-invoices for this GSTIN can reach the portal: own / main login, missing, or not needed (test mode). */
@@ -82,6 +88,7 @@ export interface NumberSeries {
   is_active: boolean
   /** Only for documents under this GSTIN; empty = any. */
   gstin?: string
+  no_back_date?: boolean
   preview: string
 }
 
@@ -206,6 +213,11 @@ export interface Item {
   is_stocked: boolean
   reorder_level?: Decimal
   needs_inspection?: boolean
+  /** Where a receipt of this item goes by default */
+  store_location?: number | null
+  store_location_code?: string
+  store_rack?: number | null
+  store_rack_code?: string
   is_active: boolean
 }
 
@@ -515,6 +527,8 @@ export interface PendingOrderLine {
   discount_pct: Decimal
   /** Open order (qty 0): no quantity limit, so balance_qty means nothing. */
   open_ended: boolean
+  /** Set when the row is a purchase-order line (purchase gate entries), not a customer order line. */
+  po_line?: number
 }
 
 export interface Preview {
@@ -578,6 +592,9 @@ export interface AuditEntry {
 }
 
 export interface GateEntryLine {
+  /** The item's own store and rack, for a receipt to start from (read only) */
+  store_location?: number | null
+  store_rack?: string
   id?: number
   line_no?: number
   item: number
@@ -587,8 +604,13 @@ export interface GateEntryLine {
   order_line: number | null
   order_number?: string
   order_date?: string | null
+  po_line?: number | null
   description?: string
   challan_qty: Decimal
+  rate?: Decimal
+  assessable_rate?: Decimal
+  alt_qty?: Decimal
+  alt_uom?: number | null
   remarks?: string
   received_qty?: Decimal
 }
@@ -620,6 +642,16 @@ export interface GateEntry {
   contact_no: string
   eway_bill_no: string
   eway_bill_date: string | null
+  no_eway_bill: boolean
+  no_eway_bill_reason: string
+  consignee: number | null
+  lr_date: string | null
+  driver_licence_no: string
+  vehicle_insurance_no: string
+  is_service: boolean
+  original_invoice: number | null
+  original_invoice_no: string
+  original_invoice_date: string | null
   pdir_received: boolean
   packets: number
   package_type: string
@@ -646,10 +678,26 @@ export interface ReceiptLine {
   received_qty: Decimal
   rejected_qty: Decimal
   rate: Decimal
+  accepted_qty?: Decimal
   value?: Decimal
+  /** N normal, R rework (legacy P_TYPE) */
+  receive_type: 'N' | 'R'
+  receive_type_display?: string
+  /** Set by the server from the item: OK, or P awaiting inspection */
+  inspection?: 'OK' | 'P'
+  inspection_display?: string
   location: number | null
   location_code?: string
   rack: string
+}
+
+export interface Rack {
+  id: number
+  location: number
+  location_code: string
+  code: string
+  name: string
+  is_active: boolean
 }
 
 export interface JobWorkReceipt {
@@ -676,6 +724,8 @@ export interface JobWorkReceipt {
   transporter: string
   vehicle_no: string
   job_work: string
+  /** N normal, C capital job work (legacy JW_TYPE); blank = not said */
+  job_work_type: '' | 'N' | 'C'
   remarks: string
   status: 'D' | 'A' | 'X'
   status_display: string

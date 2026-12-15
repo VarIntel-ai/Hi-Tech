@@ -88,14 +88,14 @@ export function Shell() {
     <div className="shell-themed app-frame min-h-screen">
       <header className="app-chrome app-header no-print fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 px-3 lg:gap-3">
         <button type="button" onClick={() => setMenuOpen(true)} aria-label="Open menu"
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 hover:bg-bg-weak-50 lg:hidden">
+          className="chrome-btn flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 hover:bg-bg-weak-50 lg:hidden">
           <RiMenuLine className="size-5" />
         </button>
         <div className={cn('flex min-w-0 shrink-0 items-center gap-1 lg:transition-[width] lg:duration-200', collapsed ? 'lg:w-auto' : 'lg:w-[248px]')}>
           <div className="min-w-0 flex-1"><GroupMark /></div>
           <button type="button" onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? 'Show menu' : 'Hide menu'} aria-label={collapsed ? 'Show menu' : 'Hide menu'} aria-pressed={collapsed}
-            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
+            className="chrome-btn hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
             {collapsed ? <RiMenuUnfoldLine className="size-5" /> : <RiMenuFoldLine className="size-5" />}
           </button>
         </div>
@@ -107,7 +107,7 @@ export function Shell() {
           <RiContrastDrop2Line className="size-[18px]" />
         </button>
         <NavLink to="/apps" title="All apps" aria-label="All apps"
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
+          className="chrome-btn flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
           <RiApps2Line className="size-5" />
         </NavLink>
       </header>
@@ -333,7 +333,7 @@ function CompanySwitcher() {
     : company ? `${company.name} · GSTIN ${company.gstin || '—'}` : undefined
   const trigger = (
     <button type="button" disabled={companies.length < 2} title={title}
-      className="flex h-9 min-w-0 max-w-[240px] items-center gap-2 rounded-xl bg-bg-white-0 px-2.5 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 disabled:hover:bg-bg-white-0">
+      className="unit-pick flex h-9 min-w-0 max-w-[240px] items-center gap-2 rounded-xl bg-bg-white-0 px-2.5 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50 disabled:hover:bg-bg-white-0">
       <RiBuilding2Line className="size-4 shrink-0 text-text-sub-600" />
       <span className="hidden min-w-0 flex-1 truncate text-label-sm text-text-strong-950 sm:block">{label}</span>
       {more > 0 && <span className="shrink-0 rounded-full bg-primary-alpha-10 px-1.5 text-label-xs text-primary-base">+{more}</span>}
@@ -352,7 +352,7 @@ function CompanySwitcher() {
     <div className="min-w-0 shrink">
       <Dropdown.Root open={open} onOpenChange={(o) => { setOpen(o); if (o) setDraft(units.map((u) => u.id)) }}>
         <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
-        <Dropdown.Content align="end" className="w-[300px]">
+        <Dropdown.Content align="end" className="glass-pop w-[300px]">
           <Dropdown.Label>Units to show</Dropdown.Label>
           <Dropdown.Item onSelect={(e) => { e.preventDefault(); setDraft(draftAll ? [company?.id ?? companies[0]!.id] : companies.map((c) => c.id)) }}>
             <Tick on={draftAll} partly={draft.length > 0 && !draftAll} />
@@ -425,7 +425,7 @@ function UserMenu({ compact = false }: { compact?: boolean }) {
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
         <button type="button" title={name} aria-label={`Your profile: ${name}`}
-          className={cn('flex min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50', compact ? 'lg:w-auto' : 'w-full')}>
+          className={cn('chrome-btn flex min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50', compact ? 'lg:w-auto' : 'w-full')}>
           <div className="side-avatar shrink-0">{initials(name || '?')}</div>
           <span className={cn('min-w-0 flex-1', compact && 'lg:hidden')}>
             <span className="block truncate text-label-sm text-text-strong-950">{name}</span>
@@ -434,7 +434,7 @@ function UserMenu({ compact = false }: { compact?: boolean }) {
           <RiExpandUpDownLine className={cn('size-4 shrink-0 text-text-soft-400', compact && 'lg:hidden')} />
         </button>
       </Dropdown.Trigger>
-      <Dropdown.Content side="top" align="start" className="w-[260px]">
+      <Dropdown.Content side="top" align="start" className="glass-pop w-[260px]">
         <div className="px-2 pb-2 pt-1">
           <div className="truncate text-label-sm text-text-strong-950">{name}</div>
           <div className="truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</div>

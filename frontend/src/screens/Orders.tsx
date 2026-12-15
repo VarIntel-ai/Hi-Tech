@@ -1,62 +1,59 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiSearchLine, RiShoppingCart2Line,
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiShoppingCart2Line,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { CustomerOrder, Item, NumberSeries, OrderLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { Lookup } from '../components/Lookup'
 import { UnitTag } from '../components/UnitTag'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader, Select,
-  StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, IconButton, Loading, Notice, PageHeader, Select,
+  StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
 } from '../components/ui'
 import { date, money, qty, today } from '../format'
+
+const ORDER_STATUSES = [{ value: 'O', label: 'Open' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]
+
+// The order list's columns; the server knows the same keys (CustomerOrderViewSet.grid_columns).
+const ORDER_COLUMNS: GridColumn<CustomerOrder>[] = [
+  { key: 'number', label: 'Order', width: 140, fixed: true, filter: 'text', text: (o) => o.number,
+    cell: (o) => <span className="font-medium">{o.number}<UnitTag row={o} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (o) => date(o.date), cell: (o) => <span className="text-text-sub-600">{date(o.date)}</span> },
+  { key: 'party', label: 'Customer', width: 240, filter: 'text', text: (o) => o.party_name, cell: (o) => <span title={o.party_name}>{o.party_name}</span> },
+  { key: 'po', label: 'Customer PO', width: 200, filter: 'text', text: (o) => o.customer_po_no,
+    cell: (o) => <>{o.customer_po_no} {o.customer_po_date && <span className="text-text-sub-600">{date(o.customer_po_date)}</span>}</> },
+  { key: 'lines', label: 'Lines', width: 80, align: 'right', filter: 'number', cell: (o) => o.lines.length },
+  { key: 'status', label: 'Status', width: 120, filter: { options: ORDER_STATUSES }, text: (o) => o.status_display, cell: (o) => <StatusBadge status={o.status} label={o.status_display} /> },
+]
 
 export function OrderList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('O')
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(ORDER_COLUMNS, { status: 'O' })
+  const { f, page, size } = grid
+  const { status } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<CustomerOrder>>(`/sales/orders/${qs({ ...grid.params, status, page: p, page_size: n })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/sales/orders', debounced, status],
-    queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`, { allUnits: true }),
+    queryKey: ['/sales/orders', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
+  const actions: GridAction[] = can('sales.add_customerorder')
+    ? [{ label: 'New order', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/sales/orders/new') }]
+    : []
   return (
     <div>
-      <PageHeader title="Customer orders" code="S5001" icon={RiShoppingCart2Line} description="Open, closed and cancelled customer orders.">
-        {can('sales.add_customerorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/sales/orders/new">New order</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Order no., party, PO no." aria-label="Search" value={search} onChange={setSearch} />
-          <Select aria-label="Status" className="w-44" value={status} placeholder="All" onChange={setStatus}
-            options={[{ value: 'O', label: 'Open' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Order</Th><Th>Date</Th><Th>Customer</Th><Th>Customer PO</Th><Th align="right">Lines</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((o) => (
-                <Tr key={o.id} onClick={() => navigate(`/sales/orders/${o.id}`)}>
-                  <Td strong>{o.number}<UnitTag row={o} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap" muted>{date(o.date)}</Td>
-                  <Td>{o.party_name}</Td>
-                  <Td>{o.customer_po_no} {o.customer_po_date && <span className="text-paragraph-xs text-text-sub-600">{date(o.customer_po_date)}</span>}</Td>
-                  <Td align="right" className="tabular-nums">{o.lines.length}</Td>
-                  <Td><StatusBadge status={o.status} label={o.status_display} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={6} icon={RiShoppingCart2Line}>No orders.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <PageHeader title="Customer orders" code="S5001" icon={RiShoppingCart2Line} description="Open, closed and cancelled customer orders." />
+      <DataGrid listKey="sales-orders" title="Customer orders" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(o) => o.id} onOpen={(o) => navigate(`/sales/orders/${o.id}`)} actions={actions} noun="orders" onRefresh={() => void list.refetch()}
+        empty="No orders match. Clear a filter."
+        summary={<>{status ? <b className="font-medium text-text-strong-950">{ORDER_STATUSES.find((x) => x.value === status)?.label}</b> : 'Every status'}</>}
+        toolbar={<Select aria-label="Status" className="w-44" value={f.draft.status} placeholder="All" onChange={(v) => f.apply({ status: v })} options={ORDER_STATUSES} />} />
     </div>
   )
 }

@@ -1,13 +1,13 @@
 import { RiCalendarCloseLine, RiCheckboxMultipleLine, RiHistoryLine, RiMagicLine } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { BillableLine, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, dateTime, money, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -73,11 +73,12 @@ function usePicked(rows: BillableLine[]) {
 
 /** Legacy Autopack (S5045): one GST invoice for one customer from whole packing list lines. */
 export function Autopack() {
-  const [params] = useSearchParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [partyId, setPartyId] = useState<number | null>(Number(params.get('party')) || null)
+  // The customer is the list's filter (applied with Search); the invoice date and series are inputs to making the invoice, so they stay immediate.
+  const f = useFilters({ party: '' })
+  const partyId = Number(f.applied.party) || null
   const [when, setWhen] = useState(today())
   const [seriesId, setSeriesId] = useState<number | ''>('')
   const series = useSeries('SI')
@@ -108,8 +109,8 @@ export function Autopack() {
       <ErrorBanner error={make.error ?? billable.error} />
       {locations.size > 1 && <Notice tone="warning">The ticked lines are packed at different locations. One invoice can despatch from one location only.</Notice>}
       <Card flush>
-        <FilterBar>
-          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="Pick the customer" /></div>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="Pick the customer" /></div>
           <InlineField label="Invoice date"><TextInput type="date" className="w-40" value={when} onChange={setWhen} /></InlineField>
           <Select aria-label="Invoice series" className="w-56" value={seriesId} onChange={(v) => setSeriesId(Number(v))}
             options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
@@ -135,7 +136,8 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 export function PackingExpire() {
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [partyId, setPartyId] = useState<number | null>(null)
+  const f = useFilters({ party: '' })
+  const partyId = Number(f.applied.party) || null
   const [done, setDone] = useState('')
   const billable = useBillable(partyId)
   const rows = useMemo(() => billable.data ?? [], [billable.data])
@@ -166,8 +168,8 @@ export function PackingExpire() {
       {done && <Notice tone="success">{done}</Notice>}
       <div className="flex flex-col gap-6">
         <Card flush>
-          <FilterBar>
-            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
+          <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
           </FilterBar>
           <div className="p-2">
             <LineTable rows={rows} picked={picked} toggle={toggle} toggleAll={toggleAll} showParty />

@@ -57,6 +57,13 @@ class Company(models.Model):
     )
     einvoice_enabled = models.BooleanField(default=False)
     allow_negative_stock = models.BooleanField(default=False)
+    # Legacy job work receipt rule: the principal's F57 challan number must be typed, digits only. Off: a blank one
+    # is taken from the challan number.
+    f57_mandatory = models.BooleanField(default=False, help_text="Job work receipts need the F57 no. typed in (digits only)")
+    allow_over_order_invoice = models.BooleanField(
+        default=False, help_text="An invoice may go above the balance on the customer order (legacy CHECK_PQ)")
+    purchase_receipt_needs_po = models.BooleanField(
+        default=False, help_text="Every purchase receipt line must come from a purchase order (legacy NCHECK_PO)")
     round_off_invoice = models.BooleanField(default=True)
     # The home screen everyone in this company starts from: sections of favourite screens, in order, set by an
     # administrator ([{"label": "Billing", "items": ["S5052", "EWB"]}, ...]). Empty means the built-in layout.
@@ -213,6 +220,8 @@ class NumberSeries(models.Model):
     is_active = models.BooleanField(default=True)
     # GST wants a separate, continuous run of invoice numbers per GSTIN: a series can be kept for one of them.
     gstin = models.CharField(max_length=15, blank=True, help_text="Only for documents under this GSTIN; empty = any")
+    # Legacy SERIES.YMD = 'Y': a new document may not be dated before the latest one already in the series.
+    no_back_date = models.BooleanField(default=False, help_text="A new document can't be dated before the latest one in this series")
 
     class Meta:
         ordering = ["doc_type", "code"]

@@ -141,7 +141,8 @@ def _close_or_reopen(order):
     """Close an authorised order once every goods line is fully received; reopen it if a receipt is cancelled."""
     order.refresh_from_db(fields=["status"])
     lines = [l for l in order.lines.all() if l.line_type != PurchaseOrderLine.LineType.SERVICE]
-    done = bool(lines) and all(l.received_qty() >= l.qty for l in lines)
+    # An open line (qty 0) is never "fully received": the order stays open until someone closes it.
+    done = bool(lines) and all(not l.is_open_ended and l.received_qty() >= l.qty for l in lines)
     if order.status == PurchaseOrder.Status.AUTHORISED and done:
         order.status = PurchaseOrder.Status.CLOSED
         order.save(update_fields=["status", "updated_at"])
@@ -255,14 +256,16 @@ def pending_po_lines(company, *, party=None):
         lines = lines.filter(order__party_id=party)
     rows = []
     for line in lines:
-        balance = line.qty - line.received_qty()
-        if balance > 0:
+        open_ended = line.is_open_ended
+        balance = ZERO if open_ended else line.qty - line.received_qty()
+        if open_ended or balance > 0:
             rows.append({
                 "po_line": line.pk, "order": line.order_id, "order_number": line.order.number,
                 "order_date": line.order.date, "party": line.order.party_id, "line_type": line.line_type,
                 "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name, "uom": line.item.uom.code,
                 "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                 "discount_pct": str(line.discount_pct), "net_rate": str(line.net_rate), "eta": line.eta,
+                "open_ended": open_ended,
             })
     return rows
 
@@ -279,7 +282,7 @@ def _receipt_po_check(receipt, lines):
             raise ValidationError(f"{pl.order} is not authorised.")
         if pl.order.party_id != receipt.party_id:
             raise ValidationError(f"{pl.order} belongs to another supplier.")
-        if pl.received_qty(exclude_receipt=receipt) + line.accepted_qty > pl.qty:
+        if not pl.is_open_ended and pl.received_qty(exclude_receipt=receipt) + line.accepted_qty > pl.qty:
             balance = pl.qty - pl.received_qty(exclude_receipt=receipt)
             raise ValidationError(f"{line.item.code}: accepted quantity is more than the balance {balance} on {pl.order}.")
 

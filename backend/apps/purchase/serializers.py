@@ -270,10 +270,12 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
                 line["rate"] = pl.net_rate
             elif line.get("item") is None:
                 raise serializers.ValidationError({"lines": "Pick an order line or an item for every line."})
+            elif company.purchase_receipt_needs_po:
+                raise serializers.ValidationError({"lines": f"{line['item'].code}: pick the purchase order line; receipts need a purchase order."})
             _same_company([line["item"], line["location"]], company, "An item or location")
             if line.get("rejected_qty", 0) > line["received_qty"]:
                 raise serializers.ValidationError({"lines": f"{line['item'].code}: rejected quantity is more than received."})
-            if pl is not None:
+            if pl is not None and not pl.is_open_ended:
                 accepted = line["received_qty"] - line.get("rejected_qty", 0)
                 balance = pl.qty - pl.received_qty(exclude_receipt=self.instance)
                 if accepted > balance:

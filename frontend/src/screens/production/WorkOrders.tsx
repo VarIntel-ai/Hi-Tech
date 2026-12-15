@@ -1,17 +1,18 @@
 import {
   RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiHammerLine, RiSaveLine,
-  RiSearchLine, RiStackLine,
+  RiStackLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
-  Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
+  ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr,
 } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -22,60 +23,51 @@ import { UnitTag } from '../../components/UnitTag'
 const STATUSES = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }]
 const TYPES = [{ value: 'IN', label: 'In-house' }, { value: 'JW', label: 'Job work' }]
 
+const made = (r: WorkOrder) => r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0)
+
+const WO_COLUMNS: GridColumn<WorkOrder>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'type', label: 'Type', width: 110, filter: { options: TYPES }, cell: (r) => <span className="text-text-sub-600">{r.wo_type_display}</span>, text: (r) => r.wo_type_display },
+  { key: 'party', label: 'Customer', width: 220, filter: 'text', cell: (r) => <span title={r.party_name ?? ''}>{r.party_name}</span>, text: (r) => r.party_name },
+  { key: 'process', label: 'Process', width: 110, filter: 'text', cell: (r) => r.location_code },
+  { key: 'lot', label: 'Lot', width: 110, filter: 'text', cell: (r) => <span className="text-text-sub-600">{r.lot_no}</span>, text: (r) => r.lot_no },
+  { key: 'items', label: 'Items', width: 220, filter: 'text', text: (r) => r.lines.map((l) => l.item_code).join(', '), cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
+  { key: 'planned', label: 'Planned', width: 100, align: 'right', filter: 'number', text: (r) => r.plan_total, cell: (r) => qty(r.plan_total) },
+  { key: 'made', label: 'Made', width: 100, align: 'right', filter: 'number', text: made, cell: (r) => qty(made(r)) },
+  { key: 'status', label: 'Status', width: 150, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function WorkOrderList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
-  const [from, setFrom] = useState(status ? '' : firstOfMonth())
-  const [to, setTo] = useState(status ? '' : today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
-  const list = useQuery({
-    queryKey: ['/production/work-orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const [params] = useSearchParams()
+  const anyDate = Boolean(params.get('status'))
+  const grid = useGrid(WO_COLUMNS, { status: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() }, '-date')
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<WorkOrder>>(`/production/work-orders/${qs({ ...grid.params, from: undefined, to: undefined, status, date_from: from, date_to: to, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/work-orders', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  const actions: GridAction[] = can('production.add_workorder')
+    ? [{ label: 'New work order', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/production/work-orders/new') }] : []
   return (
     <div>
       <PageHeader title="Work orders" code="S4001" icon={RiHammerLine}
-        description="The production plan: which parts to run at which process, how many, on which machine. Approve it before production is entered against it.">
-        {can('production.add_workorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/work-orders/new">New work order</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, lot, customer, item" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Type</Th><Th>Customer</Th><Th>Process</Th><Th>Lot</Th><Th>Items</Th><Th align="right">Planned</Th><Th align="right">Made</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/production/work-orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td muted>{r.wo_type_display}</Td>
-                  <Td>{r.party_name}</Td>
-                  <Td>{r.location_code}</Td>
-                  <Td muted>{r.lot_no}</Td>
-                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.plan_total)}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0))}</Td>
-                  <Td><StatusBadge status={r.status === 'C' ? 'C' : r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={10} icon={RiHammerLine}>No work orders in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="work orders" />}
-      </Card>
+        description="The production plan: which parts to run at which process, how many, on which machine. Approve it before production is entered against it." />
+      <DataGrid listKey="production-work-orders" title="Work orders" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/production/work-orders/${r.id}`)} actions={actions} noun="work orders"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No work orders match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="All statuses" options={STATUSES} onChange={(v) => f.apply({ status: v })} />
+        </>} />
     </div>
   )
 }

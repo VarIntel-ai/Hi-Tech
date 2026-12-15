@@ -1,12 +1,12 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import { useQuery } from '@tanstack/react-query'
 import { RiArchiveStackLine, RiBookOpenLine, RiCalendarLine, RiFileExcel2Line } from '@remixicon/react'
-import { Fragment, useState } from 'react'
+import { Fragment } from 'react'
 import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { Item, Location, Party } from '../../api/types'
 import { Lookup } from '../../components/Lookup'
-import { Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
+import { Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr, useFilters } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
 
@@ -23,21 +23,23 @@ function csv(name: string, head: string[], rows: (string | number | null | undef
 
 const sum = <T,>(rows: T[], pick: (r: T) => string) => rows.reduce((s, r) => s + Number(pick(r)), 0)
 
-function Filters({ from, to, setFrom, setTo, party, setParty, item, setItem, children }: {
+/** The registers' filter bar. It shows the draft values (party and item hold an id as text); `onSearch` makes them the list's filters. */
+function Filters({ from, to, setFrom, setTo, party, setParty, item, setItem, onSearch, dirty, children }: {
   from: string; to: string; setFrom: (v: string) => void; setTo: (v: string) => void
-  party?: number | null; setParty?: (v: number | null) => void; item: number | null; setItem: (v: number | null) => void; children?: React.ReactNode
+  party?: string; setParty?: (v: string) => void; item: string; setItem: (v: string) => void
+  onSearch: () => void; dirty: boolean; children?: React.ReactNode
 }) {
   return (
-    <FilterBar className="no-print">
+    <FilterBar className="no-print" onSearch={onSearch} dirty={dirty}>
       <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
       <InlineField label="Up to"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
       {setParty && (
         <div className="w-60">
-          <Lookup<Party> endpoint="/masters/parties/" value={party ?? null} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id)} placeholder="All parties" aria-label="Party" />
+          <Lookup<Party> endpoint="/masters/parties/" value={Number(party) || null} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id ? String(id) : '')} placeholder="All parties" aria-label="Party" />
         </div>
       )}
       <div className="w-60">
-        <Lookup<Item> endpoint="/masters/items/" value={item} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id)} placeholder="All items" aria-label="Item" />
+        <Lookup<Item> endpoint="/masters/items/" value={Number(item) || null} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id ? String(id) : '')} placeholder="All items" aria-label="Item" />
       </div>
       {children}
     </FilterBar>
@@ -53,11 +55,8 @@ interface RegisterRow {
 
 /** Every customer challan with the invoices that sent its parts back (legacy "Job Work Register"). */
 export function JobWorkRegister() {
-  const [from, setFrom] = useState('2026-04-01')
-  const [to, setTo] = useState(today())
-  const [party, setParty] = useState<number | null>(null)
-  const [item, setItem] = useState<number | null>(null)
-  const [show, setShow] = useState('all')
+  const f = useFilters({ from: '2026-04-01', to: today(), party: '', item: '', show: 'all' })
+  const { from, to, party, item, show } = f.applied
   const report = useQuery({
     queryKey: ['job-work-register', from, to, party, item, show],
     queryFn: () => api<RegisterRow[]>(`/gate/job-work-register/${qs({ from, to, party, item, show })}`, { allUnits: true }),
@@ -78,8 +77,9 @@ export function JobWorkRegister() {
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
-        <Filters {...{ from, to, setFrom, setTo, party, setParty, item, setItem }}>
-          <Select aria-label="Show" className="w-36" value={show} onChange={setShow}
+        <Filters from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} party={f.draft.party} setParty={f.set('party')}
+          item={f.draft.item} setItem={f.set('item')} onSearch={() => f.apply()} dirty={f.dirty}>
+          <Select aria-label="Show" className="w-36" value={f.draft.show} onChange={f.set('show')}
             options={[{ value: 'all', label: 'All' }, { value: 'pending', label: 'Pending' }, { value: 'complete', label: 'Complete' }]} />
         </Filters>
         <div className="no-print border-b border-stroke-soft-200 px-5 py-3">
@@ -137,10 +137,8 @@ interface StockRow {
 
 /** Customer and part wise stock of customer-owned parts (legacy "Stock Register - Job Work"). */
 export function JobWorkStockRegister() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [party, setParty] = useState<number | null>(null)
-  const [item, setItem] = useState<number | null>(null)
+  const f = useFilters({ from: firstOfMonth(), to: today(), party: '', item: '' })
+  const { from, to, party, item } = f.applied
   const report = useQuery({
     queryKey: ['job-work-stock-register', from, to, party, item],
     queryFn: () => api<{ rows: StockRow[] }>(`/gate/job-work-stock-register/${qs({ from, to, party, item })}`, { allUnits: true }),
@@ -158,7 +156,8 @@ export function JobWorkStockRegister() {
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
-        <Filters {...{ from, to, setFrom, setTo, party, setParty, item, setItem }} />
+        <Filters from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} party={f.draft.party} setParty={f.set('party')}
+          item={f.draft.item} setItem={f.set('item')} onSearch={() => f.apply()} dirty={f.dirty} />
         <div className="no-print border-b border-stroke-soft-200 px-5 py-3">
           <HintText>Closing = opening + received − rejected − despatched. The value is at the rate on the customer's challan.</HintText>
         </div>
@@ -199,10 +198,8 @@ interface DailyRow {
 
 /** Day by day stock of each item in a store (legacy "Daily Stock Register"). */
 export function DailyStockRegister() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [item, setItem] = useState<number | null>(null)
-  const [location, setLocation] = useState<number | null>(null)
+  const f = useFilters({ from: firstOfMonth(), to: today(), item: '', location: '' })
+  const { from, to, item, location } = f.applied
   const report = useQuery({
     queryKey: ['daily-stock-register', from, to, item, location],
     queryFn: () => api<{ rows: DailyRow[] }>(`/inventory/daily-stock-register/${qs({ from, to, item, location })}`, { allUnits: true }),
@@ -219,9 +216,10 @@ export function DailyStockRegister() {
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
-        <Filters {...{ from, to, setFrom, setTo, item, setItem }}>
+        <Filters from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} item={f.draft.item} setItem={f.set('item')}
+          onSearch={() => f.apply()} dirty={f.dirty}>
           <div className="w-48">
-            <Lookup<Location> endpoint="/masters/locations/" value={location} display={(l) => `${l.code} - ${l.name}`} onChange={(id) => setLocation(id)} placeholder="All stores" aria-label="Store" />
+            <Lookup<Location> endpoint="/masters/locations/" value={Number(f.draft.location) || null} display={(l) => `${l.code} - ${l.name}`} onChange={(id) => f.set('location')(id ? String(id) : '')} placeholder="All stores" aria-label="Store" />
           </div>
         </Filters>
         <div className="p-2">

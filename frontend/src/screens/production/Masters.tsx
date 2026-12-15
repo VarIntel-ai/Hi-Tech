@@ -1,5 +1,5 @@
 import {
-  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileCopyLine, RiListCheck3, RiNodeTree, RiSaveLine, RiSearchLine, RiSettings3Line,
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileCopyLine, RiListCheck3, RiNodeTree, RiSaveLine, RiSettings3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -7,11 +7,12 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Item, Location } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
-import { MasterScreen, type MasterConfig } from '../../components/MasterScreen'
+import { MasterScreen, YES_NO as ACTIVE_FILTER, type MasterConfig } from '../../components/MasterScreen'
 import {
-  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader,
-  Pager, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, Loading, Notice, PageHeader,
+  Select, StatusBadge, Table, Td, TextInput, Th, Tr,
 } from '../../components/ui'
 import { date, qty, today } from '../../format'
 import type { Bom, BomLine, CheckSheet, InspectionParameter, Machine, Operator, QualitySettings, Reason, Shift } from './types'
@@ -22,9 +23,11 @@ import { UnitTag } from '../../components/UnitTag'
 const machines: MasterConfig<Machine> = {
   title: 'Machines / lines', code: 'S1034', endpoint: '/production/machines/', perm: 'production.machine',
   columns: [
-    { label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Line', render: (r) => r.line },
-    { label: 'Department', render: (r) => r.department }, { label: 'Per hour', render: (r) => (Number(r.capacity_per_hour) ? qty(r.capacity_per_hour) : ''), align: 'right' },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+    { key: 'code', label: 'Code', filter: 'text', render: (r) => r.code, strong: true }, { key: 'name', label: 'Name', width: 220, filter: 'text', render: (r) => r.name },
+    { key: 'line', label: 'Line', filter: 'text', render: (r) => r.line },
+    { key: 'department', label: 'Department', filter: 'text', render: (r) => r.department },
+    { key: 'capacity', label: 'Per hour', filter: 'number', text: (r) => r.capacity_per_hour, render: (r) => (Number(r.capacity_per_hour) ? qty(r.capacity_per_hour) : ''), align: 'right' },
+    { key: 'active', label: 'Active', filter: ACTIVE_FILTER, render: (r) => (r.is_active ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' }, { name: 'line', label: 'Line / tank' },
@@ -36,8 +39,9 @@ const machines: MasterConfig<Machine> = {
 
 const operators: MasterConfig<Operator> = {
   title: 'Operators', code: 'S1020', endpoint: '/production/operators/', perm: 'production.operator',
-  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Department', render: (r) => r.department },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') }],
+  columns: [{ key: 'code', label: 'Code', filter: 'text', render: (r) => r.code, strong: true }, { key: 'name', label: 'Name', width: 220, filter: 'text', render: (r) => r.name },
+    { key: 'department', label: 'Department', filter: 'text', render: (r) => r.department },
+    { key: 'active', label: 'Active', filter: ACTIVE_FILTER, render: (r) => (r.is_active ? 'Yes' : 'No') }],
   fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' }, { name: 'department', label: 'Department' },
     { name: 'is_active', label: 'Active', type: 'checkbox' }],
   blank: { is_active: true },
@@ -45,8 +49,8 @@ const operators: MasterConfig<Operator> = {
 
 const shifts: MasterConfig<Shift> = {
   title: 'Shifts', code: 'SHIFT', endpoint: '/production/shifts/', perm: 'production.shift',
-  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name },
-    { label: 'From', render: (r) => r.start_time?.slice(0, 5) ?? '' }, { label: 'To', render: (r) => r.end_time?.slice(0, 5) ?? '' }],
+  columns: [{ key: 'code', label: 'Code', filter: 'text', render: (r) => r.code, strong: true }, { key: 'name', label: 'Name', width: 220, filter: 'text', render: (r) => r.name },
+    { key: 'from', label: 'From', render: (r) => r.start_time?.slice(0, 5) ?? '' }, { key: 'to', label: 'To', render: (r) => r.end_time?.slice(0, 5) ?? '' }],
   fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' },
     { name: 'start_time', label: 'Starts at', hint: 'HH:MM, e.g. 06:00' }, { name: 'end_time', label: 'Ends at', hint: 'HH:MM' },
     { name: 'is_active', label: 'Active', type: 'checkbox' }],
@@ -55,8 +59,9 @@ const shifts: MasterConfig<Shift> = {
 
 const reasons: MasterConfig<Reason> = {
   title: 'Rejection & breakdown reasons', code: 'S1019', endpoint: '/production/reasons/', perm: 'production.reason',
-  columns: [{ label: 'Code', render: (r) => r.code, strong: true }, { label: 'Name', render: (r) => r.name }, { label: 'Kind', render: (r) => r.kind_display },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') }],
+  columns: [{ key: 'code', label: 'Code', filter: 'text', render: (r) => r.code, strong: true }, { key: 'name', label: 'Name', width: 220, filter: 'text', render: (r) => r.name },
+    { key: 'kind', label: 'Kind', filter: { options: [{ value: 'R', label: 'Rejection' }, { value: 'B', label: 'Machine breakdown' }] }, render: (r) => r.kind_display },
+    { key: 'active', label: 'Active', filter: ACTIVE_FILTER, render: (r) => (r.is_active ? 'Yes' : 'No') }],
   fields: [{ name: 'code', label: 'Code', maxLength: 10 }, { name: 'name', label: 'Name' },
     { name: 'kind', label: 'Kind', type: 'select', options: [{ value: 'R', label: 'Rejection' }, { value: 'B', label: 'Machine breakdown' }] },
     { name: 'is_active', label: 'Active', type: 'checkbox' }],
@@ -124,53 +129,37 @@ export function ProductionSettings() {
 
 // ---------------------------------------------------------------- BOM / process (S1017)
 
+const APPROVAL = [{ value: 'D', label: 'Draft' }, { value: 'A', label: 'Approved' }]
+const itemCell = (r: { item_code?: string; item_name?: string }) => <span><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></span>
+
+const BOM_COLUMNS: GridColumn<Bom>[] = [
+  { key: 'item', label: 'Item', width: 280, fixed: true, filter: 'text', text: (r) => `${r.item_code} ${r.item_name}`,
+    cell: (r) => <>{itemCell(r)}<UnitTag row={r} className="ml-1.5" /></> },
+  { key: 'process', label: 'Process', width: 110, filter: 'text', text: (r) => r.location_code, cell: (r) => r.location_code },
+  { key: 'rev', label: 'Rev.', width: 70, align: 'right', filter: 'number', cell: (r) => r.rev_no },
+  { key: 'rev_date', label: 'Rev. date', width: 110, filter: 'date', text: (r) => date(r.rev_date), cell: (r) => date(r.rev_date) },
+  { key: 'materials', label: 'Materials', width: 240, filter: 'text', sortable: false, text: (r) => r.lines.map((l) => l.component_code).join(', '),
+    cell: (r) => <span className="text-text-sub-600">{r.lines.map((l) => l.component_code).join(', ')}</span> },
+  { key: 'cycle', label: 'Cycle (sec)', width: 100, align: 'right', filter: 'number', text: (r) => Number(r.cycle_time_sec) || '', cell: (r) => Number(r.cycle_time_sec) || '' },
+  { key: 'jobwork', label: 'Job work', width: 90, filter: ACTIVE_FILTER, text: (r) => (r.is_jobwork ? 'Yes' : ''), cell: (r) => (r.is_jobwork ? 'Yes' : '') },
+  { key: 'status', label: 'Status', width: 120, filter: { options: APPROVAL }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function BomList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
-  const list = useQuery({
-    queryKey: ['/production/boms', debounced, status, page],
-    queryFn: () => api<Page<Bom>>(`/production/boms/${qs({ search: debounced, status, page })}`, { allUnits: true }),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const grid = useGrid(BOM_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) => api<Page<Bom>>(`/production/boms/${qs({ ...grid.params, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/boms', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  const actions: GridAction[] = can('production.add_bom') ? [{ label: 'New BOM', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/production/boms/new') }] : []
   return (
     <div>
       <PageHeader title="BOM / process" code="S1017" icon={RiNodeTree}
-        description="What one part needs at each process (anodizing, coating …): materials per piece, the store they come from, cycle time and where good parts go. Approved revisions are locked.">
-        {can('production.add_bom') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/boms/new">New BOM</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Item or process" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" options={[{ value: 'D', label: 'Draft' }, { value: 'A', label: 'Approved' }]} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Item</Th><Th>Process</Th><Th align="right">Rev.</Th><Th>Rev. date</Th><Th>Materials</Th><Th align="right">Cycle (sec)</Th><Th>Job work</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/production/boms/${r.id}`)}>
-                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span><UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td>{r.location_code}</Td>
-                  <Td align="right">{r.rev_no}</Td>
-                  <Td className="whitespace-nowrap">{date(r.rev_date)}</Td>
-                  <Td muted>{r.lines.map((l) => l.component_code).join(', ')}</Td>
-                  <Td align="right">{Number(r.cycle_time_sec) || ''}</Td>
-                  <Td>{r.is_jobwork ? 'Yes' : ''}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiNodeTree}>No BOM yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="BOMs" />}
-      </Card>
+        description="What one part needs at each process (anodizing, coating …): materials per piece, the store they come from, cycle time and where good parts go. Approved revisions are locked." />
+      <DataGrid listKey="production-boms" title="BOM / process" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/production/boms/${r.id}`)} actions={actions} noun="BOMs"
+        onRefresh={() => void list.refetch()} empty="No BOM matches." />
     </div>
   )
 }
@@ -272,45 +261,32 @@ export function BomEditor() {
 
 // ---------------------------------------------------------------- inspection check sheets (S1041)
 
+const SHEET_COLUMNS: GridColumn<CheckSheet>[] = [
+  { key: 'item', label: 'Item', width: 300, fixed: true, filter: 'text', text: (r) => `${r.item_code} ${r.item_name}`,
+    cell: (r) => <>{itemCell(r)}<UnitTag row={r} className="ml-1.5" /></> },
+  { key: 'rev', label: 'Rev.', width: 70, align: 'right', filter: 'number', cell: (r) => r.rev_no },
+  { key: 'rev_date', label: 'Rev. date', width: 110, filter: 'date', text: (r) => date(r.rev_date), cell: (r) => date(r.rev_date) },
+  { key: 'parameters', label: 'Parameters', width: 320, filter: 'text', sortable: false, text: (r) => r.parameters.map((p) => p.parameter).join(', '),
+    cell: (r) => <span className="text-text-sub-600">{r.parameters.map((p) => p.parameter).join(', ')}</span> },
+  { key: 'status', label: 'Status', width: 120, filter: { options: APPROVAL }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function CheckSheetList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
-  const list = useQuery({
-    queryKey: ['/production/check-sheets', debounced, page],
-    queryFn: () => api<Page<CheckSheet>>(`/production/check-sheets/${qs({ search: debounced, page })}`, { allUnits: true }),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const grid = useGrid(SHEET_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) => api<Page<CheckSheet>>(`/production/check-sheets/${qs({ ...grid.params, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/check-sheets', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  const actions: GridAction[] = can('production.add_inspectionplan')
+    ? [{ label: 'New check sheet', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/production/check-sheets/new') }] : []
   return (
     <div>
       <PageHeader title="Inspection check sheets" code="S1041" icon={RiListCheck3}
-        description="What QC checks on each part, with limits. Readings outside the limits are marked not OK automatically.">
-        {can('production.add_inspectionplan') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/check-sheets/new">New check sheet</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar><TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Item" value={search} onChange={(v) => { setSearch(v); setPage(1) }} /></FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Item</Th><Th align="right">Rev.</Th><Th>Rev. date</Th><Th>Parameters</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/production/check-sheets/${r.id}`)}>
-                  <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span><UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td align="right">{r.rev_no}</Td><Td>{date(r.rev_date)}</Td>
-                  <Td muted>{r.parameters.map((p) => p.parameter).join(', ')}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiListCheck3}>No check sheets yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="check sheets" />}
-      </Card>
+        description="What QC checks on each part, with limits. Readings outside the limits are marked not OK automatically." />
+      <DataGrid listKey="production-check-sheets" title="Inspection check sheets" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/production/check-sheets/${r.id}`)} actions={actions} noun="check sheets"
+        onRefresh={() => void list.refetch()} empty="No check sheet matches." />
     </div>
   )
 }

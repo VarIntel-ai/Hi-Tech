@@ -1,13 +1,13 @@
-import { RiAddLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiCloseLine, RiDraftLine, RiExchangeDollarLine, RiQrCodeLine, RiReceiptLine, RiSearchLine, RiTruckLine, type RemixiconComponentType } from '@remixicon/react'
+import { RiAddLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiDraftLine, RiExchangeDollarLine, RiQrCodeLine, RiReceiptLine, RiTruckLine, type RemixiconComponentType } from '@remixicon/react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Fragment, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
-import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { UnitTag } from '../components/UnitTag'
-import { ButtonLink, Card, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Pager, Select, StatusBadge, Table, Td, Tf, TextInput, Th, Tr, useDebounced, useParamState } from '../components/ui'
+import { InlineField, Notice, PageHeader, Select, StatusBadge, TextInput } from '../components/ui'
 import { date, firstOfMonth, money, today } from '../format'
 import * as Tooltip from '../alignui/tooltip'
 import { cn } from '../alignui/utils/cn'
@@ -16,100 +16,96 @@ interface Props {
   kind: 'invoices' | 'notes'
 }
 
-/** Register of invoices or debit/credit notes with filters (legacy "List" view). */
-export function DocumentList({ kind }: Props) {
-  const navigate = useNavigate()
-  const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
-  const [stage, setStage] = useParamState('stage')
-  const [ewb, setEwb] = useParamState('ewb')
-  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
-  const [from, setFrom] = useState(status || stage || ewb ? '' : firstOfMonth())
-  const [to, setTo] = useState(status || stage || ewb ? '' : today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+type Doc = SalesInvoice | SalesNote
+
+const DOC_STATUSES = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
+const NOTE_TYPES = [{ value: 'CN', label: 'Credit note' }, { value: 'DN', label: 'Debit note' }]
+const taxOf = (r: Doc) => Number(r.cgst_amount) + Number(r.sgst_amount) + Number(r.igst_amount) + Number(r.cess_amount)
+
+/** The register's columns; the server knows the same keys (DOCUMENT_GRID in apps/sales/views.py). */
+function documentColumns(kind: Props['kind']): GridColumn<Doc>[] {
   const isInvoice = kind === 'invoices'
-  // The user picks the columns; Taxable and Tax are off until asked for, Total is enough at a glance.
-  const columns = useColumns(`sales-${kind}`, [
-    { key: 'number', label: 'Number', fixed: true },
-    { key: 'date', label: 'Date' },
-    ...(isInvoice ? [] : [{ key: 'type', label: 'Type' }]),
-    { key: 'party', label: 'Party' },
-    { key: 'gstin', label: 'GSTIN' },
-    { key: 'taxable', label: 'Taxable', on: false },
-    { key: 'tax', label: 'Tax', on: false },
-    { key: 'total', label: 'Total' },
-    { key: 'status', label: 'Status' },
-    { key: 'irn', label: isInvoice ? 'IRN / ack no.' : 'E-invoice' },
-    ...(isInvoice ? [{ key: 'ewb', label: 'E-way bill' }] : []),
-  ])
-  const shownKeys = columns.visible
-  // Each column's heading and cell, drawn in the order the user chose.
-  const head: Record<string, ReactNode> = {
-    number: <Th>Number</Th>,
-    date: <Th>Date</Th>,
-    type: <Th>Type</Th>,
-    party: <Th>Party</Th>,
-    gstin: <Th>GSTIN</Th>,
-    taxable: <Th align="right">Taxable (₹)</Th>,
-    tax: <Th align="right">Tax (₹)</Th>,
-    total: <Th align="right">Total (₹)</Th>,
-    status: <Th>Status</Th>,
-    irn: <Th>{isInvoice ? 'IRN / ack no.' : 'E-invoice'}</Th>,
-    ewb: <Th>E-way bill</Th>,
-  }
-  const cell = (k: string, r: SalesInvoice | SalesNote): ReactNode => {
-    switch (k) {
-      case 'number': return <Td strong className="whitespace-nowrap">{r.number || <span className="font-normal text-text-sub-600">draft #{r.id}</span>}<UnitTag row={r} className="ml-1.5" /></Td>
-      case 'date': return <Td className="whitespace-nowrap">{date(r.date)}</Td>
-      case 'type': return <Td>{(r as SalesNote).note_type_display}</Td>
-      case 'party': return <Td><span className="block max-w-56 truncate" title={r.party_name}>{r.party_name}</span></Td>
-      case 'gstin': return <Td muted className="whitespace-nowrap font-mono">{r.bill_gstin}</Td>
-      case 'taxable': return <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
-      case 'tax': return <Td align="right" className="tabular-nums">{money(Number(r.cgst_amount) + Number(r.sgst_amount) + Number(r.igst_amount) + Number(r.cess_amount))}</Td>
-      case 'total': return <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
-      case 'status': return <Td>{r.status === 'P' && r.stage ? <StageBadge stage={r.stage} invoice={isInvoice} /> : <StatusBadge status={r.status} label={r.status_display} />}</Td>
-      // Each of these cells is a door to its own page, not to the bill.
-      case 'irn': return (
+  return [
+    { key: 'number', label: 'Number', width: 150, fixed: true, filter: 'text', text: (r) => r.number || `draft #${r.id}`,
+      cell: (r) => <span className="font-medium">{r.number || <span className="font-normal text-text-sub-600">draft #{r.id}</span>}<UnitTag row={r} className="ml-1.5" /></span> },
+    { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+    ...(isInvoice ? [] : [{ key: 'type', label: 'Type', width: 120, filter: { options: NOTE_TYPES }, cell: (r: Doc) => (r as SalesNote).note_type_display } as GridColumn<Doc>]),
+    { key: 'party', label: 'Party', width: 230, filter: 'text', text: (r) => r.party_name, cell: (r) => <span title={r.party_name}>{r.party_name}</span> },
+    { key: 'gstin', label: 'GSTIN', width: 150, filter: 'text', cell: (r) => <span className="font-mono text-text-sub-600">{r.bill_gstin}</span>, text: (r) => r.bill_gstin },
+    { key: 'taxable', label: 'Taxable (₹)', width: 120, align: 'right', filter: 'number', on: false, text: (r) => r.taxable_value, cell: (r) => money(r.taxable_value) },
+    { key: 'tax', label: 'Tax (₹)', width: 110, align: 'right', filter: 'number', on: false, text: (r) => taxOf(r).toFixed(2), cell: (r) => money(taxOf(r)) },
+    { key: 'total', label: 'Total (₹)', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total, cell: (r) => <span className="font-medium">{money(r.grand_total)}</span> },
+    { key: 'status', label: 'Status', width: 120, filter: { options: DOC_STATUSES }, text: (r) => r.status_display,
+      cell: (r) => (r.status === 'P' && r.stage ? <StageBadge stage={r.stage} invoice={isInvoice} /> : <StatusBadge status={r.status} label={r.status_display} />) },
+    // Each of these cells is a door to its own page, not to the bill.
+    { key: 'irn', label: isInvoice ? 'IRN / ack no.' : 'E-invoice', width: 150, filter: 'text',
+      text: (r) => (r.einvoice?.status === 'GENERATED' ? r.einvoice.ack_no : r.einvoice?.status.toLowerCase() ?? ''),
+      cell: (r) => (
         <LinkCell to={r.status === 'P' ? `/sales/${kind}/${r.id}/irn` : undefined} title="Open the IRN" empty={r.status === 'P' ? 'Open IRN' : undefined}>
           {r.einvoice?.status === 'GENERATED' && r.einvoice.ack_no
-            ? <span className="font-mono text-paragraph-xs text-primary-base">{r.einvoice.ack_no}</span>
+            ? <span className="font-mono text-primary-base">{r.einvoice.ack_no}</span>
             : r.einvoice ? <StatusBadge status={r.einvoice.status} label={r.einvoice.status.toLowerCase()} /> : null}
         </LinkCell>
-      )
-      case 'ewb': {
+      ) },
+    ...(isInvoice ? [{ key: 'ewb', label: 'E-way bill', width: 150, filter: 'text', sortable: false,
+      text: (r: Doc) => ((r as SalesInvoice).ewb_numbers ?? []).map((e) => e.no).join(', '),
+      cell: (r: Doc) => {
         const ewbs = (r as SalesInvoice).ewb_numbers ?? []
-        const at = (e: (typeof ewbs)[number]) => e.id ? `/gst/eway-bills/${e.id}` : `/sales/invoices/${r.id}/irn`
+        const at = (e: (typeof ewbs)[number]) => (e.id ? `/gst/eway-bills/${e.id}` : `/sales/invoices/${r.id}/irn`)
         return (
           <LinkCell to={ewbs.length ? at(ewbs[0]) : r.status === 'P' ? `/sales/invoices/${r.id}/transport` : undefined}
             title={ewbs.length ? 'Open the e-way bill' : 'Make the e-way bill'} empty={r.status === 'P' ? 'Make e-way bill' : undefined}>
             {ewbs.length ? (
-              <span className="flex flex-col gap-0.5 font-mono text-paragraph-xs">
-                {ewbs.map((e) => (
-                  <Link key={e.no} to={at(e)} onClick={(ev) => ev.stopPropagation()} className="text-primary-base">{e.no}</Link>
-                ))}
+              <span className="flex gap-1.5 truncate font-mono">
+                {ewbs.map((e) => <Link key={e.no} to={at(e)} onClick={(ev) => ev.stopPropagation()} className="text-primary-base">{e.no}</Link>)}
               </span>
             ) : null}
           </LinkCell>
         )
-      }
-      default: return null
-    }
-  }
-  const beforeTotal = shownKeys.indexOf('total')
+      } } as GridColumn<Doc>] : []),
+  ]
+}
+const INVOICE_COLUMNS = documentColumns('invoices')
+const NOTE_COLUMNS = documentColumns('notes')
 
+const STATUS_CHOICES = (isInvoice: boolean) => [
+  ...DOC_STATUSES,
+  ...(isInvoice ? [{ value: 'waiting_ewb', label: 'Waiting for e-way bill' }] : []),
+  { value: 'waiting_irn', label: 'Waiting for IRN' },
+  { value: 'done', label: 'All steps done' },
+]
+
+/** Register of invoices or debit/credit notes with filters (legacy "List" view). */
+export function DocumentList({ kind }: Props) {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [urlParams] = useSearchParams()
+  const anyDate = urlParams.has('status') || urlParams.has('stage') || urlParams.has('ewb') || urlParams.has('f_status')
+  const isInvoice = kind === 'invoices'
+  const grid = useGrid(isInvoice ? INVOICE_COLUMNS : NOTE_COLUMNS,
+    { status: '', stage: '', ewb: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() })
+  const { f, page, size } = grid
+  const { status, stage, ewb, from, to } = f.applied
+
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Doc>>(
+      `/sales/${kind}/${qs({ ...grid.params, from: undefined, to: undefined, status, stage, ewb,
+        date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page: p, page_size: n, ordering: '-date' })}`,
+      { allUnits: true },
+    )
   const list = useQuery({
-    queryKey: ['/sales/' + kind, debounced, status, stage, ewb, from, to, page],
-    queryFn: () =>
-      api<Page<SalesInvoice | SalesNote>>(
-        `/sales/${kind}/${qs({ search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page, ordering: '-date' })}`,
-        { allUnits: true },
-      ),
+    queryKey: ['/sales/' + kind, grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
   const total = rows.filter((r) => r.status === 'P').reduce((s, r) => s + Number(r.grand_total), 0)
+  const statusChoices = STATUS_CHOICES(isInvoice)
+  const shownStatus = stage || status
+  const actions: GridAction[] = can(isInvoice ? 'sales.add_salesinvoice' : 'sales.add_salesnote')
+    ? [{ label: `New ${isInvoice ? 'invoice' : 'note'}`, icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate(`/sales/${kind}/new`) }]
+    : []
 
   return (
     <div>
@@ -118,123 +114,73 @@ export function DocumentList({ kind }: Props) {
         code={isInvoice ? 'S5052' : 'S7055'}
         icon={isInvoice ? RiReceiptLine : RiExchangeDollarLine}
         description={isInvoice ? 'GST tax invoices, newest first.' : 'Debit and credit notes against sales, newest first.'}
-      >
-        {can(isInvoice ? 'sales.add_salesinvoice' : 'sales.add_salesnote') && (
-          <ButtonLink tone="primary" icon={RiAddLine} to={`/sales/${kind}/new`}>
-            New {isInvoice ? 'invoice' : 'note'}
-          </ButtonLink>
-        )}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
+      />
       {/* Four cards, as on the e-way bill and e-invoice pages: each is a count and a filter. Posted counts the
           dates chosen below; drafts and the waiting ones count every date, since none of them should be forgotten. */}
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {([
           { key: 'P', label: 'Posted in these dates', icon: RiCheckboxCircleLine, tone: 'bg-success-lighter text-success-base', on: status === 'P' && !stage,
-            params: { status: 'P', date_from: from, date_to: to }, pick: () => { setStatus('P'); setStage('') } },
+            params: { status: 'P', date_from: from, date_to: to }, pick: () => f.apply({ status: 'P', stage: '' }) },
           { key: 'D', label: 'Drafts', icon: RiDraftLine, tone: 'bg-information-lighter text-information-base', on: status === 'D' && !stage,
-            params: { status: 'D' }, pick: () => { setStatus('D'); setStage(''); setFrom(''); setTo('') } },
+            params: { status: 'D' }, pick: () => f.apply({ status: 'D', stage: '', from: '', to: '' }) },
           ...(isInvoice ? [{ key: 'waiting_ewb', label: 'Waiting for e-way bill', icon: RiTruckLine, tone: 'bg-warning-lighter text-warning-base', on: stage === 'waiting_ewb',
-            params: { stage: 'waiting_ewb' }, pick: () => { setStage('waiting_ewb'); setStatus(''); setFrom(''); setTo('') } }] : []),
+            params: { stage: 'waiting_ewb' }, pick: () => f.apply({ stage: 'waiting_ewb', status: '', from: '', to: '' }) }] : []),
           { key: 'waiting_irn', label: 'Waiting for IRN', icon: RiQrCodeLine, tone: 'bg-warning-lighter text-warning-base', on: stage === 'waiting_irn',
-            params: { stage: 'waiting_irn' }, pick: () => { setStage('waiting_irn'); setStatus(''); setFrom(''); setTo('') } },
+            params: { stage: 'waiting_irn' }, pick: () => f.apply({ stage: 'waiting_irn', status: '', from: '', to: '' }) },
           ...(isInvoice ? [] : [{ key: 'X', label: 'Cancelled', icon: RiCloseCircleLine, tone: 'bg-error-lighter text-error-base', on: status === 'X' && !stage,
-            params: { status: 'X' }, pick: () => { setStatus('X'); setStage(''); setFrom(''); setTo('') } }]),
+            params: { status: 'X' }, pick: () => f.apply({ status: 'X', stage: '', from: '', to: '' }) }]),
         ] as TileDef[]).map((t) => (
-          <CountTile key={t.key} kind={kind} tile={t} onClick={() => { if (t.on) { setStatus(''); setStage('') } else t.pick(); setPage(1) }} />
+          <CountTile key={t.key} kind={kind} tile={t} onClick={() => { if (t.on) f.apply({ status: '', stage: '' }); else t.pick() }} />
         ))}
       </div>
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, party, GSTIN, PO, vehicle" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From">
-            <TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} />
-          </InlineField>
-          <InlineField label="To">
-            <TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} />
-          </InlineField>
-          <Select
-            aria-label="Status"
-            className="w-44"
-            value={stage || status}
-            placeholder="All statuses"
-            options={[
-              { value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' },
-              ...(isInvoice ? [{ value: 'waiting_ewb', label: 'Waiting for e-way bill' }] : []),
-              { value: 'waiting_irn', label: 'Waiting for IRN' },
-              { value: 'done', label: 'All steps done' },
-            ]}
+      {ewb === 'missing' && (
+        <Notice tone="warning">
+          Posted invoices without an e-way bill.{' '}
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => f.apply({ ewb: '' })}>Show all invoices</button>
+        </Notice>
+      )}
+      <DataGrid listKey={`sales-${kind}-grid`} title={isInvoice ? 'Sales invoices' : 'Debit and credit notes'} grid={grid} fetchPage={fetchPage}
+        data={list.data} loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/sales/${kind}/${r.id}`)}
+        actions={actions} noun="documents" onRefresh={() => void list.refetch()}
+        empty={isInvoice ? 'No invoices match. Widen the period or clear a filter.' : 'No notes match. Widen the period or clear a filter.'}
+        summary={<>{ewb ? 'All dates' : from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {shownStatus && <> · <b className="font-medium text-text-strong-950">{statusChoices.find((x) => x.value === shownStatus)?.label}</b></>}</>}
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-44" value={f.draft.stage || f.draft.status} placeholder="All statuses" options={statusChoices}
             // A stage looks at every date: a bill still waiting from last month must show up.
             onChange={(v) => {
               const isStage = v.startsWith('waiting_') || v === 'done'
-              setStatus(isStage ? '' : v); setStage(isStage ? v : '')
-              if (isStage) { setFrom(''); setTo('') }
-              setPage(1)
-            }}
-          />
-          {ewb === 'missing' && (
-            <button type="button" onClick={() => { setEwb(''); setPage(1) }} className="flex items-center gap-1.5 rounded-lg bg-error-lighter px-2.5 py-1.5 text-label-xs text-error-base ring-1 ring-inset ring-error-light" title="Remove this filter">
-              Posted invoices without an e-way bill <RiCloseLine className="size-3.5" />
-            </button>
-          )}
-          <span className="flex-1" />
-          <ColumnsMenu columns={columns} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead>
-              <tr>
-                {shownKeys.map((k) => <Fragment key={k}>{head[k]}</Fragment>)}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/sales/${kind}/${r.id}`)}>
-                  {shownKeys.map((k) => <Fragment key={k}>{cell(k, r)}</Fragment>)}
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && (
-                <EmptyRow colSpan={shownKeys.length} icon={isInvoice ? RiReceiptLine : RiExchangeDollarLine}>No documents in this period.</EmptyRow>
-              )}
-            </tbody>
-            {rows.length > 0 && beforeTotal > 0 && (
-              <tfoot>
-                <tr>
-                  <Tf colSpan={beforeTotal} align="right" className="font-normal text-text-sub-600">Posted total on this page</Tf>
-                  <Tf align="right" className="tabular-nums">{money(total)}</Tf>
-                  {shownKeys.length - beforeTotal - 1 > 0 && <Tf colSpan={shownKeys.length - beforeTotal - 1} />}
-                </tr>
-              </tfoot>
-            )}
-          </Table>
-        </div>
-        {list.data && (
-          <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="documents" />
-        )}
-      </Card>
+              f.apply({ status: isStage ? '' : v, stage: isStage ? v : '', ...(isStage ? { from: '', to: '' } : {}) })
+            }} />
+        </>} />
+      {rows.length > 0 && (
+        <p className="mt-2 text-right text-paragraph-xs text-text-sub-600">
+          Posted total on this page <b className="ml-1 font-medium tabular-nums text-text-strong-950">₹ {money(total)}</b>
+        </p>
+      )}
     </div>
   )
 }
 
-/** A table cell that opens its own page wherever it is clicked, instead of the row's. Empty: a dash, and on hover what a click does. */
+/** A cell that opens its own page wherever it is clicked, instead of the row's. Empty: a dash, and on hover what a click does. */
 function LinkCell({ to, title, empty, children }: { to?: string; title: string; empty?: string; children: ReactNode }) {
   const navigate = useNavigate()
-  if (!to) return <Td>{children ?? <span className="text-text-soft-400">—</span>}</Td>
+  if (!to) return <>{children ?? <span className="text-text-soft-400">—</span>}</>
   return (
-    <Td title={title} role="link" tabIndex={0}
-      className="group/cell cursor-pointer whitespace-nowrap hover:!bg-primary-alpha-10 focus-visible:!bg-primary-alpha-10 focus-visible:outline-none"
+    <span title={title} role="link" tabIndex={0}
+      className="group/cell -mx-3 -my-2 flex cursor-pointer items-center justify-between gap-2 px-3 py-2 hover:bg-primary-alpha-10 focus-visible:bg-primary-alpha-10 focus-visible:outline-none"
       onClick={(e) => { e.stopPropagation(); navigate(to) }}
       onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); navigate(to) } }}>
-      <span className="flex items-center justify-between gap-2">
-        {children ?? (
-          <span className="text-text-soft-400">
-            <span className="group-hover/cell:hidden">—</span>
-            <span className="hidden text-paragraph-xs text-primary-base group-hover/cell:inline">{empty}</span>
-          </span>
-        )}
-        <RiArrowRightSLine className="size-4 shrink-0 text-primary-base opacity-0 transition-opacity group-hover/cell:opacity-100" aria-hidden />
-      </span>
-    </Td>
+      {children ?? (
+        <span className="text-text-soft-400">
+          <span className="group-hover/cell:hidden">—</span>
+          <span className="hidden text-primary-base group-hover/cell:inline">{empty}</span>
+        </span>
+      )}
+      <RiArrowRightSLine className="size-4 shrink-0 text-primary-base opacity-0 transition-opacity group-hover/cell:opacity-100" aria-hidden />
+    </span>
   )
 }
 

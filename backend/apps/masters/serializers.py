@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 
-from .models import Hsn, HsnRate, Item, Location, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, HsnRate, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 
 class UomSerializer(CompanyScopedSerializer):
@@ -168,16 +168,34 @@ class LocationSerializer(CompanyScopedSerializer):
         return seller_for(obj.company, obj).gstin
 
 
+class RackSerializer(CompanyScopedSerializer):
+    location_code = serializers.CharField(source="location.code", read_only=True)
+
+    class Meta:
+        model = Rack
+        fields = ["id", "location", "location_code", "code", "name", "is_active"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        loc = attrs.get("location") or getattr(self.instance, "location", None)
+        if loc is not None and loc.company_id != self.context["company"].pk:
+            raise serializers.ValidationError({"location": "The store belongs to another company."})
+        return attrs
+
+
 class ItemSerializer(CompanyScopedSerializer):
     uom_code = serializers.CharField(source="uom.code", read_only=True)
     hsn_code = serializers.CharField(source="hsn.code", read_only=True)
     item_type_display = serializers.CharField(source="get_item_type_display", read_only=True)
+    store_location_code = serializers.CharField(source="store_location.code", read_only=True, default="")
+    store_rack_code = serializers.CharField(source="store_rack.code", read_only=True, default="")
 
     class Meta:
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
-            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "is_active",
+            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection",
+            "store_location", "store_location_code", "store_rack", "store_rack_code", "is_active",
         ]
 
     def validate(self, attrs):
@@ -194,6 +212,13 @@ class ItemSerializer(CompanyScopedSerializer):
             if value not in m.item_types:
                 allowed = ", ".join(dict(Item.ItemType.choices).get(t, t) for t in m.item_types)
                 raise serializers.ValidationError({"item_type": f"You can only add items of these types: {allowed}."})
+        company = self.context.get("company")
+        loc = attrs.get("store_location", getattr(self.instance, "store_location", None))
+        rack = attrs.get("store_rack", getattr(self.instance, "store_rack", None))
+        if company is not None and loc is not None and loc.company_id != company.pk:
+            raise serializers.ValidationError({"store_location": "The store belongs to another company."})
+        if rack is not None and rack.location_id != getattr(loc, "pk", None):
+            raise serializers.ValidationError({"store_rack": "Pick a rack of the item's store."})
         return attrs
 
 

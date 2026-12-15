@@ -1,6 +1,6 @@
 import {
   RiAddLine, RiArrowLeftLine, RiBankLine, RiBuilding2Line, RiCheckboxCircleLine, RiCloseCircleLine, RiContactsLine, RiDeleteBinLine,
-  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiSaveLine, RiSearchLine, RiUpload2Line,
+  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiSaveLine, RiUpload2Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
@@ -8,10 +8,11 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
 import type { NamedRow, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { useStates } from '../../components/MasterScreen'
 import {
-  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Modal,
-  Notice, PageHeader, Pager, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, Checkbox, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, Loading, Modal,
+  Notice, PageHeader, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr,
 } from '../../components/ui'
 import { dateTime } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
@@ -46,8 +47,8 @@ function useLists() {
   }
 }
 
-/** Read a filled PUR-F-01 and open a new supplier with its details. */
-function ImportButton() {
+/** Read a filled PUR-F-01 and open a new supplier with its details: a hidden file box the grid's Import action clicks. */
+function useImport() {
   const navigate = useNavigate()
   const input = useRef<HTMLInputElement>(null)
   const read = useMutation({
@@ -61,62 +62,61 @@ function ImportButton() {
       navigate('/purchase/suppliers/new?import=1')
     },
   })
-  return (
-    <>
-      <input ref={input} type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) read.mutate(f); e.target.value = '' }} />
-      <Button icon={RiUpload2Line} onClick={() => input.current?.click()} disabled={read.isPending}>{read.isPending ? 'Reading…' : 'Import filled form'}</Button>
-      {read.error && <ErrorBanner error={read.error} />}
-    </>
-  )
+  const box = <input ref={input} type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) read.mutate(f); e.target.value = '' }} />
+  return { box, read, pick: () => input.current?.click() }
 }
+
+const MSME_OPTIONS = [{ value: '=', label: 'Not MSME' }, ...MSME]
+
+const SUPPLIER_COLUMNS: GridColumn<Party>[] = [
+  { key: 'code', label: 'Code', width: 120, fixed: true, filter: 'text',
+    text: (r) => r.code, cell: (r) => <span className="font-medium text-text-strong-950">{r.code}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'name', label: 'Name', width: 260, filter: 'text', text: (r) => r.name, cell: (r) => <span title={r.name}>{r.name}</span> },
+  { key: 'group', label: 'Group', width: 180, filter: 'text', text: (r) => r.supplier_group_name, cell: (r) => <span className="text-text-sub-600">{r.supplier_group_name}</span> },
+  { key: 'category', label: 'Category', width: 160, filter: 'text', text: (r) => r.category_name, cell: (r) => <span className="text-text-sub-600">{r.category_name}</span> },
+  { key: 'gstin', label: 'GSTIN', width: 160, filter: 'text', text: (r) => r.gstin || r.registration_display,
+    cell: (r) => <span className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</span> },
+  { key: 'msme', label: 'MSME', width: 100, filter: { options: MSME_OPTIONS }, text: (r) => r.msme ?? '',
+    cell: (r) => <span className="capitalize text-text-sub-600">{r.msme?.toLowerCase()}</span> },
+  { key: 'credit_days', label: 'Credit days', width: 110, align: 'right', filter: 'number', text: (r) => r.credit_days ?? 0, cell: (r) => r.credit_days || 'Advance' },
+  { key: 'approval', label: 'Approval', width: 150, filter: { options: APPROVAL }, text: (r) => r.approval_status_display ?? '',
+    cell: (r) => <StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} /> },
+]
 
 export function SupplierList() {
   const navigate = useNavigate()
   const { can } = useSession()
   const lists = useLists()
-  const [search, setSearch] = useState('')
-  const [approval, setApproval] = useState('')
-  const [group, setGroup] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const imp = useImport()
+  const grid = useGrid(SUPPLIER_COLUMNS, { group: '' })
+  const { f, page, size } = grid
+  const { group } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Party>>(`/masters/parties/${qs({ ...grid.params, group: undefined, supplier: 'true', supplier_group: group, page: p, page_size: n })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
-    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`, { allUnits: true }),
+    queryKey: ['/masters/parties', 'suppliers', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
+  const actions: GridAction[] = [
+    { label: 'Blank vendor form', icon: RiFileExcel2Line, onClick: () => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx') },
+    ...(can('masters.add_party') ? [
+      { label: imp.read.isPending ? 'Reading…' : 'Import filled form', icon: RiUpload2Line, disabled: imp.read.isPending, onClick: imp.pick },
+      { label: 'New supplier', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/suppliers/new') },
+    ] : []),
+  ]
+  const groupName = lists.groups.find((g) => String(g.value) === group)?.label
   return (
     <div>
-      <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval.">
-        <Button icon={RiFileExcel2Line} onClick={() => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx')}>Blank vendor form</Button>
-        {can('masters.add_party') && <ImportButton />}
-        {can('masters.add_party') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/suppliers/new">New supplier</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Code, name, GSTIN, city, registration no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Approval" className="w-48" value={approval} placeholder="Any approval" options={APPROVAL} onChange={(v) => { setApproval(v); setPage(1) }} />
-          <Select aria-label="Group" className="w-80" value={group} placeholder="All groups" options={lists.groups} onChange={(v) => { setGroup(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Code</Th><Th>Name</Th><Th>Group</Th><Th>Category</Th><Th>GSTIN</Th><Th>MSME</Th><Th align="right">Credit days</Th><Th>Approval</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/suppliers/${r.id}`)}>
-                  <Td strong>{r.code}<UnitTag row={r} className="ml-1.5" /></Td><Td>{r.name}</Td><Td muted>{r.supplier_group_name}</Td><Td muted>{r.category_name}</Td>
-                  <Td className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</Td>
-                  <Td muted className="capitalize">{r.msme?.toLowerCase()}</Td>
-                  <Td align="right">{r.credit_days || 'Advance'}</Td>
-                  <Td><StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={8} icon={RiBuilding2Line}>No suppliers found.</EmptyRow>}
-            </tbody>
-          </Table>
-          {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="suppliers" />}
-        </div>
-      </Card>
+      <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval." />
+      {imp.box}
+      <ErrorBanner error={imp.read.error} />
+      <DataGrid listKey="purchase-suppliers" title="Suppliers" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)} actions={actions} noun="suppliers"
+        onRefresh={() => void list.refetch()}
+        summary={groupName ? <>Group <b className="font-medium text-text-strong-950">{groupName}</b></> : 'All groups'}
+        empty="No suppliers found."
+        toolbar={<Select aria-label="Group" className="w-80" value={f.draft.group} placeholder="All groups" options={lists.groups} onChange={(v) => f.apply({ group: String(v ?? '') })} />} />
     </div>
   )
 }

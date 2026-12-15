@@ -506,7 +506,7 @@ def post_invoice(invoice, *, user=None, request=None):
             entry = by_order_line.setdefault(line.order_line_id, [line.order_line, line.line_no, Decimal(0)])
             entry[2] += line.qty
     for ol, line_no, qty in by_order_line.values():
-        if not ol.is_open_ended and ol.invoiced_qty(exclude_invoice=invoice) + qty > ol.qty:
+        if not company.allow_over_order_invoice and not ol.is_open_ended and ol.invoiced_qty(exclude_invoice=invoice) + qty > ol.qty:
             raise ValidationError(f"Line {line_no}: quantity exceeds the balance on order line {ol}.")
 
     _check_packing_match(invoice)

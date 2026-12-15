@@ -7,6 +7,7 @@ model permissions plus `CompanyMembership`.
 """
 
 import re
+from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -296,3 +297,27 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.user} {self.action} {self.model} {self.object_repr}"
+
+
+def _branding_path(instance, filename):
+    return f"branding/logo{Path(filename).suffix.lower()}"
+
+
+class Branding(models.Model):
+    """The group's own name and logo, shown at the top left of every screen. One row for the whole app copy: a
+    customer's group sits above all its units (companies)."""
+
+    name = models.CharField(max_length=60, blank=True, help_text="Group name, e.g. Hi-Tech Group. Empty = the unit's name")
+    logo = models.FileField(upload_to=_branding_path, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "branding"
+        verbose_name_plural = "branding"
+
+    def __str__(self):
+        return self.name or "Branding"
+
+    @classmethod
+    def get(cls):
+        return cls.objects.order_by("pk").first() or cls()

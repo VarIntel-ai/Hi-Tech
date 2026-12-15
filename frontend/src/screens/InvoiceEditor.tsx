@@ -25,7 +25,6 @@ import {
   StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
-import { useScreenActive } from '../components/Tabs'
 
 export const INVOICE_TYPES = [
   { value: 'B2B', label: 'Regular (B2B)' },
@@ -280,10 +279,9 @@ export function InvoiceEditor() {
     save.mutate(undefined, { onSettled: () => { busyRef.current = false } })
   }
 
-  const screenActive = useScreenActive()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable && screenActive) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable) {
         e.preventDefault()
         saveDraft()
       }

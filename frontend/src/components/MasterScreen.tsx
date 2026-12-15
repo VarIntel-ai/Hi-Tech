@@ -11,7 +11,6 @@ import {
   Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
   TextInput, Th, Tr, useDebounced, useParamState,
 } from './ui'
-import { useScreenActive } from './Tabs'
 
 export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date' | 'address'
 
@@ -102,12 +101,9 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     },
   })
 
-  const screenActive = useScreenActive()
-  const screenActiveRef = useRef(screenActive)
-  screenActiveRef.current = screenActive
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F3' && screenActiveRef.current) {
+      if (e.key === 'F3') {
         e.preventDefault()
         searchRef.current?.focus()
       }
@@ -188,7 +184,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
         </Card>
         {editing && (
           <form
-            className="xl:sticky xl:top-8"
+            className="xl:sticky xl:top-20"
             onSubmit={(e) => {
               e.preventDefault()
               save.mutate(editing)

@@ -131,15 +131,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
             if po.valid_upto and po.valid_upto < day:
                 raise serializers.ValidationError({"lines": f"PO {po.number} was valid up to {po.valid_upto:%d-%m-%Y}."})
             per_po_line[pl] = per_po_line.get(pl, Decimal(0)) + line["challan_qty"]
-        for pl, qty in per_po_line.items():
-            if pl.is_open_ended:
-                continue
-            others = pl.gate_lines.exclude(gate_entry__status=GateEntry.Status.CANCELLED)
-            if self.instance is not None:
-                others = others.exclude(gate_entry=self.instance)
-            balance = pl.qty - sum((l.challan_qty for l in others), Decimal(0))
-            if qty > balance:
-                raise serializers.ValidationError({"lines": f"{pl.item.code}: Challan Qty. may not be greater than {balance.normalize():f} (balance on PO {pl.order.number})."})
+        _check_po_balances(per_po_line, self.instance)
 
     def validate(self, attrs):
         if self.instance is not None and self.instance.status != GateEntry.Status.OPEN:
@@ -150,7 +142,12 @@ class GateEntrySerializer(CompanyScopedSerializer):
         lines = attrs.get("lines")
         if lines is not None and not lines:
             raise serializers.ValidationError({"lines": "Tick or add at least one item."})
-        self._order_rules(attrs, lines or [])
+        if lines is None and self.instance is not None:
+            # A header-only change (the date, say) is checked against the lines already on the entry.
+            self._order_rules(attrs, [{"order_line": l.order_line, "po_line": l.po_line, "challan_qty": l.challan_qty}
+                                      for l in self.instance.lines.select_related("order_line__order", "po_line__order")])
+        else:
+            self._order_rules(attrs, lines or [])
         for line in lines or []:
             if line["item"].company_id != company.pk:
                 raise serializers.ValidationError({"lines": "An item belongs to another company."})
@@ -240,6 +237,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         validated.setdefault("entry_at", timezone.now())
         _allocate(validated, DocType.GATE_ENTRY, timezone.localtime(validated["entry_at"]).date())
+        _lock_po_balances(lines, None)
         entry = GateEntry.objects.create(**validated)
         _save_lines(entry, lines)
         return entry
@@ -252,9 +250,38 @@ class GateEntrySerializer(CompanyScopedSerializer):
             setattr(instance, key, value)
         instance.save()
         if lines is not None:
+            _lock_po_balances(lines, instance)
             instance.lines.all().delete()
             _save_lines(instance, lines)
         return instance
+
+
+def _check_po_balances(per_po_line, instance):
+    """Challan qty per PO line not above its balance: PO qty less what other (not cancelled) gate entries brought."""
+    for pl, qty in per_po_line.items():
+        if pl.is_open_ended:
+            continue
+        others = pl.gate_lines.exclude(gate_entry__status=GateEntry.Status.CANCELLED)
+        if instance is not None:
+            others = others.exclude(gate_entry=instance)
+        balance = pl.qty - sum((l.challan_qty for l in others), Decimal(0))
+        if qty > balance:
+            raise serializers.ValidationError({"lines": f"{pl.item.code}: Challan Qty. may not be greater than {balance.normalize():f} (balance on PO {pl.order.number})."})
+
+
+def _lock_po_balances(lines, instance):
+    """Inside the save's transaction: lock the PO lines (in id order) and check the balance again, so two gate
+    entries saved at the same moment cannot both take the last of a PO line."""
+    from apps.purchase.models import PurchaseOrderLine
+
+    per_po_line = {}
+    for line in lines:
+        if line.get("po_line") is not None:
+            per_po_line[line["po_line"].pk] = per_po_line.get(line["po_line"].pk, Decimal(0)) + line["challan_qty"]
+    if not per_po_line:
+        return
+    locked = {pl.pk: pl for pl in PurchaseOrderLine.objects.select_for_update().filter(pk__in=per_po_line).order_by("pk")}
+    _check_po_balances({locked[pk]: qty for pk, qty in per_po_line.items()}, instance)
 
 
 def _save_lines(entry, lines):

@@ -106,6 +106,27 @@ class GateLineRegisterTests(GateFlowTests):
         # An open line (qty 0) has no limit.
         self.assertEqual(self._purchase_entry(self._po(qty="0"), "5000").status_code, 201)
 
+    def test_date_only_change_is_checked_against_the_lines_on_the_entry(self):
+        res = self._purchase_entry(self._po(date="2026-06-10"), "10")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.patch(f"/api/gate/entries/{res.data['id']}/", {"entry_at": "2026-06-05T10:00:00+05:30"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("after this gate entry", str(res.data))
+
+    def test_balance_is_checked_again_when_saving(self):
+        """Two entries validated at the same moment: the second to save finds the balance gone (locked re-check)."""
+        from apps.gate.serializers import GateEntrySerializer
+        from rest_framework.exceptions import ValidationError
+        pl = self._po(qty="100")
+        body = {"series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "PUR", "party": self.party.pk,
+                "challan_no": "LOCK1", "challan_date": "2026-06-14", "invoice_value": "1", "delivery_mode": "HAND",
+                "delivery_person": "Ramesh", "contact_no": "9800000000", "lines": [{"item": self.plate.pk, "po_line": pl.pk, "challan_qty": "80"}]}
+        ser = GateEntrySerializer(data=body, context={"company": self.company, "request": None})
+        self.assertTrue(ser.is_valid(), ser.errors)
+        self.assertEqual(self._purchase_entry(pl, "60").status_code, 201)  # saved in between
+        with self.assertRaises(ValidationError):
+            ser.save(company=self.company, created_by=None)
+
     def test_closed_customer_order_cannot_be_picked_but_job_work_has_no_qty_limit(self):
         ol = self.order_lines[self.plate.pk]
         res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "999999")}, format="json")

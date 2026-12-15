@@ -235,6 +235,8 @@ export function GateEntryEditor() {
   const [newItemOpen, setNewItemOpen] = useState(false)
   // An item searched for that is on an open order of this party: the guard is shown those order lines to tick.
   const [orderMatch, setOrderMatch] = useState<{ item: Item; rows: PendingOrderLine[] } | null>(null)
+  // The last searched item ticked on its only fitting order line, so the guard can still keep it off the order.
+  const [autoTicked, setAutoTicked] = useState<{ item: Item; key: string; order: string } | null>(null)
   const [copiesOpen, setCopiesOpen] = useState(false)
   // photos ticked on a new entry, attached right after its first save
   const [pendingCopies, setPendingCopies] = useState<number[]>([])
@@ -291,6 +293,10 @@ export function GateEntryEditor() {
   const lineKey = (l: GateEntryLine) => (l.po_line ? `p${l.po_line}` : l.order_line ? `o${l.order_line}` : '')
   const byOrderLine = useMemo(() => new Map(form.lines.filter((l) => l.order_line || l.po_line).map((l) => [lineKey(l), l])), [form.lines])
   const freeLines = form.lines.filter((l) => !l.order_line && !l.po_line)
+  // Ticked order lines the order list no longer shows (the date was changed, or the order closed): kept visible so
+  // they can be removed instead of being saved unseen.
+  const shownKeys = new Set((pending.data ?? []).map(rowKey))
+  const unlistedLines = pending.data ? form.lines.filter((l) => (l.order_line || l.po_line) && !shownKeys.has(lineKey(l))) : []
   const totalQty = form.lines.reduce((s, l) => s + Number(l.challan_qty || 0), 0)
 
   function toggleOrderLine(row: PendingOrderLine, on: boolean) {
@@ -313,7 +319,7 @@ export function GateEntryEditor() {
     if (rows.length === 1) {
       // Only one order line fits: it is ticked at once (the guard can untick it above if it isn't right).
       toggleOrderLine(rows[0], true)
-      setNotice(`${rec.code} is on one open order, ${rows[0].customer_po_no || rows[0].order_number}: ticked there. Enter its challan quantity, or untick it if it isn't on that order.`)
+      setAutoTicked({ item: rec, key: rowKey(rows[0]), order: rows[0].customer_po_no || rows[0].order_number })
     } else if (rows.length) setOrderMatch({ item: rec, rows })
     else addFreeItem(rec)
   }
@@ -577,6 +583,14 @@ export function GateEntryEditor() {
                       )
                     })}
                     {pending.data?.length === 0 && <EmptyRow colSpan={11} icon={RiFileList3Line}>{isPurchase ? 'No authorised purchase-order lines with a balance for this party.' : 'No open order lines for this party.'} Add items below.</EmptyRow>}
+                    {unlistedLines.map((l) => (
+                      <Tr key={`unlisted-${lineKey(l)}`} selected>
+                        <Td><IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove ${l.item_code}`} onClick={() => set({ lines: form.lines.filter((x) => x !== l) })} /></Td>
+                        <Td>{l.order_number}</Td>
+                        <Td colSpan={4} className="text-paragraph-xs text-error-base">{l.item_code} · this order line is no longer in the open list for this date (date changed, order closed or used up): remove it, or change the date back.</Td>
+                        <Td align="right" className="tabular-nums">{qty(l.challan_qty || '0')}</Td><Td colSpan={4} />
+                      </Tr>
+                    ))}
                     {freeLines.map((l) => (
                       <Tr key={`free-${l.item}`} selected data-free-item={l.item}>
                         <Td><IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove ${l.item_code}`} onClick={() => set({ lines: form.lines.filter((x) => x !== l) })} /></Td>
@@ -603,6 +617,16 @@ export function GateEntryEditor() {
                       }} />
                   </div>
                   <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => setNewItemOpen(true)}>Add new item</Button>
+                  {autoTicked && byOrderLine.has(autoTicked.key) && (
+                    <span className="flex basis-full flex-wrap items-center gap-2 text-paragraph-sm text-text-sub-600">
+                      {autoTicked.item.code} is on one open order, {autoTicked.order}: ticked there. Enter its challan quantity above.
+                      <Button size="xsmall" tone="neutral" onClick={() => {
+                        setForm((f) => ({ ...f, lines: f.lines.filter((l) => lineKey(l) !== autoTicked.key) }))
+                        addFreeItem(autoTicked.item)
+                        setAutoTicked(null)
+                      }}>Not on an order</Button>
+                    </span>
+                  )}
                 </div>
               )}
             </>

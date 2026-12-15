@@ -38,3 +38,30 @@ class GateLineRegisterTests(GateFlowTests):
         self.assertEqual(self.client.get("/api/gate/entry-lines/").status_code, 403)
 
 
+
+    def test_long_challan_number_still_authorises(self):
+        """Seen in High Tech's data: challan '1104260100969 REWORK' made the stock reference too long, so the receipt
+        crashed on authorising and stayed a draft."""
+        entry = self._gate_entry(challan_no="1104260100969 REWORK 000000000")
+        receipt = self._receipt(entry)
+        self.assertEqual(receipt["status"], "A")
+        self.assertEqual(self.client.get(f"/api/gate/entries/{entry['id']}/").data["status"], "R")
+
+    def _receipt_body(self, entry, rate, value):
+        return {"series": self.jr_series.pk, "date": "2026-06-15", "gate_entry": entry["id"], "lines": [
+            {"gate_line": entry["lines"][0]["id"], "received_qty": "1000", "rate": rate, "value": value, "location": self.jws.pk, "rack": "R1"},
+            {"gate_line": entry["lines"][1]["id"], "received_qty": "808", "rate": "360", "location": self.jws.pk, "rack": "ADM"},
+        ]}
+
+    def test_rate_or_value_as_in_cmc(self):
+        """CMC: "Define atleast one from Rate or Value". A value typed with rate 0 (e.g. bins at a token ₹1) saves and keeps
+        that value; rate 0 and value 0 is refused; a rate alone gives received x rate."""
+        entry = self._gate_entry()
+        res = self.client.post("/api/gate/job-work-receipts/", self._receipt_body(entry, "0", "0"), format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("rate or the value", str(res.data))
+        res = self.client.post("/api/gate/job-work-receipts/", self._receipt_body(entry, "0", "1"), format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["lines"][0]["value"], "1.00")
+        self.assertEqual(res.data["lines"][0]["rate"], "0.0000")
+        self.assertEqual(res.data["lines"][1]["value"], "290880.00")

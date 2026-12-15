@@ -243,9 +243,9 @@ class ReceiptLineSerializer(serializers.ModelSerializer):
         fields = ["id", "line_no", "gate_line", "item", "item_code", "item_name", "uom", "challan_qty", "received_qty",
                   "rejected_qty", "accepted_qty", "rate", "value", "receive_type", "receive_type_display", "inspection",
                   "inspection_display", "location", "location_code", "rack"]
-        read_only_fields = ["line_no", "item", "challan_qty", "accepted_qty", "value", "inspection"]
-        # Left out, the store and rack come from the item master.
-        extra_kwargs = {"location": {"required": False, "allow_null": True}}
+        read_only_fields = ["line_no", "item", "challan_qty", "accepted_qty", "inspection"]
+        # Left out, the store and rack come from the item master. Value left out: received qty x rate.
+        extra_kwargs = {"location": {"required": False, "allow_null": True}, "value": {"required": False}}
 
 
 class JobWorkReceiptSerializer(CompanyScopedSerializer):
@@ -301,11 +301,12 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
             if gl.pk in seen:
                 raise serializers.ValidationError({"lines": f"{gl.item.code} is entered twice. Put the whole quantity on one line."})
             seen.add(gl.pk)
-            if line.get("rejected_qty", 0) < 0 or Decimal(line.get("rate") or 0) < 0:
-                raise serializers.ValidationError({"lines": f"{gl.item.code}: rejected quantity and rate cannot be negative."})
-            # Legacy rule for every company: a line that arrived must carry a value (rate x received qty above 0).
-            if line["received_qty"] > 0 and Decimal(line.get("rate") or 0) <= 0:
-                raise serializers.ValidationError({"lines": f"{gl.item.code}: enter the rate; the value can't be 0."})
+            if line.get("rejected_qty", 0) < 0 or Decimal(line.get("rate") or 0) < 0 or Decimal(line.get("value") or 0) < 0:
+                raise serializers.ValidationError({"lines": f"{gl.item.code}: rejected quantity, rate and value cannot be negative."})
+            # Legacy rule for every company (CMC "Define atleast one from Rate or Value"): a line that arrived must carry
+            # a value, typed as a rate (value = received x rate) or as the value itself with the rate left at 0.
+            if line["received_qty"] > 0 and Decimal(line.get("rate") or 0) <= 0 and Decimal(line.get("value") or 0) <= 0:
+                raise serializers.ValidationError({"lines": f"{gl.item.code}: enter the rate or the value; the value can't be 0."})
             if line["received_qty"] > gl.challan_qty:
                 raise serializers.ValidationError({"lines": f"{gl.item.code}: received quantity is more than the challan quantity."})
             if line.get("rejected_qty", 0) > line["received_qty"]:
@@ -385,12 +386,14 @@ def _save_receipt_lines(receipt, lines):
     for n, data in enumerate(lines, start=1):
         gl = data["gate_line"]
         rate = Decimal(data.get("rate") or 0)
+        typed = Decimal(data.get("value") or 0)
         rejected = data.get("rejected_qty") or 0
         needs_qc = gl.item.needs_inspection and data["received_qty"] > 0
         rows.append(JobWorkReceiptLine(
             receipt=receipt, line_no=n, gate_line=gl, item=gl.item, challan_qty=gl.challan_qty,
             received_qty=data["received_qty"], rejected_qty=rejected, accepted_qty=data["received_qty"] - rejected, rate=rate,
-            value=(data["received_qty"] * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+            # A typed value stands (CMC A_VAL, e.g. bins at a token ₹1); otherwise received x rate.
+            value=(typed if typed > 0 else data["received_qty"] * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
             receive_type=data.get("receive_type") or JobWorkReceiptLine.ReceiveType.NORMAL,
             inspection=JobWorkReceiptLine.Inspection.PENDING if needs_qc else JobWorkReceiptLine.Inspection.OK,
             location=data["location"], rack=data.get("rack", ""),

@@ -99,6 +99,15 @@ def limit_parties(queryset, request):
     return _per_unit(queryset, request, rule)
 
 
+def limit_by_party(queryset, request, field="party"):
+    """Rows of another model (gate entries, receipts) whose party the user may see: legacy UserWiseACCondition."""
+    def rule(m):
+        ids = _group_ids(m)
+        return Q(**{f"{field}__ledger__group_id__in": ids}) if ids else None
+
+    return _per_unit(queryset, request, rule)
+
+
 def limit_items(queryset, request):
     return _per_unit(queryset, request, lambda m: Q(item_type__in=m.item_types) if m.item_types else None)
 

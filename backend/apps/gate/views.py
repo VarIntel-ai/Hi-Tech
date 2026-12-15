@@ -2,7 +2,7 @@ import mimetypes
 
 import django_filters
 from django.db import transaction
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, OuterRef, Subquery, Sum, Value
+from django.db.models import Count, DecimalField, Exists, ExpressionWrapper, F, OuterRef, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, NullIf
 from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
@@ -31,11 +31,27 @@ class GateEntryFilter(django_filters.FilterSet):
     date_to = django_filters.DateFilter(field_name="entry_at", lookup_expr="date__lte")
     # ?waiting=true: the loads the home screen counts as "waiting at the gate".
     waiting = django_filters.BooleanFilter(method="filter_waiting")
+    # ?pending=true: the gate entries a receipt may still be made against, as the old program's pick list
+    # (vsPendingGE): no live receipt yet (a saved draft counts, like the legacy TAG_YN set on save), only parties
+    # the user may see (UserWiseACCondition), oldest first.
+    pending = django_filters.BooleanFilter(method="filter_pending")
 
     def filter_waiting(self, queryset, name, value):
         from .services import waiting_at_gate
 
         return waiting_at_gate(queryset) if value else queryset
+
+    def filter_pending(self, queryset, name, value):
+        if not value:
+            return queryset
+        from apps.core.limits import limit_by_party
+        from apps.purchase.models import MaterialReceipt
+
+        live_jw = JobWorkReceipt.objects.filter(gate_entry=OuterRef("pk")).exclude(status=JobWorkReceipt.Status.CANCELLED)
+        live_pur = MaterialReceipt.objects.filter(gate_entry=OuterRef("pk")).exclude(status="X")
+        qs = (queryset.filter(status=GateEntry.Status.OPEN)
+              .exclude(Exists(live_jw)).exclude(Exists(live_pur)))
+        return limit_by_party(qs, self.request).order_by("entry_at", "pk")
 
     class Meta:
         model = GateEntry
@@ -264,6 +280,13 @@ class JobWorkReceiptViewSet(CompanyScopedViewSet):
         return Response(self.get_serializer(self.get_queryset().get(pk=receipt.pk)).data)
 
     @action(detail=True, methods=["post"])
+    def unauthorise(self, request, pk=None):
+        """Open an authorised receipt for changes; only people who may authorise can do this."""
+        require_perm(request, "gate.authorise_jobworkreceipt")
+        receipt = services.unauthorise_receipt(self.get_object(), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=receipt.pk)).data)
+
+    @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         require_perm(request, "gate.cancel_jobworkreceipt")
         receipt = services.cancel_receipt(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
@@ -283,6 +306,13 @@ def pending_challans(request):
         show=p.get("show", "pending"),
         as_on=parse_date(p.get("as_on", "")) or None,
     )
+    min_age = p.get("min_age", "")
+    if min_age.isdigit():
+        rows = [r for r in rows if r["age_days"] >= int(min_age)]
+    if p.get("group") == "item":
+        # One row per party and item with its totals: a full year of challans is tens of thousands of lines, too
+        # many to send and draw at once. The lines of one item are fetched with ?party=&item= when it is opened.
+        return Response(services.pending_challan_totals(rows))
     return Response(rows)
 
 

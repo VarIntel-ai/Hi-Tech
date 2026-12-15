@@ -197,7 +197,7 @@ export function MaterialReceiptEditor() {
             <Card title="Supplier" icon={RiUser3Line} description="Pick the gate entry if the vehicle was logged at the gate">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Gate entry (optional)" error={fieldError(err, 'gate_entry')} wide>
-                  <Lookup<GateEntry> endpoint="/gate/entries/" value={form.gate_entry ?? null} disabled={!isNew} params={{ status: 'O', entry_type: 'PUR' }}
+                  <Lookup<GateEntry> endpoint="/gate/entries/" value={form.gate_entry ?? null} disabled={!isNew} params={{ pending: 'true', entry_type: 'PUR' }}
                     display={(g) => `${g.number} - ${g.party_name}`} onChange={pickGate} aria-label="Gate entry" />
                 </Field>
                 <Field label="Supplier" error={fieldError(err, 'party')} wide>

@@ -2401,3 +2401,24 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
 .read-view label:has(> input[type="checkbox"]:checked) { opacity: 1; color: var(--rv-ink); }
 /* typing hints under fields are for filling in, not reading */
 .read-view .flex-col > span.text-paragraph-xs.text-text-sub-600 { display: none; }
+
+/* Loading: the plating line (components/ui.tsx LoadingArt). Gears turn, the hoist dips a part, bubbles rise. */
+@layer components {
+  /* High Tech's teal, as on the list headings and the plating line on the login page. */
+  .ld-art { color: #2b7a75; }
+  .dark .ld-art { color: #5fb3ac; }
+  .ld-art .ld-gear, .ld-art .ld-gear-rev { transform-box: fill-box; transform-origin: center; }
+  .ld-art .ld-gear { animation: ld-turn 3.2s linear infinite; }
+  .ld-art .ld-gear-rev { animation: ld-turn 2.24s linear infinite reverse; }
+  .ld-art .ld-dip { animation: ld-dip 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+  .ld-art .ld-bubble { opacity: 0; transform-box: fill-box; transform-origin: center; animation: ld-bubble 1.8s ease-in infinite; }
+  .ld-art .ld-b2 { animation-delay: 0.6s; }
+  .ld-art .ld-b3 { animation-delay: 1.2s; }
+  @keyframes ld-turn { to { transform: rotate(360deg); } }
+  @keyframes ld-dip { 0%, 15% { transform: translateY(0); } 45%, 60% { transform: translateY(20px); } 90%, 100% { transform: translateY(0); } }
+  @keyframes ld-bubble { 0% { opacity: 0; transform: translateY(0) scale(0.6); } 20% { opacity: 0.8; } 100% { opacity: 0; transform: translateY(-16px) scale(1.1); } }
+  @media (prefers-reduced-motion: reduce) {
+    .ld-art .ld-gear, .ld-art .ld-gear-rev, .ld-art .ld-dip, .ld-art .ld-bubble { animation: none; }
+    .ld-art .ld-bubble { opacity: 0.5; }
+  }
+}

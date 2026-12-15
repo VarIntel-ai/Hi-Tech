@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine,
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiEditLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -9,7 +9,7 @@ import type { GateEntry, JobWorkReceipt, Location, NumberSeries, Rack, ReceiptLi
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Notice, PageHeader,
+  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Modal, Notice, PageHeader,
   ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
 } from '../../components/ui'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
@@ -81,6 +81,7 @@ export function ReceiptEditor() {
   const { can } = useSession()
   const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', job_work_type: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
   const [cancelling, setCancelling] = useState(false)
+  const [reopening, setReopening] = useState(false)
   const [notice, setNotice] = useState('')
 
   const receipt = useQuery({ queryKey: ['/gate/job-work-receipts', id], queryFn: () => api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`), enabled: !isNew })
@@ -113,7 +114,7 @@ export function ReceiptEditor() {
       total_cases: f.total_cases || g.packets,
       lines: g.lines.map((l) => ({
         gate_line: l.id!, item: l.item, item_code: l.item_code, item_name: l.item_name, uom: l.uom, challan_qty: l.challan_qty,
-        received_qty: l.challan_qty, rejected_qty: '0', rate: '0', receive_type: 'N',
+        received_qty: l.challan_qty, rejected_qty: '0', rate: '0', value: '0', receive_type: 'N',
         // The item's own store and rack (item master), else the job work store.
         location: l.store_location ?? defaultLoc, rack: l.store_location ? l.store_rack ?? '' : '',
       })),
@@ -129,15 +130,24 @@ export function ReceiptEditor() {
   const status = receipt.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('gate.add_jobworkreceipt') : can('gate.change_jobworkreceipt'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
-  const setLine = (i: number, patch: Partial<ReceiptLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
-  const totalValue = form.lines.reduce((s, l) => s + Number(l.received_qty || 0) * Number(l.rate || 0), 0)
+  // As in CMC: a rate fills the value (received x rate); the value can also be typed with the rate left at 0.
+  const setLine = (i: number, patch: Partial<ReceiptLine>) => set({
+    lines: form.lines.map((l, j) => {
+      if (j !== i) return l
+      const next = { ...l, ...patch }
+      if (('rate' in patch || 'received_qty' in patch) && Number(next.rate || 0) > 0) next.value = (Number(next.received_qty || 0) * Number(next.rate)).toFixed(2)
+      return next
+    }),
+  })
+  const lineValue = (l: ReceiptLine) => Number(l.value || 0) || Number(l.received_qty || 0) * Number(l.rate || 0)
+  const totalValue = form.lines.reduce((s, l) => s + lineValue(l), 0)
 
   const save = useMutation({
     mutationFn: () => {
       const body = {
         ...form,
-        lines: form.lines.map(({ gate_line, received_qty, rejected_qty, rate, receive_type, location, rack }) => ({
-          gate_line, received_qty: received_qty || '0', rejected_qty: rejected_qty || '0', rate: rate || '0', receive_type, location, rack,
+        lines: form.lines.map(({ gate_line, received_qty, rejected_qty, rate, value, receive_type, location, rack }) => ({
+          gate_line, received_qty: received_qty || '0', rejected_qty: rejected_qty || '0', rate: rate || '0', value: value || '0', receive_type, location, rack,
         })),
       }
       return isNew ? api<JobWorkReceipt>('/gate/job-work-receipts/', { method: 'POST', json: body }) : api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`, { method: 'PUT', json: body })
@@ -153,11 +163,15 @@ export function ReceiptEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) =>
+    mutationFn: ({ verb, body }: { verb: 'authorise' | 'unauthorise' | 'cancel'; body?: unknown }) =>
       api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
-    onSuccess: (_, { verb }) => {
+    onSuccess: (done, { verb }) => {
+      queryClient.setQueryData(['/gate/job-work-receipts', String(done.id)], done)
       setCancelling(false)
-      setNotice(verb === 'authorise' ? 'Authorised. The material is now in stock and the gate entry is closed.' : 'Receipt cancelled and stock reversed.')
+      setReopening(false)
+      setNotice(verb === 'authorise' ? 'Authorised. The material is now in stock and the gate entry is closed.'
+        : verb === 'unauthorise' ? 'Open for changes. Its stock has been taken back out; save it again to receive it.'
+        : 'Receipt cancelled and stock reversed.')
       void queryClient.invalidateQueries({ queryKey: ['/gate/job-work-receipts'] })
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries'] })
     },
@@ -177,6 +191,9 @@ export function ReceiptEditor() {
       >
         <ButtonLink icon={RiArrowLeftLine} to="/gate/receipts">List</ButtonLink>
         {!isNew && status !== 'X' && can('gate.cancel_jobworkreceipt') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel receipt</Button>}
+        {status === 'A' && can('gate.authorise_jobworkreceipt') && can('gate.change_jobworkreceipt') && (
+          <Button tone="primary" icon={RiEditLine} onClick={() => { setNotice(''); setReopening(true) }}>Edit</Button>
+        )}
         {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}
         {!isNew && status === 'D' && can('gate.authorise_jobworkreceipt') && (
           <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => action.mutate({ verb: 'authorise' })} disabled={action.isPending}>Authorise</Button>
@@ -184,7 +201,11 @@ export function ReceiptEditor() {
       </PageHeader>
       <ErrorBanner error={err} />
       {notice && !err && <Notice tone="success">{notice}</Notice>}
-      {status === 'A' && <Notice tone="success">Authorised by {r?.authorised_by_name} on {dateTime(r?.authorised_at)}</Notice>}
+      {status === 'A' && (
+        <Notice tone="success">
+          Received. The material is in stock and gate entry {r?.gate_entry_number} is closed. Authorised by {r?.authorised_by_name} on {dateTime(r?.authorised_at)}.
+        </Notice>
+      )}
       {status === 'X' && <Notice tone="warning">Cancelled: {r?.cancel_reason}</Notice>}
 
       <div className="flex flex-col gap-6">
@@ -197,7 +218,7 @@ export function ReceiptEditor() {
             <Field label="Receipt no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Gate entry no." error={fieldError(err, 'gate_entry')} hint={gate.data ? `${dateTime(gate.data.entry_at)} · ${gate.data.entry_type_display}` : 'Open job work gate entries'}>
-              <Lookup<GateEntry> endpoint="/gate/entries/" value={gateEntryId ?? null} disabled={!isNew} params={{ status: 'O', entry_type: 'JOB' }}
+              <Lookup<GateEntry> endpoint="/gate/entries/" value={gateEntryId ?? null} disabled={!isNew} params={{ pending: 'true', entry_type: 'JOB' }}
                 display={(g) => `${g.number} · ${g.party_name} · challan ${g.challan_no}`}
                 onChange={(gid) => set({ gate_entry: gid ?? undefined, lines: [] })} aria-label="Gate entry" />
             </Field>
@@ -238,7 +259,7 @@ export function ReceiptEditor() {
                     <Td align="right" className="tabular-nums">{editable ? <TextInput aria-label={`Rejected quantity for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-20" type="number" step="any" value={l.rejected_qty} onChange={(v) => setLine(i, { rejected_qty: v })} /> : qty(l.rejected_qty)}</Td>
                     <Td align="right" className="tabular-nums">{qty(String(Number(l.received_qty || 0) - Number(l.rejected_qty || 0)))}</Td>
                     <Td align="right" className="tabular-nums">{editable ? <TextInput aria-label={`Rate for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-24" type="number" step="any" value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
-                    <Td align="right" strong className="tabular-nums">{money(Number(l.received_qty || 0) * Number(l.rate || 0))}</Td>
+                    <Td align="right" strong className="tabular-nums">{editable ? <TextInput aria-label={`Value for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-24" type="number" step="any" value={l.value ?? ''} onChange={(v) => setLine(i, { value: v })} /> : money(lineValue(l))}</Td>
                     <Td>{editable ? (
                       <Select aria-label={`Receive type for ${l.item_code}`} size="xsmall" className="w-24" value={l.receive_type ?? 'N'} onChange={(v) => setLine(i, { receive_type: v as ReceiptLine['receive_type'] })}
                         options={[{ value: 'N', label: 'Normal' }, { value: 'R', label: 'Rework' }]} />
@@ -263,6 +284,18 @@ export function ReceiptEditor() {
           </FormGrid>
         </Card>
       </div>
+      {reopening && (
+        <Modal title="Edit this receipt?" icon={RiEditLine} onClose={() => setReopening(false)} footer={<>
+          <Button onClick={() => setReopening(false)}>Keep as it is</Button>
+          <Button tone="primary" disabled={action.isPending} onClick={() => action.mutate({ verb: 'unauthorise' })}>{action.isPending ? 'Opening…' : 'Open for changes'}</Button>
+        </>}>
+          <div className="flex flex-col gap-2 text-paragraph-sm text-text-sub-600">
+            <p>The receipt goes back to awaiting authorisation: its material is taken back out of stock and gate entry {r?.gate_entry_number} waits for it again.</p>
+            <p>Save it when done. If every item arrived in full it is authorised again straight away; otherwise authorise it.</p>
+            <p>Not possible once parts from this challan have been sent back on an invoice, the material has been used, or the date is locked.</p>
+          </div>
+        </Modal>
+      )}
       {cancelling && <ReasonDialog title="Cancel this receipt?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
   )

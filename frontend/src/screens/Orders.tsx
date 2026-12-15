@@ -23,7 +23,7 @@ export function OrderList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/sales/orders', debounced, status],
-    queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`),
+    queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (

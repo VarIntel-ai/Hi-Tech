@@ -48,7 +48,7 @@ export function ProductionRegister() {
   const shifts = useProdList<Shift>('/production/shifts/')
   const reg = useQuery({
     queryKey: ['/production/reports/register', from, to, machine, operator, shift],
-    queryFn: () => api<RegRow[]>(`/production/reports/register/${qs({ from, to, machine, operator, shift })}`),
+    queryFn: () => api<RegRow[]>(`/production/reports/register/${qs({ from, to, machine, operator, shift })}`, { allUnits: true }),
   })
   const rows = reg.data ?? []
   const sum = (k: keyof RegRow) => rows.reduce((s, r) => s + n(r[k]), 0)
@@ -116,7 +116,7 @@ export function PlanVsActual() {
   const [status, setStatus] = useState('A')
   const pva = useQuery({
     queryKey: ['/production/reports/plan-vs-actual', from, to, status],
-    queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`),
+    queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`, { allUnits: true }),
   })
   const rows = pva.data ?? []
   return (
@@ -169,7 +169,7 @@ export function RejectionAnalysis() {
   const [group, setGroup] = useState('reason')
   const rej = useQuery({
     queryKey: ['/production/reports/rejection-analysis', from, to, group],
-    queryFn: () => api<RejRow[]>(`/production/reports/rejection-analysis/${qs({ from, to, group })}`),
+    queryFn: () => api<RejRow[]>(`/production/reports/rejection-analysis/${qs({ from, to, group })}`, { allUnits: true }),
   })
   const rows = rej.data ?? []
   const max = Math.max(1, ...rows.map((r) => n(r.total)))

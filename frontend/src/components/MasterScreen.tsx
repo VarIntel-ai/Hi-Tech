@@ -82,7 +82,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const list = useQuery({
     queryKey: [config.endpoint, 'list', debounced, page, config.filters],
     queryFn: async () => {
-      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, page: paginated ? page : undefined, ...config.filters })}`)
+      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, page: paginated ? page : undefined, ...config.filters })}`, { allUnits: true })
       return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data } : data
     },
     placeholderData: keepPreviousData,
@@ -91,12 +91,25 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   useEffect(() => {
     const p = openAfterSwitch
     if (!p || p.endpoint !== config.endpoint || !list.data) return
-    openAfterSwitch = null
-    if (p.id === 'new') open(null)
-    else {
-      const row = list.data.results.find((r) => r.id === p.id)
-      if (row) open(row)
+    if (p.id === 'new') {
+      openAfterSwitch = null
+      open(null)
+      return
     }
+    const row = list.data.results.find((r) => r.id === p.id)
+    if (row) {
+      openAfterSwitch = null
+      open(row)
+      return
+    }
+    // Not on this page of the list: fetch it on its own (the screen now works in its unit).
+    const id = p.id
+    void api<T>(`${config.endpoint}${id}/`).then((r) => {
+      if (openAfterSwitch?.endpoint === config.endpoint && openAfterSwitch.id === id) {
+        openAfterSwitch = null
+        open(r)
+      }
+    }).catch(() => { openAfterSwitch = null })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.data, config.endpoint])
 

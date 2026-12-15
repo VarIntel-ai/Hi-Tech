@@ -42,7 +42,7 @@ export function QcPending() {
   const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/', { oneUnit: true }), enabled: tab === 'pending' })
   const done = useQuery({
     queryKey: ['/production/inspections', 'done', result, page],
-    queryFn: () => api<Page<Inspection>>(`/production/inspections/${qs({ result, page, is_cancelled: 'false' })}`),
+    queryFn: () => api<Page<Inspection>>(`/production/inspections/${qs({ result, page, is_cancelled: 'false' })}`, { allUnits: true }),
     enabled: tab === 'done', placeholderData: keepPreviousData,
   })
   return (
@@ -331,7 +331,7 @@ function DecideDialog({ insp, onClose, onDone }: { insp: Inspection; onClose: ()
 /** Legacy S1503 Deviation: held parts waiting for a decision. */
 export function HeldParts() {
   const navigate = useNavigate()
-  const list = useQuery({ queryKey: ['/production/inspections', 'held'], queryFn: () => api<Page<Inspection>>('/production/inspections/?on_hold=1') })
+  const list = useQuery({ queryKey: ['/production/inspections', 'held'], queryFn: () => api<Page<Inspection>>('/production/inspections/?on_hold=1', { allUnits: true }) })
   const rows = list.data?.results ?? []
   return (
     <div>

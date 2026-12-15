@@ -55,13 +55,13 @@ export function EInvoiceQueue() {
   const [endsToday, setEndsToday] = useParamState('ends_today')
   const list = useQuery({
     queryKey: ['/gst/einvoices', debounced, status, endsToday],
-    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`),
+    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
   const useCount = (s: string) => useQuery({
     queryKey: ['/gst/einvoices', 'count', s],
-    queryFn: () => api<Page<unknown>>(`/gst/einvoices/${qs({ status: s, page_size: '1' })}`),
+    queryFn: () => api<Page<unknown>>(`/gst/einvoices/${qs({ status: s, page_size: '1' })}`, { allUnits: true }),
     refetchInterval: 15_000,
   }).data?.count
   const counts = { GENERATED: useCount('GENERATED'), PENDING: useCount('PENDING'), FAILED: useCount('FAILED'), CANCELLED: useCount('CANCELLED') }

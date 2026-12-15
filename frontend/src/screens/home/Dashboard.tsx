@@ -50,7 +50,7 @@ export function Dashboard() {
   const setRole = (id: string) => setParams((p) => { const next = new URLSearchParams(p); if (id) next.set('as_role', id); else next.delete('as_role'); return next }, { replace: true })
   const home = useQuery({
     queryKey: ['/home', asRole],
-    queryFn: () => api<HomeFeed>(asRole ? `/home/?as_role=${encodeURIComponent(asRole)}` : '/home/'),
+    queryFn: () => api<HomeFeed>(asRole ? `/home/?as_role=${encodeURIComponent(asRole)}` : '/home/', { allUnits: true }),
     refetchInterval: 60_000, refetchOnWindowFocus: true,
   })
   const d = home.data

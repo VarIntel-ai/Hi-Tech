@@ -39,7 +39,7 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

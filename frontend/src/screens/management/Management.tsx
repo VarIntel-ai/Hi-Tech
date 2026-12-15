@@ -42,8 +42,8 @@ interface MgmtData {
 
 const LIVE = { refetchInterval: 60_000, refetchOnWindowFocus: true }
 /** The home feed, shared with the owner board on the same page (one request, not two). */
-export const useHome = () => useQuery({ queryKey: ['/home', ''], queryFn: () => api<HomeData>('/home/'), ...LIVE })
-const useMgmt = () => useQuery({ queryKey: ['/home/management'], queryFn: () => api<MgmtData>('/home/management/'), ...LIVE })
+export const useHome = () => useQuery({ queryKey: ['/home', ''], queryFn: () => api<HomeData>('/home/', { allUnits: true }), ...LIVE })
+const useMgmt = () => useQuery({ queryKey: ['/home/management'], queryFn: () => api<MgmtData>('/home/management/', { allUnits: true }), ...LIVE })
 
 const num = (v: string | number | null | undefined) => Number(v ?? 0) || 0
 const rs = (v: string | number | null | undefined) => shortRupees(num(v))

@@ -48,7 +48,7 @@ export function SalesRegister() {
   const [to, setTo] = useState(today())
   const report = useQuery({
     queryKey: ['sales-register', from, to],
-    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`),
+    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`, { allUnits: true }),
   })
   const rows = report.data?.rows ?? []
   return (
@@ -121,7 +121,7 @@ export function Outstanding() {
   const [asOn, setAsOn] = useState(today())
   const [sideParam] = useParamState('side', 'R')
   const [side, setSide] = useState<'R' | 'P'>(sideParam === 'P' ? 'P' : 'R')
-  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
+  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`, { allUnits: true }) })
   const rows = ageing.data ?? []
   const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
   const cols: [keyof AgeingRow, string][] = [['not_due', 'Not due'], ['0_30', '1–30 days'], ['31_60', '31–60'], ['61_90', '61–90'], ['over_90', 'Over 90'], ['total', 'Total']]
@@ -190,7 +190,7 @@ interface StockRow {
 
 export function StockSummary() {
   const [asOn, setAsOn] = useState(today())
-  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`) })
+  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`, { allUnits: true }) })
   const rows = stock.data ?? []
   return (
     <div>

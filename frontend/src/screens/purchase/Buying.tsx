@@ -74,7 +74,7 @@ export function IndentList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/indents', debounced, status, page],
-    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -304,7 +304,7 @@ export function IncomingInspections() {
   const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
   const done = useQuery({
     queryKey: ['/purchase/incoming-inspections', 'done', page],
-    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`),
+    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const cancel = useMutation({
@@ -424,7 +424,7 @@ export function PurchaseReturnList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/returns', debounced, status, page],
-    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

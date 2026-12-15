@@ -16,7 +16,7 @@ import { UnitTag } from '../../components/UnitTag'
 function useBillable(partyId: number | null, enabled = true) {
   return useQuery({
     queryKey: ['/despatch/billable', partyId],
-    queryFn: () => api<BillableLine[]>(`/despatch/billable/${qs({ party: partyId })}`),
+    queryFn: () => api<BillableLine[]>(`/despatch/billable/${qs({ party: partyId })}`, { oneUnit: true }),
     enabled,
   })
 }
@@ -142,7 +142,7 @@ export function PackingExpire() {
   const { picked, toggle, toggleAll, clear } = usePicked(rows)
   const history = useQuery({
     queryKey: ['/despatch/expired', partyId],
-    queryFn: () => api<{ id: number; packing_number: string; packing_date: string; party_name: string; item_code: string; item_name: string; qty: string; expired_at: string; expired_by: string }[]>(`/despatch/expired/${qs({ party: partyId })}`),
+    queryFn: () => api<{ id: number; packing_number: string; packing_date: string; party_name: string; item_code: string; item_name: string; qty: string; expired_at: string; expired_by: string }[]>(`/despatch/expired/${qs({ party: partyId })}`, { allUnits: true }),
   })
   const expire = useMutation({
     mutationFn: () => api<{ expired: number }>('/despatch/expire/', { method: 'POST', json: { lines: [...picked] } }),

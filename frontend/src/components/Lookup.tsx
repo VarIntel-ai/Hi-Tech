@@ -89,7 +89,7 @@ export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
     if (!t || (value != null && selected.data && display(selected.data) === t)) return
     let list = rows
     if (search !== typed.current) {
-      try { list = (await api<Page<T>>(`${endpoint}${qs({ search: t, page_size: 20, ...params })}`)).results } catch { list = [] }
+      try { list = (await api<Page<T>>(`${endpoint}${qs({ search: t, page_size: 20, ...params })}`, { oneUnit: true })).results } catch { list = [] }
     }
     const low = t.toLowerCase()
     const exact = list.find((r) => String((r as { code?: unknown }).code ?? '').toLowerCase() === low || display(r).toLowerCase() === low)

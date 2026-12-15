@@ -273,20 +273,20 @@ export function EwayBillList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gst/eway-bills', debounced, status, endsToday],
-    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`),
+    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   // E-way bills made with the e-invoice are listed in the e-invoice queue; say so when some of those end today too.
   const withEinvoice = useQuery({
     queryKey: ['/gst/einvoices', 'ends_today'],
-    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1'),
+    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1', { allUnits: true }),
     enabled: Boolean(endsToday) && can('gst.view_einvoice'),
   })
   const alsoThere = withEinvoice.data?.count ?? 0
   // The counts on the tiles: one small query each.
   const useCount = (key: string, q: Record<string, string>) => useQuery({
     queryKey: ['/gst/eway-bills', 'count', key],
-    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`),
+    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`, { allUnits: true }),
   }).data?.count
   const live = useCount('live', { status: 'GENERATED' })
   const today = useCount('today', { ends_today: '1' })

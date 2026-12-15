@@ -376,7 +376,7 @@ function CompanySwitcher() {
           <div className="flex items-center gap-2 px-2 pb-1 pt-1.5">
             <p className="flex-1 text-paragraph-xs text-text-sub-600">
               {!draft.length ? 'Tick at least one unit.'
-                : draft.length > 1 ? `Lists and reports still show ${company && draft.includes(company.id) ? company.name : 'the first ticked unit'} only, for now. New entries ask which unit.`
+                : draft.length > 1 ? `Lists, reports and home add these up together, each row marked with its unit. New entries ask which unit; books of account and GST returns stay one unit (${company && draft.includes(company.id) ? company.code : 'the first ticked'}).`
                 : 'Screens show this unit.'}
             </p>
             <button type="button" disabled={!draft.length} onClick={apply}

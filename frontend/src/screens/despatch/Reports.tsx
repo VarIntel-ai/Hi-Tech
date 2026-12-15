@@ -44,7 +44,7 @@ export function DespatchPlanning() {
   const [pending, setPending] = useState(true)
   const plan = useQuery({
     queryKey: ['/despatch/planning', from, to, partyId, pending],
-    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`),
+    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`, { allUnits: true }),
   })
   const rows = plan.data ?? []
   const sum = (k: keyof PlanRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -123,7 +123,7 @@ export function SchedulePerformance() {
   const [pendingOnly, setPendingOnly] = useState(false)
   const perf = useQuery({
     queryKey: ['/despatch/schedule-performance', year, month, partyId],
-    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`),
+    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`, { allUnits: true }),
   })
   const rows = (perf.data ?? []).filter((r) => !pendingOnly || Number(r.balance_qty) > 0)
   const sum = (k: keyof PerfRow) => rows.reduce((s, r) => s + Number(r[k]), 0)

@@ -34,20 +34,24 @@ export const storage = {
 }
 
 /*
- * Several units ticked in the header:
- * - On a list, report or the home screen (an address without /new or a record number), reads carry the ticked units
- *   (X-Companies), so the server returns all of them together; each row comes back marked with its unit (_unit).
- * - On an entry screen, reads stay in the one unit the screen works in, so pickers and "pending" lists never offer
- *   another unit's records. Pickers (Lookup) always stay in one unit.
- * - A row remembers its unit: anything done to it (open, print, post) goes to that unit, and opening it as an entry
- *   screen makes its unit the working unit.
+ * Several units ticked in the header. Everything stays in the one working unit unless it says otherwise:
+ * - A list, report or dashboard query asks for all ticked units with `allUnits` (GET only); the server returns them
+ *   together, each row marked with its unit (_unit). Pickers, dropdowns and settings never ask, so a form can only
+ *   ever offer the working unit's choices.
+ * - A row remembers its unit: anything done to it from the list (print, post, cancel) goes to that unit.
+ * - An entry screen opened on a record (from a list, the search, the home screen or a report) looks the record up
+ *   across the ticked units; if it belongs to another unit, that unit becomes the working unit and the screen redraws.
  */
 const rowUnits = new Map<string, number>()
 let onRowUnit: (unit: number) => void = () => {}
 export function setRowUnitHandler(fn: (unit: number) => void) {
   onRowUnit = fn
 }
-const onEntryScreen = () => /\/(new|\d+)(\/|$)/.test(window.location.pathname)
+
+/** The record number of the entry screen on show ("/sales/invoices/5/transport" -> "5"), if any. */
+function screenRecord(): string | undefined {
+  return window.location.pathname.match(/\/(\d+)(\/|$)/)?.[1]
+}
 
 /** The unit a request about a remembered row belongs to ("/sales/invoices/5/pdf/" -> the unit of invoice 5). */
 function rowUnit(path: string): number | undefined {
@@ -68,26 +72,40 @@ function remember(path: string, data: unknown) {
 }
 
 export interface UnitOptions {
-  /** Stay in the working unit: no other ticked units, no row's own unit (pickers, choices for an entry). */
+  /** A list, report or dashboard: read every unit ticked in the header (GET only). */
+  allUnits?: boolean
+  /** Stay in the working unit: no other ticked units, no row's own unit. */
   oneUnit?: boolean
   /** Send this request to this ticked unit (a row from another unit, e.g. a low-stock item to order). */
   unit?: number
 }
 
-function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}) {
+/** Sets the headers; says whether the answer may move the entry screen to its record's unit. */
+function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}): boolean {
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
   const units = storage.units
+  const get = method.toUpperCase() === 'GET'
   let company = storage.company
+  let ownRecord = false
   if (opts.unit && units.includes(opts.unit)) company = opts.unit
   else if (units.length > 1 && !opts.oneUnit) {
     const own = rowUnit(path)
-    if (own && units.includes(own) && own !== company) {
-      if (onEntryScreen()) onRowUnit(own) // the entry screen now works in the record's own unit
+    const rec = screenRecord()
+    const isScreenRecord = Boolean(rec && new RegExp(`/${rec}/$`).test(path.split('?')[0]!))
+    if (own && units.includes(own)) {
       company = own
+      if (isScreenRecord && own !== storage.company) onRowUnit(own) // opened from a list: work in the record's unit
+    } else if (get && opts.allUnits) headers.set('X-Companies', units.join(','))
+    else if (get) {
+      // The entry screen's own record ("/sales/invoices/5/" on /sales/invoices/5): find it in whichever ticked unit.
+      if (isScreenRecord) {
+        headers.set('X-Companies', units.join(','))
+        ownRecord = true
+      }
     }
-    if (method.toUpperCase() === 'GET' && !onEntryScreen() && !own) headers.set('X-Companies', units.join(','))
   }
   if (company) headers.set('X-Company', String(company))
+  return ownRecord
 }
 
 /** Error from the API, with field errors when the server sent them. */
@@ -151,7 +169,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } & UnitOptions = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  unitHeaders(headers, path, init.method, init)
+  const ownRecord = unitHeaders(headers, path, init.method, init)
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -166,7 +184,15 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   const type = res.headers.get('Content-Type') ?? ''
   const data = type.includes('application/json') ? await res.json() : await res.text()
   if (!res.ok) throw new ApiError(res.status, data)
-  if (headers.has('X-Companies')) remember(path, data)
+  if (headers.has('X-Companies')) {
+    remember(path, data)
+    const unit = data && typeof data === 'object' ? (data as { _unit?: unknown })._unit : undefined
+    // The record lives in another ticked unit: work in that unit (the screen redraws and reads it again there).
+    if (ownRecord && typeof unit === 'number') {
+      rowUnits.set(path.split('?')[0]!, unit) // later requests about it (lines, PDF, post) go to its unit too
+      if (unit !== storage.company) onRowUnit(unit)
+    }
+  }
   return data as T
 }
 

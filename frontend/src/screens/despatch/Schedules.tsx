@@ -32,7 +32,7 @@ export function DiList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/despatch/delivery-instructions', debounced, from, to, page],
-    queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`),
+    queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -204,7 +204,7 @@ export function ScheduleList() {
   const [page, setPage] = useState(1)
   const list = useQuery({
     queryKey: ['/despatch/schedules', year, month, page],
-    queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`),
+    queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

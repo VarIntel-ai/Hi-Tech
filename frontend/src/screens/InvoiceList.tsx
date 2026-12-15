@@ -104,6 +104,7 @@ export function DocumentList({ kind }: Props) {
     queryFn: () =>
       api<Page<SalesInvoice | SalesNote>>(
         `/sales/${kind}/${qs({ search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page, ordering: '-date' })}`,
+        { allUnits: true },
       ),
     placeholderData: keepPreviousData,
   })
@@ -286,7 +287,7 @@ type TileDef = { key: string; label: string; icon: RemixiconComponentType; tone:
 function CountTile({ kind, tile: t, onClick }: { kind: string; tile: TileDef; onClick: () => void }) {
   const count = useQuery({
     queryKey: ['/sales/' + kind, 'count', t.params],
-    queryFn: () => api<Page<unknown>>(`/sales/${kind}/${qs({ ...t.params, page_size: 1 })}`).then((d) => d.count),
+    queryFn: () => api<Page<unknown>>(`/sales/${kind}/${qs({ ...t.params, page_size: 1 })}`, { allUnits: true }).then((d) => d.count),
   })
   return (
     <button type="button" aria-pressed={t.on} onClick={onClick}

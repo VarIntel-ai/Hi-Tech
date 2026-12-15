@@ -69,7 +69,7 @@ export function IssueList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/inventory/issues', debounced, status],
-    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`),
+    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (
@@ -189,7 +189,7 @@ export function MergeList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/inventory/item-merges', debounced],
-    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`),
+    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (

@@ -133,7 +133,7 @@ export function BomList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/production/boms', debounced, status, page],
-    queryFn: () => api<Page<Bom>>(`/production/boms/${qs({ search: debounced, status, page })}`),
+    queryFn: () => api<Page<Bom>>(`/production/boms/${qs({ search: debounced, status, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
@@ -280,7 +280,7 @@ export function CheckSheetList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/production/check-sheets', debounced, page],
-    queryFn: () => api<Page<CheckSheet>>(`/production/check-sheets/${qs({ search: debounced, page })}`),
+    queryFn: () => api<Page<CheckSheet>>(`/production/check-sheets/${qs({ search: debounced, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

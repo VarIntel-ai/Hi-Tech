@@ -50,7 +50,7 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page, pdc],
-    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

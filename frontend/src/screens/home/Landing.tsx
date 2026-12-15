@@ -30,7 +30,7 @@ export function Landing() {
   // sends only the rows this user may see.
   const home = useQuery({
     queryKey: ['/home', ''],
-    queryFn: () => api<HomeData>('/home/'),
+    queryFn: () => api<HomeData>('/home/', { allUnits: true }),
     refetchInterval: 60_000, refetchOnWindowFocus: true,
   })
   const feed = useLayoutFeed()

@@ -35,7 +35,7 @@ export function MaterialReceiptList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/purchase/receipts', debounced, status, from, to, page],
-    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

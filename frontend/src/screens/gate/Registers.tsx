@@ -60,7 +60,7 @@ export function JobWorkRegister() {
   const [show, setShow] = useState('all')
   const report = useQuery({
     queryKey: ['job-work-register', from, to, party, item, show],
-    queryFn: () => api<RegisterRow[]>(`/gate/job-work-register/${qs({ from, to, party, item, show })}`),
+    queryFn: () => api<RegisterRow[]>(`/gate/job-work-register/${qs({ from, to, party, item, show })}`, { allUnits: true }),
   })
   const rows = report.data ?? []
   const exportRows = () => csv('job-work-register',
@@ -143,7 +143,7 @@ export function JobWorkStockRegister() {
   const [item, setItem] = useState<number | null>(null)
   const report = useQuery({
     queryKey: ['job-work-stock-register', from, to, party, item],
-    queryFn: () => api<{ rows: StockRow[] }>(`/gate/job-work-stock-register/${qs({ from, to, party, item })}`),
+    queryFn: () => api<{ rows: StockRow[] }>(`/gate/job-work-stock-register/${qs({ from, to, party, item })}`, { allUnits: true }),
   })
   const rows = report.data?.rows ?? []
   const parties = [...new Set(rows.map((r) => r.party))]
@@ -205,7 +205,7 @@ export function DailyStockRegister() {
   const [location, setLocation] = useState<number | null>(null)
   const report = useQuery({
     queryKey: ['daily-stock-register', from, to, item, location],
-    queryFn: () => api<{ rows: DailyRow[] }>(`/inventory/daily-stock-register/${qs({ from, to, item, location })}`),
+    queryFn: () => api<{ rows: DailyRow[] }>(`/inventory/daily-stock-register/${qs({ from, to, item, location })}`, { allUnits: true }),
   })
   const rows = report.data?.rows ?? []
   return (

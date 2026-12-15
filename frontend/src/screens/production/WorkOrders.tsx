@@ -34,7 +34,7 @@ export function WorkOrderList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/production/work-orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

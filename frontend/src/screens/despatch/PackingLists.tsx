@@ -47,7 +47,7 @@ export function PackingListList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/despatch/packing-lists', debounced, status, from, to, page],
-    queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
+    queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []

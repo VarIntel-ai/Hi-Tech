@@ -81,7 +81,7 @@ export function SupplierList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
-    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`),
+    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (

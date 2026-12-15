@@ -64,7 +64,7 @@ export function GateEntryList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gate/entries', debounced, status, waiting, from, to],
-    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`),
+    queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (

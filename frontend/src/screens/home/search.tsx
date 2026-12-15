@@ -23,7 +23,7 @@ export function HeaderSearch({ className }: { className?: string }) {
 
   const remote = useQuery({
     queryKey: ['/home/search', company?.id, debounced],
-    queryFn: () => api<SearchHit[]>(`/home/search/${qs({ q: debounced })}`),
+    queryFn: () => api<SearchHit[]>(`/home/search/${qs({ q: debounced })}`, { allUnits: true }),
     enabled: debounced.length >= 2,
     staleTime: 30_000,
   })

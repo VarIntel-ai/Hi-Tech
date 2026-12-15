@@ -26,7 +26,7 @@ export function ReceiptList() {
   const debounced = useDebounced(search, 300)
   const list = useQuery({
     queryKey: ['/gate/job-work-receipts', debounced, status, from, to],
-    queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`),
+    queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`, { allUnits: true }),
     placeholderData: keepPreviousData,
   })
   return (

@@ -35,7 +35,7 @@ export function PendingChallans() {
   const [show, setShow] = useState('pending')
   const report = useQuery({
     queryKey: ['pending-challans', from, to, party, item, show],
-    queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ from, to, party, item, show })}`),
+    queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ from, to, party, item, show })}`, { allUnits: true }),
   })
   const rows = useMemo(() => (report.data ?? []).filter((r) => !minAge || r.age_days >= Number(minAge)), [report.data, minAge])
 

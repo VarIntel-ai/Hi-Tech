@@ -25,6 +25,7 @@ import {
   StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
+import { SeriesSelect, seriesForDate } from '../series'
 
 export const INVOICE_TYPES = [
   { value: 'B2B', label: 'Regular (B2B)' },
@@ -148,10 +149,12 @@ export function InvoiceEditor() {
   // The GSTIN this bill goes out under: the store's plant's own, or the company's. Series kept for another GSTIN are hidden.
   const store = locations.data?.results.find((l) => l.id === form.location)
   const sellerGstin = store?.seller_gstin ?? ''
-  const seriesList = useMemo(
-    () => (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin),
-    [series.data, sellerGstin],
-  )
+  // Series of the store's GSTIN; for a draft, only those of the bill date's financial year (as in CMC, the year is not a choice).
+  const draft = (invoice.data?.status ?? 'D') === 'D'
+  const seriesList = useMemo(() => {
+    const byGstin = (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin)
+    return draft ? seriesForDate(byGstin, form.date || today()) : byGstin
+  }, [series.data, sellerGstin, draft, form.date])
   useEffect(() => {
     // Another store under another GSTIN: move to a series of that GSTIN.
     if (!seriesList.length || !form.series || seriesList.some((s) => s.id === form.series)) return
@@ -185,7 +188,7 @@ export function InvoiceEditor() {
     if (!isNew) return
     setForm((f) => ({
       ...f,
-      series: f.series ?? series.data?.find((s) => s.is_default)?.id ?? series.data?.[0]?.id,
+      series: f.series ?? seriesFor(seriesList, Boolean(f.job_work)),
       location: f.location ?? defaultLocation(locations.data?.results ?? [], localStorage.getItem(locationKey)),
     }))
   }, [isNew, series.data, locations.data, locationKey])
@@ -472,8 +475,7 @@ export function InvoiceEditor() {
             <Card title="Invoice details" icon={RiFileTextLine} description="Series, date and tax treatment" className="h-full">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fe('series')}>
-                  <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                    options={seriesList.map((s) => ({ value: s.id, label: `${s.code} · ${s.name}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} next={false} onChange={(id) => set({ series: id })} />
                 </Field>
                 <Field label="Invoice no." hint={form.number ? undefined : 'Given when the bill is posted'}>
                   <div className="flex h-9 min-w-0 items-center overflow-hidden whitespace-nowrap rounded-lg bg-bg-weak-50 px-3 text-paragraph-sm tabular-nums ring-1 ring-inset ring-stroke-soft-200">

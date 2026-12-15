@@ -16,6 +16,7 @@ import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Operator, PendingWoLine, ProductionEntry, ProductionLine, Reason, ReasonQty, Shift } from './types'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const n = (v: string | number | null | undefined) => Number(v || 0)
@@ -95,9 +96,7 @@ export function ProductionEditor() {
   })
 
   useEffect(() => { if (entry.data) setForm({ ...entry.data, lines: entry.data.lines.map((l) => ({ ...l, key: `s${l.id}` })) }) }, [entry.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   useEffect(() => {
     if (isNew && !form.from_location && locs.data?.length) setForm((f) => ({ ...f, from_location: (locs.data.find((l) => l.code === 'RMS') ?? locs.data[0]).id }))
   }, [isNew, form.from_location, locs.data])
@@ -166,7 +165,7 @@ export function ProductionEditor() {
         <Card title="Entry">
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
             </Field>
             <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

@@ -15,6 +15,7 @@ import {
   StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
 } from '../components/ui'
 import { date, money, qty, today } from '../format'
+import { SeriesSelect, useDocSeries } from '../series'
 
 const ORDER_STATUSES = [{ value: 'O', label: 'Open' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]
 
@@ -73,9 +74,7 @@ export function OrderEditor() {
   const party = useQuery({ queryKey: ['/masters/parties/', 'one', form.party], queryFn: () => api<Party>(`/masters/parties/${form.party}/`), enabled: Boolean(form.party) })
 
   useEffect(() => { if (order.data) setForm(order.data) }, [order.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const editable = (order.data?.status ?? 'O') === 'O' && (isNew ? can('sales.add_customerorder') : can('sales.change_customerorder'))
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }))
@@ -123,8 +122,7 @@ export function OrderEditor() {
         <Card title="Order details" icon={RiFileList3Line}>
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
             </Field>
             <Field label="Order no."><TextInput readOnly value={form.number ?? '(on saving)'} /></Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

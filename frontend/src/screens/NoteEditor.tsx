@@ -14,6 +14,7 @@ import { Lookup } from '../components/Lookup'
 import { Button, ButtonLink, Card, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, TextInput } from '../components/ui'
 import { dateTime, date as fmtDate, money, today } from '../format'
 import { Totals } from './InvoiceEditor'
+import { SeriesSelect, useDocSeries } from '../series'
 
 type Form = Omit<Partial<SalesNote>, 'lines'> & { lines: DocLine[] }
 
@@ -68,16 +69,11 @@ function NoteForm() {
   })
   const sellerGstin = (form.against_invoice ? againstInvoice.data?.seller_gstin : undefined)
     ?? locations.data?.results.find((l) => l.id === form.location)?.seller_gstin ?? ''
-  const seriesList = useMemo(
+  const gstinSeries = useMemo(
     () => (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin),
     [series.data, sellerGstin],
   )
-  useEffect(() => {
-    if (status === 'D' && seriesList.length && !seriesList.some((s) => s.id === form.series)) {
-      setForm((f) => ({ ...f, series: seriesList.find((s) => s.is_default)?.id ?? seriesList[0]?.id }))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seriesList, form.series])
+  const seriesList = useDocSeries(gstinSeries, form.date, form.series, status === 'D', (id) => setForm((f) => ({ ...f, series: id })))
 
   const editable = status === 'D' && (isNew ? can('sales.add_salesnote') : can('sales.change_salesnote'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
@@ -155,8 +151,7 @@ function NoteForm() {
                   options={[{ value: 'CN', label: 'Credit note (reduces what the customer owes)' }, { value: 'DN', label: 'Debit note (increases it)' }]} />
               </Field>
               <Field label="Series" error={fieldError(err, 'series')}>
-                <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                  options={seriesList.map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                <SeriesSelect list={seriesList} value={form.series} disabled={status !== 'D'} onChange={(id) => set({ series: id })} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

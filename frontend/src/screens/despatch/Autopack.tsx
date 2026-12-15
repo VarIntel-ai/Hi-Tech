@@ -7,11 +7,12 @@ import type { BillableLine, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
+  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, dateTime, money, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 function useBillable(partyId: number | null, enabled = true) {
   return useQuery({
@@ -85,7 +86,7 @@ export function Autopack() {
   const billable = useBillable(partyId, Boolean(partyId))
   const rows = useMemo(() => billable.data ?? [], [billable.data])
   const { picked, toggle, toggleAll } = usePicked(rows)
-  useEffect(() => { if (series.data && !seriesId) setSeriesId(series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id ?? '') }, [series.data, seriesId])
+  const seriesList = useDocSeries(series.data, when, seriesId || null, true, setSeriesId)
   const locations = new Set(rows.filter((r) => picked.has(r.id)).map((r) => r.location))
   const make = useMutation({
     mutationFn: () => api<{ invoice: number; grand_total: string }>('/despatch/autopack/', {
@@ -112,8 +113,7 @@ export function Autopack() {
         <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
           <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="Pick the customer" /></div>
           <InlineField label="Invoice date"><TextInput type="date" className="w-40" value={when} onChange={setWhen} /></InlineField>
-          <Select aria-label="Invoice series" className="w-56" value={seriesId} onChange={(v) => setSeriesId(Number(v))}
-            options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+          <SeriesSelect aria-label="Invoice series" className="w-72" list={seriesList} value={seriesId || null} onChange={setSeriesId} />
         </FilterBar>
         <div className="p-2">
           {partyId ? (

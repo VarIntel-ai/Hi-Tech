@@ -40,6 +40,10 @@ class EInvoice(models.Model):
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    # Typed in by hand on the New e-invoice page: a document that is not in the ERP (its details live in request_payload).
+    manual = models.BooleanField(default=False)
+    # The IRN was made on the government IRP portal itself and entered here, not requested by the ERP.
+    recorded = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -52,6 +56,8 @@ class EInvoice(models.Model):
         ]
 
     def __str__(self):
+        if self.document is None:
+            return f"E-invoice for {(self.request_payload.get('DocDtls') or {}).get('No', '(typed)')}"
         return f"E-invoice for {self.document}"
 
     @property

@@ -267,6 +267,9 @@ class SandboxProvider(Provider):
         body = {"ewbNo": int(ewb_no), "cancelRsnCode": int(reason_code), "cancelRmrk": (remarks or "Cancelled")[:50]}
         return self._ewb_data(self._call(gstin, "POST", f"/gst/compliance/e-way-bill/consignor/bill/{ewb_no}/cancel", body))
 
+    def get_bill(self, gstin, ewb_no):
+        return self._ewb_data(self._call(gstin, "GET", f"/gst/compliance/e-way-bill/consignor/bill/{ewb_no}"))
+
     def update_vehicle(self, gstin, ewb_no, details):
         body = {"ewbNo": int(ewb_no), **{k: v for k, v in details.items() if v not in (None, "")}}
         d = self._ewb_data(self._call(gstin, "PUT", f"/gst/compliance/e-way-bill/consignor/bill/{ewb_no}/vehicle", body))

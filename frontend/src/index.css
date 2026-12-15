@@ -1,10 +1,12 @@
 @import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
 @import './alignui/theme.css';
 
 @layer base {
   :root {
     --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-geist-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color-scheme: light;
   }
   .dark {
@@ -73,8 +75,15 @@
 
 @layer components {
   .data-table > tbody > tr > td {
-    @apply h-12 py-2;
+    @apply h-11 py-1.5;
   }
+  /* One type scale for every list in the program: 13 px cells, 12 px headers and second lines.
+     Inner spans that ask for a bigger size are brought down too, so every page reads the same. */
+  .data-table > thead > tr > th { font-size: 12px; line-height: 16px; letter-spacing: 0.01em; }
+  .data-table > tbody > tr > td,
+  .data-table > tfoot > tr > td { font-size: 13px; line-height: 18px; }
+  /* Item grids you type into keep their own sizes. */
+  .lines-grid-edit > .data-table > tbody > tr > td { font-size: inherit; }
   .data-table.dense > tbody > tr > td {
     @apply h-11 px-2 py-1.5;
   }
@@ -2150,3 +2159,45 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
 /* Website app: the one control over the full-screen site */
 .pv-site-back { background: rgb(24 46 41 / 0.82); color: #fff; backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.45); opacity: 0.7; transition: opacity .2s; }
 .pv-site-back:hover, .pv-site-back:focus-visible { opacity: 1; }
+
+/* ------------------------------------------------------------ E-way bill motion (components/EwbMotion.tsx) */
+.ewb-gen { animation: ewb-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ewb-road-line { background: repeating-linear-gradient(90deg, var(--stroke-sub-300) 0 10px, transparent 10px 18px); background-size: 18px 2px; animation: ewb-road 0.6s linear infinite; }
+.ewb-truck { animation: ewb-drive 2.8s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+.ewb-pop { animation: ewb-pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.ewb-fade { animation: ewb-in 400ms ease both; }
+.ewb-bar { transition: width 900ms cubic-bezier(0.22, 1, 0.36, 1); animation: ewb-grow 900ms cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: left; }
+/* The moment it is made: the bar glows once and the number pops. */
+.ewb-made { animation: ewb-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both, ewb-glow 1.6s ease-out 300ms 1; }
+.ewb-made .ewb-no { display: inline-block; animation: ewb-pop 520ms cubic-bezier(0.34, 1.56, 0.64, 1) 350ms both; }
+.ewb-check { width: 1.5rem; height: 1.5rem; }
+.ewb-check-circle { fill: var(--success-base); transform-origin: center; animation: ewb-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.ewb-check-tick { stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 16; stroke-dashoffset: 16; animation: ewb-tick 380ms ease-out 280ms forwards; }
+@keyframes ewb-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@keyframes ewb-road { to { background-position: -18px 0; } }
+@keyframes ewb-drive { 0% { left: -8%; } 50% { left: 46%; } 100% { left: 100%; } }
+@keyframes ewb-pop { 0% { transform: scale(0.4); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes ewb-tick { to { stroke-dashoffset: 0; } }
+@keyframes ewb-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes ewb-glow { 0% { box-shadow: inset 0 0 0 0 color-mix(in srgb, var(--success-base) 0%, transparent); } 30% { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--success-base) 70%, transparent); } 100% { box-shadow: inset 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .ewb-gen, .ewb-road-line, .ewb-truck, .ewb-pop, .ewb-fade, .ewb-bar, .ewb-made, .ewb-made .ewb-no, .ewb-check-circle { animation: none !important; }
+  .ewb-truck { left: 46%; }
+  .ewb-check-tick { animation: none !important; stroke-dashoffset: 0; }
+}
+
+/* One type scale for every list (outside any layer, so a size set on a span inside a cell can't override it):
+   13 px for what a row says, 12 px for its second line. Item grids you type into keep their own sizes. */
+.data-table > tbody > tr > td :is(.text-paragraph-sm, .text-paragraph-md, .text-label-sm, .text-label-md, .text-label-lg),
+.data-table > tfoot > tr > td :is(.text-paragraph-sm, .text-paragraph-md, .text-label-sm, .text-label-md, .text-label-lg) {
+  font-size: 13px;
+  line-height: 18px;
+}
+.data-table > tbody > tr > td :is(.text-paragraph-xs, .text-label-xs) {
+  font-size: 12px;
+  line-height: 16px;
+}
+.lines-grid-edit > .data-table > tbody > tr > td :is(.text-paragraph-sm, .text-paragraph-md, .text-label-sm, .text-label-md, .text-label-lg) {
+  font-size: revert-layer;
+  line-height: revert-layer;
+}

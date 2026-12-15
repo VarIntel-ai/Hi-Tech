@@ -415,7 +415,7 @@ export function Th({ align, className, children, ...rest }: ThHTMLAttributes<HTM
   return (
     <th
       className={cn(
-        'whitespace-nowrap bg-bg-weak-50 px-3 py-2 text-left text-paragraph-xs font-semibold text-text-sub-600 first:rounded-l-lg last:rounded-r-lg',
+        'whitespace-nowrap bg-bg-weak-50 px-3 py-2 text-left text-paragraph-sm font-semibold text-text-sub-600 first:rounded-l-lg last:rounded-r-lg',
         align === 'right' && 'text-right',
         align === 'center' && 'text-center',
         className,
@@ -549,7 +549,7 @@ export function Modal({ title, description, icon, onClose, children, footer, wid
 }
 
 /** Ask for a reason (used for cancelling documents). */
-export function ReasonDialog({ title, onSubmit, onClose, busy }: { title: string; onSubmit: (reason: string) => void; onClose: () => void; busy?: boolean }) {
+export function ReasonDialog({ title, onSubmit, onClose, busy, children, confirmLabel = 'Cancel document' }: { title: string; onSubmit: (reason: string) => void; onClose: () => void; busy?: boolean; children?: ReactNode; confirmLabel?: string }) {
   const [reason, setReason] = useState('')
   const [touched, setTouched] = useState(false)
   return (
@@ -569,11 +569,12 @@ export function ReasonDialog({ title, onSubmit, onClose, busy }: { title: string
               if (reason.trim()) onSubmit(reason.trim())
             }}
           >
-            Cancel document
+            {confirmLabel}
           </Button>
         </>
       }
     >
+      {children}
       <Field label="Reason" error={touched && !reason.trim() ? 'Enter a reason.' : undefined}>
         <TextInput autoFocus value={reason} onChange={setReason} maxLength={200} />
       </Field>

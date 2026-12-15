@@ -1,11 +1,12 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiBankCardLine, RiCalculatorLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiFileTextLine,
-  RiPrinterLine, RiReceiptLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiTruckLine, RiUser3Line,
+  RiReceiptLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, openFile, qs, type Page } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -220,7 +221,7 @@ export function PurchaseBillEditor() {
         description="Enter the supplier's invoice against material receipts. Totals must match the paper bill before posting."
         badge={!isNew ? <StatusBadge status={status} label={b?.status_display} /> : undefined}>
         <ButtonLink icon={RiArrowLeftLine} to="/purchase/bills">List</ButtonLink>
-        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/purchase/bills/${id}/pdf/`).catch(setFileError)}>Print</Button>}
+        {!isNew && <ShareMenu pdf={`/purchase/bills/${id}/pdf/`} fileName={`Purchase bill ${b?.number || id}`} onError={setFileError} />}
         {status === 'P' && can('purchase.cancel_purchasebill') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel bill</Button>}
         {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save draft'}</Button>}
         {!isNew && status === 'D' && can('purchase.post_purchasebill') && (

@@ -37,7 +37,8 @@ export class ApiError extends Error {
 
   static describe(body: unknown): string {
     if (!body) return ''
-    if (typeof body === 'string') return body
+    // A server page (HTML) is no message for people.
+    if (typeof body === 'string') return /^\s*</.test(body) ? '' : body
     if (Array.isArray(body)) return body.map(flatten).join(' ')
     const obj = body as Record<string, unknown>
     if (typeof obj.detail === 'string') return obj.detail
@@ -99,6 +100,16 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 }
 
 /** Open a PDF (or other file) that needs the auth headers. */
+/** Fetch a file with the session headers, as a blob. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const headers = new Headers()
+  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
+  if (storage.company) headers.set('X-Company', String(storage.company))
+  const res = await fetch(`/api${path}`, { headers })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.blob()
+}
+
 export async function openFile(path: string) {
   const headers = new Headers()
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)

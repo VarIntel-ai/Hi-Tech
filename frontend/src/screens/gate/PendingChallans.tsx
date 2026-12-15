@@ -1,5 +1,6 @@
+import { ShareMenu } from '../../components/ShareMenu'
 import { useQuery } from '@tanstack/react-query'
-import { RiFileExcel2Line, RiPrinterLine, RiTimeLine } from '@remixicon/react'
+import { RiFileExcel2Line, RiTimeLine } from '@remixicon/react'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../../api/client'
@@ -54,7 +55,7 @@ export function PendingChallans() {
     <div>
       <PageHeader title="Pending challan report (job work)" code="S3015" icon={RiTimeLine} description="Party and item wise balance of job work challans still to be returned.">
         <Button icon={RiFileExcel2Line} onClick={() => exportCsv(rows)} disabled={!rows.length}>Export CSV</Button>
-        <Button icon={RiPrinterLine} onClick={() => window.print()} disabled={!rows.length}>Print</Button>
+        <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>

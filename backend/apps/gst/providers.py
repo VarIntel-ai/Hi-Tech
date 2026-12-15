@@ -82,6 +82,11 @@ class Provider:
         """The e-way bill already made for this IRN, or None."""
         raise NotImplementedError
 
+    def get_bill(self, gstin: str, ewb_no: str) -> dict:
+        """The e-way bill as the portal holds it now (NIC GetEwayBill): ewayBillDate, validUpto, status (ACT/CNL),
+        from/to details, totals, itemList and VehiclListDetails (every Part B, the latest last). Used for the print."""
+        raise NotImplementedError
+
     def update_vehicle(self, gstin: str, ewb_no: str, details: dict) -> EwbResult:
         """Part B update. `details`: vehicleNo, fromPlace, fromState, reasonCode, reasonRem,
         transMode, transDocNo, transDocDate."""
@@ -191,6 +196,10 @@ class MockProvider(Provider):
     def update_vehicle(self, gstin, ewb_no, details):
         now = timezone.now()
         return EwbResult(ewb_no, now, _ewb_validity(now, 100), {"mock": True, "vehUpdDate": now.isoformat()})
+
+    def get_bill(self, gstin, ewb_no):
+        # The practice portal keeps nothing worth printing: the print uses the ERP's own details.
+        return {"ewbNo": int(ewb_no), "mock": True}
 
 
 def get_provider() -> Provider:

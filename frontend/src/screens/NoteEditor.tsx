@@ -1,11 +1,12 @@
+import { ShareMenu } from '../components/ShareMenu'
 import {
-  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiPrinterLine, RiQrCodeLine,
+  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, openFile, type Page } from '../api/client'
+import { api, type Page } from '../api/client'
 import type { DocLine, Location, NumberSeries, Party, SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
 import { blankLine, LinesGrid } from '../components/LinesGrid'
@@ -110,7 +111,7 @@ export function NoteEditor() {
         badge={!isNew ? <StatusBadge status={status} label={note.data?.status_display} /> : undefined}
       >
         <ButtonLink icon={RiArrowLeftLine} to="/sales/notes">List</ButtonLink>
-        {!isNew && <Button icon={RiPrinterLine} onClick={() => void openFile(`/sales/notes/${id}/pdf/?copies=1`)}>Print</Button>}
+        {!isNew && <ShareMenu pdf={`/sales/notes/${id}/pdf/?copies=1`} fileName={String(title)} />}
         {status === 'P' && can('sales.cancel_salesnote') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel note</Button>}
         {editable && <Button icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save draft</Button>}
         {!isNew && status === 'D' && can('sales.post_salesnote') && (

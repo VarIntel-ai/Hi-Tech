@@ -46,6 +46,62 @@ def without_eway_bill(invoices):
     )
 
 
+# An e-way bill is needed for goods worth more than this (the e-way bill rules, rule 138); job work goods
+# always need one, whatever the value, because the customer's parts go with them.
+EWB_NEEDED_ABOVE = Decimal("50000")
+
+
+def with_stage(docs, *, notes=False):
+    """Annotates how far each posted bill has got, for the list's stage dots and its "waiting" filters:
+    irn_needed / irn_done, and for invoices ewb_needed / ewb_done. "Needed" follows the rules the bill page uses:
+    an IRN for a registered buyer when the company e-invoices; an e-way bill for goods (not services only)
+    worth more than EWB_NEEDED_ABOVE, or any job work."""
+    from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q
+
+    from apps.gst.models import EInvoice, EwayBill
+
+    registered = ~Q(bill_gstin="") & ~Q(bill_gstin="URP")
+    irn_needed = Q(status=DocStatus.POSTED, company__einvoice_enabled=True) & registered
+    if not notes:
+        irn_needed &= ~Q(invoice_type=InvoiceType.B2C)
+    # Subqueries, not joins: a bill with no e-invoice row must read "not done", not "unknown".
+    own = {"note": OuterRef("pk")} if notes else {"invoice": OuterRef("pk")}
+    out = docs.annotate(
+        irn_needed=ExpressionWrapper(irn_needed, output_field=BooleanField()),
+        irn_done=Exists(EInvoice.objects.filter(status=EInvoice.Status.GENERATED, **own)),
+    )
+    if notes:
+        return out
+    from .models import SalesInvoiceLine
+
+    goods = Exists(SalesInvoiceLine.objects.filter(invoice=OuterRef("pk")).exclude(hsn_code__startswith="99"))
+    standalone = Exists(EwayBill.objects.filter(invoice=OuterRef("pk"), status=EwayBill.Status.GENERATED, cancelled_at__isnull=True))
+    with_irn = Exists(EInvoice.objects.filter(invoice=OuterRef("pk"), ewb_no__gt="", ewb_cancelled_at__isnull=True))
+    return out.annotate(has_goods=goods, standalone_ewb=standalone, irn_ewb=with_irn).annotate(
+        ewb_needed=ExpressionWrapper(Q(status=DocStatus.POSTED, has_goods=True) & (Q(job_work=True) | Q(grand_total__gt=EWB_NEEDED_ABOVE)),
+                                     output_field=BooleanField()),
+        ewb_done=ExpressionWrapper(Q(irn_ewb=True) | Q(standalone_ewb=True),
+                                   output_field=BooleanField()),
+    )
+
+
+def filter_stage(docs, stage, *, notes=False):
+    """waiting_ewb / waiting_irn: posted bills that need that document and don't have it yet.
+    done: posted bills with nothing left to make."""
+    from django.db.models import Q
+
+    docs = with_stage(docs, notes=notes)
+    wait_irn = Q(irn_needed=True, irn_done=False)
+    wait_ewb = Q(pk__in=[]) if notes else Q(ewb_needed=True, ewb_done=False)
+    if stage == "waiting_irn":
+        return docs.filter(wait_irn)
+    if stage == "waiting_ewb":
+        return docs.filter(wait_ewb)
+    if stage == "done":
+        return docs.filter(status=DocStatus.POSTED).exclude(wait_irn).exclude(wait_ewb)
+    return docs
+
+
 def allocate_job_work(invoice):
     """Match each line of a job work invoice to the customer's challans, oldest first.
 
@@ -474,7 +530,9 @@ def post_invoice(invoice, *, user=None, request=None):
                 f"or untick 'Job work invoice'."
             )
 
-    invoice.number = NumberSeries.allocate(invoice.series_id)
+    # A bill opened again for correction keeps the number it was posted with.
+    if not invoice.number:
+        invoice.number = NumberSeries.allocate(invoice.series_id)
 
     # Stock issue; stock packed for other customers' packing lists is not free to bill
     for line in invoice.lines.select_related("item"):
@@ -752,6 +810,49 @@ def _check_cancel(doc):
         check_invoice_cancellable(doc)
 
 
+def cancel_preview(doc):
+    """What cancelling this posted document would do, for the screen: whether it is allowed (and why not),
+    and which IRN / e-way bills the portals will be asked to cancel with it, each with its 24-hour deadline."""
+    from apps.gst.ewaybill import CANCEL_WINDOW
+    from apps.gst.models import EInvoice, EwayBill
+
+    if doc.status == DocStatus.CANCELLED:
+        # After the fact: which IRN and e-way bills went with it, for the cancelled bill's step bar.
+        gone = []
+        if isinstance(doc, SalesInvoice):
+            gone += [{"kind": "E-way bill", "no": e.ewb_no, "at": e.cancelled_at}
+                     for e in EwayBill.objects.filter(invoice=doc, status=EwayBill.Status.CANCELLED).exclude(ewb_no="")]
+        einv = getattr(doc, "einvoice", None)
+        if einv is not None and einv.ewb_no and einv.ewb_cancelled_at:
+            gone.append({"kind": "E-way bill", "no": einv.ewb_no, "at": einv.ewb_cancelled_at})
+        if einv is not None and einv.irn and einv.status == EInvoice.Status.CANCELLED:
+            gone.append({"kind": "IRN", "no": einv.irn, "at": einv.cancelled_at})
+        return {"allowed": False, "why": "Already cancelled.", "also": [], "until": None, "cancelled": gone}
+    if doc.status != DocStatus.POSTED:
+        return None
+    also = []
+    if isinstance(doc, SalesInvoice):
+        for ewb in EwayBill.objects.filter(invoice=doc, status=EwayBill.Status.GENERATED):
+            also.append({"kind": "E-way bill", "no": ewb.ewb_no, "until": ewb.ewb_date + CANCEL_WINDOW if ewb.ewb_date else None,
+                         "url": f"/gst/eway-bills/{ewb.pk}/cancel/"})
+    einv = getattr(doc, "einvoice", None)
+    if einv is not None and einv.status == EInvoice.Status.GENERATED:
+        if einv.ewb_active:
+            also.append({"kind": "E-way bill", "no": einv.ewb_no, "until": einv.ewb_date + CANCEL_WINDOW if einv.ewb_date else None,
+                         "url": f"/gst/einvoices/{einv.pk}/cancel-e-way-bill/"})
+        # The IRN goes with the invoice itself (url None): one request cancels both.
+        also.append({"kind": "IRN", "no": einv.irn, "until": einv.ack_date + CANCEL_WINDOW if einv.ack_date else None, "url": None})
+    why = ""
+    try:
+        if isinstance(doc, SalesInvoice) and doc.notes.exclude(status=DocStatus.CANCELLED).exists():
+            raise ValidationError("Cancel the debit/credit notes raised against this invoice first.")
+        _check_cancel(doc)
+    except ValidationError as exc:
+        why = " ".join(exc.messages)
+    deadlines = [a["until"] for a in also if a["until"]]
+    return {"allowed": not why, "why": why, "also": also, "until": min(deadlines) if deadlines else None}
+
+
 def _cancel_einvoice(doc):
     from apps.gst.ewaybill import cancel_for_invoice
     from apps.gst.services import cancel_irn
@@ -778,12 +879,7 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
     _cancel_einvoice(invoice)
     cancel_open_items(invoice)
     cancel_voucher(invoice.voucher)
-    for movement in StockMovement.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk, qty_out__gt=0):
-        StockMovement.objects.create(
-            company=movement.company, item=movement.item, location=movement.location, date=movement.date,
-            qty_in=movement.qty_out, rate=movement.rate, reference=f"Cancelled invoice {invoice.number}",
-            source_model=movement.source_model, source_id=movement.source_id,
-        )
+    _return_stock(invoice, f"Cancelled invoice {invoice.number}")
     invoice.status = DocStatus.CANCELLED
     invoice.cancelled_at = timezone.now()
     invoice.cancel_reason = reason[:200]
@@ -799,6 +895,98 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
             order.save(update_fields=["status"])
     refresh_job_work_drafts(invoice.company, invoice.party_id)
     audit.record("CANCEL", invoice, user=user, request=request, changes={"reason": reason})
+    return invoice
+
+
+def _return_stock(invoice, reference):
+    """Puts back the stock a posted invoice issued: what is still out (issued less already returned)."""
+    from django.db.models import Sum as _Sum
+
+    moves = StockMovement.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk)
+    net = moves.values("company_id", "item_id", "location_id").annotate(out=_Sum("qty_out"), back=_Sum("qty_in"))
+    for m in net:
+        left = (m["out"] or 0) - (m["back"] or 0)
+        if left > 0:
+            last = moves.filter(item_id=m["item_id"], location_id=m["location_id"], qty_out__gt=0).last()
+            StockMovement.objects.create(
+                company_id=m["company_id"], item_id=m["item_id"], location_id=m["location_id"], date=invoice.date,
+                qty_in=left, rate=last.rate if last else 0, reference=reference,
+                source_model=invoice._meta.label, source_id=invoice.pk,
+            )
+
+
+def edit_preview(invoice):
+    """Whether a posted bill can be opened again to correct it, and what that would do.
+
+    A bill with an IRN can't change: the IRN fixes its contents for good, so the way out is to cancel it and
+    make a new bill. Without an IRN the bill opens again as a draft with the same number: stock, accounts and
+    job work are reversed, a live e-way bill is cancelled on the portal (it would no longer match), and once
+    posted again the bill gets its e-way bill and IRN as any new bill does."""
+    from apps.gst.ewaybill import CANCEL_WINDOW, check_cancellable
+    from apps.gst.models import EInvoice, EwayBill
+
+    if invoice.status != DocStatus.POSTED:
+        return None
+    ewbs = list(EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED))
+    einv = getattr(invoice, "einvoice", None)
+    why = ""
+    try:
+        if einv is not None and einv.status == EInvoice.Status.GENERATED:
+            raise ValidationError(
+                f"The IRN is made, and a bill with an IRN can't be changed. To correct it, cancel it "
+                f"(and its IRN) and make a new bill.")
+        if invoice.notes.exclude(status=DocStatus.CANCELLED).exists():
+            raise ValidationError("Debit/credit notes are raised against this bill: cancel them first.")
+        if OpenItem.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk, is_cancelled=False, settled__gt=0).exists():
+            raise ValidationError("Receipts are already adjusted against this bill: remove them first.")
+        invoice.financial_year.check_date(invoice.date)
+        for ewb in ewbs:
+            check_cancellable(ewb)
+    except ValidationError as exc:
+        why = " ".join(exc.messages)
+    return {
+        "allowed": not why, "why": why,
+        "ewbs": [{"no": e.ewb_no, "until": e.ewb_date + CANCEL_WINDOW if e.ewb_date else None} for e in ewbs],
+        "irn_queued": bool(einv is not None and einv.status in (EInvoice.Status.PENDING, EInvoice.Status.FAILED)),
+    }
+
+
+@transaction.atomic
+def reopen_invoice(invoice, *, user=None, request=None):
+    """Opens a posted bill (no IRN) again as a draft with the same number, so it can be corrected and posted again."""
+    from apps.gst.ewaybill import cancel as cancel_ewb
+    from apps.gst.models import EInvoice, EwayBill
+
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    # Lock the queued IRN too, so the worker can't send it while the bill is being opened.
+    einv = EInvoice.objects.select_for_update().filter(invoice=invoice).first()
+    preview = edit_preview(invoice)
+    if preview is None:
+        raise ValidationError("Only a posted bill can be opened for correction.")
+    if not preview["allowed"]:
+        raise ValidationError(preview["why"])
+    for ewb in EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED):
+        cancel_ewb(ewb, reason_code=3, remarks=f"Invoice {invoice.number} being corrected", user=user)
+    if einv is not None:
+        einv.delete()  # never made (queued or refused): it is queued again when the bill is posted again
+    cancel_open_items(invoice)
+    cancel_voucher(invoice.voucher)
+    _return_stock(invoice, f"Invoice {invoice.number} opened for correction")
+    JobWorkReturn.objects.filter(invoice=invoice).delete()
+    orders = {l.order_line.order for l in invoice.lines.select_related("order_line__order") if l.order_line_id}
+    if invoice.order_id:
+        orders.add(invoice.order)
+    for order in orders:
+        if order.status == order.Status.CLOSED:
+            order.status = order.Status.OPEN
+            order.save(update_fields=["status"])
+    invoice.status = DocStatus.DRAFT
+    invoice.voucher = None
+    invoice.posted_at = None
+    invoice.posted_by = None
+    invoice.save()
+    audit.record("REOPEN", invoice, user=user, request=request, changes={"number": invoice.number,
+                 "e_way_bills_cancelled": [e["no"] for e in preview["ewbs"]]})
     return invoice
 
 

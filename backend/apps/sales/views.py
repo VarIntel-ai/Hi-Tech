@@ -39,11 +39,21 @@ class InvoiceFilter(DocumentFilter):
     def filter_ewb(self, qs, name, value):
         return services.without_eway_bill(qs) if value == "missing" else qs
 
+    stage = django_filters.CharFilter(method="filter_stage", help_text="waiting_ewb, waiting_irn or done")
+
+    def filter_stage(self, qs, name, value):
+        return services.filter_stage(qs, value)
+
 
 class NoteFilter(DocumentFilter):
     class Meta:
         model = SalesNote
         fields = ["status", "party", "note_type", "series", "against_invoice"]
+
+    stage = django_filters.CharFilter(method="filter_stage", help_text="waiting_irn or done")
+
+    def filter_stage(self, qs, name, value):
+        return services.filter_stage(qs, value, notes=True)
 
 
 class OrderFilter(DocumentFilter):
@@ -58,6 +68,8 @@ class DraftOnlyMixin:
     def perform_destroy(self, instance):
         if instance.status != DocStatus.DRAFT:
             raise ValidationError("Only drafts can be deleted. Cancel posted documents instead.")
+        if getattr(instance, "number", "") and isinstance(instance, SalesInvoice):
+            raise ValidationError(f"{instance.number} was posted before and keeps its number: post it again, then cancel it if it isn't wanted.")
         super().perform_destroy(instance)
 
     def perform_create(self, serializer):
@@ -159,6 +171,10 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     ).prefetch_related("lines__item", "eway_bills")
     serializer_class = SalesInvoiceSerializer
     filterset_class = InvoiceFilter
+
+    def get_queryset(self):
+        # Each row says how far it has got (stage dots on the list) without a query per row.
+        return services.with_stage(super().get_queryset(), notes=False)
     search_fields = ["number", "bill_name", "bill_gstin", "customer_po_no", "vehicle_no"]
     ordering_fields = ["date", "number", "grand_total"]
 
@@ -189,6 +205,12 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         data = TransportInput(data=request.data)
         data.is_valid(raise_exception=True)
         invoice = services.update_transport(self.get_object(), data.validated_data, user=request.user, request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+
+    @action(detail=True, methods=["post"])
+    def reopen(self, request, pk=None):
+        """Opens a posted bill without an IRN again as a draft, keeping its number, to correct it."""
+        invoice = services.reopen_invoice(self.get_object(), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
 
     @action(detail=True, methods=["post"])
@@ -226,6 +248,10 @@ class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     ).prefetch_related("lines__item")
     serializer_class = SalesNoteSerializer
     filterset_class = NoteFilter
+
+    def get_queryset(self):
+        # Each row says how far it has got (stage dots on the list) without a query per row.
+        return services.with_stage(super().get_queryset(), notes=True)
     search_fields = ["number", "bill_name", "bill_gstin"]
 
     @action(detail=True, methods=["post"], url_path="post")

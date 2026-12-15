@@ -387,7 +387,16 @@ interface TaxDocument {
   /** Whether this bill needs an IRN and why, and what the portal will check. */
   irn_info?: IrnInfo | null
   /** Live e-way bill numbers: the one made with the IRN and any made without it. */
-  ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string }[]
+  stage?: { ewb?: 'done' | 'waiting' | 'none'; irn: 'done' | 'waiting' | 'none' } | null
+  ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string
+    /** Value of goods on the e-way bill: for job work it includes the customer's parts. */
+    value?: Decimal }[]
+  /** Posted bills: whether it can be opened again to correct it (no IRN yet), and what that would cancel. */
+  edit_info?: { allowed: boolean; why: string; ewbs: { no: string; until: string | null }[]; irn_queued: boolean } | null
+  /** Posted bills: whether cancelling is allowed now, and what the portals will be asked to cancel with it. */
+  cancel_info?: { allowed: boolean; why: string; until: string | null; also: { kind: string; no: string; until: string | null; url: string | null }[]
+    /** Cancelled bills: the IRN and e-way bills that were cancelled with it. */
+    cancelled?: { kind: string; no: string; at: string | null }[] } | null
   lines: DocLine[]
 }
 
@@ -448,6 +457,7 @@ export interface JobWorkAnnexureRow {
 }
 
 export interface SalesNote extends TaxDocument {
+  stage?: { irn: 'done' | 'waiting' | 'none' } | null
   note_type: 'CN' | 'DN'
   note_type_display: string
   against_invoice: number | null
@@ -525,8 +535,12 @@ export interface Preview {
 export interface EInvoiceRow {
   id: number
   status: EInvoiceBrief['status']
-  document_type: 'invoice' | 'note'
-  document_id: number
+  document_type: 'invoice' | 'note' | 'manual'
+  document_id: number | null
+  /** Typed in by hand on the New e-invoice page (no ERP document). */
+  manual?: boolean
+  /** The IRN was made on the IRP portal and entered here. */
+  recorded?: boolean
   document_number: string
   document_date: string
   party_name: string
@@ -542,6 +556,11 @@ export interface EInvoiceRow {
   next_attempt_at: string
   created_at: string
   request_payload: unknown
+  ewb_date?: string | null
+  ewb_vehicle_no?: string
+  cancelled_at?: string | null
+  /** A stand-alone e-way bill for this invoice, made apart from the IRN. */
+  other_ewb?: { id: number; no: string; valid_until: string | null; status: string; vehicle_no: string } | null
 }
 
 export interface AuditEntry {

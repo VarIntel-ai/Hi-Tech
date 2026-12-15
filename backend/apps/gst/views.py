@@ -1,3 +1,4 @@
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view
@@ -20,6 +21,17 @@ from .serializers import EInvoiceSerializer, EwayBillSerializer
 
 MODES = [("1", "Road"), ("2", "Rail"), ("3", "Air"), ("4", "Ship")]
 
+
+
+def _qr_response(request, text: str):
+    """A QR code as an SVG picture, or with ?text=1 what it holds."""
+    from reportlab.graphics import renderSVG
+
+    from apps.sales.pdf import _qr
+
+    if request.query_params.get("text"):
+        return HttpResponse(text, content_type="text/plain")
+    return HttpResponse(renderSVG.drawToString(_qr(text, 300)), content_type="image/svg+xml")
 
 class EwbGenerateInput(serializers.Serializer):
     distance = serializers.IntegerField(min_value=0, max_value=4000)
@@ -87,6 +99,98 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         """Update Part B (vehicle) of the active e-way bill."""
         return self._ewb(request, EwbVehicleInput, services.update_vehicle)
 
+    @action(detail=True, url_path="ewb-pdf")
+    def ewb_pdf(self, request, pk=None):
+        """Print of the e-way bill made with this IRN."""
+        from . import ewb_pdf
+
+        einv = self.get_object()
+        if not einv.ewb_no:
+            raise ValidationError("This e-invoice has no e-way bill.")
+        return _pdf(ewb_pdf.render(*ewb_pdf.from_einvoice(einv)), f"eway-bill-{einv.ewb_no}")
+
+    @action(detail=True, url_path="ewb-qr")
+    def ewb_qr(self, request, pk=None):
+        """The QR of the e-way bill made with this IRN, as printed on it."""
+        from . import ewb_pdf
+
+        einv = self.get_object()
+        if not einv.ewb_no:
+            raise ValidationError("This e-invoice has no e-way bill.")
+        return _qr_response(request, ewb_pdf.qr_text(ewb_pdf.from_einvoice(einv)[0]))
+
+    @action(detail=True, url_path="qr")
+    def qr(self, request, pk=None):
+        """The signed QR code as an SVG picture, for the IRN page."""
+        from reportlab.graphics import renderSVG
+
+        from apps.sales.pdf import _qr
+
+        einv = self.get_object()
+        if not einv.signed_qr:
+            raise ValidationError("This e-invoice has no signed QR code yet.")
+        if request.query_params.get("text"):
+            # The signed QR as text, to paste into the portal's "Verify signed invoice".
+            return HttpResponse(einv.signed_qr, content_type="text/plain")
+        return HttpResponse(renderSVG.drawToString(_qr(einv.signed_qr, 300)), content_type="image/svg+xml")
+
+    # ---- New e-invoice: direct, recorded from the portal, typed in by hand ----
+
+    @action(detail=False)
+    def candidates(self, request):
+        """Posted bills and notes without an IRN, for the direct and recorded routes."""
+        from . import new_einvoice
+
+        return Response(new_einvoice.candidates(get_company(request), request.query_params.get("search", "").strip()))
+
+    @action(detail=False, methods=["post"])
+    def start(self, request):
+        """Direct: get the IRN of a posted ERP bill or note now."""
+        from . import new_einvoice
+
+        require_perm(request, "gst.retry_einvoice")
+        d = request.data
+        einv = new_einvoice.start_direct(get_company(request), d.get("document_type"), d.get("document_id"), user=request.user)
+        return Response(self.get_serializer(einv).data)
+
+    @action(detail=False, methods=["post"])
+    def record(self, request):
+        """Recorded: enter an IRN that was made on the IRP portal."""
+        from django.utils.dateparse import parse_datetime
+
+        from . import new_einvoice
+
+        require_perm(request, "gst.retry_einvoice")
+        d = request.data
+        ack = parse_datetime(d.get("ack_date") or "")
+        if ack is not None and timezone.is_naive(ack):
+            ack = timezone.make_aware(ack)
+        einv = new_einvoice.record_portal_irn(
+            get_company(request), d.get("document_type"), d.get("document_id"),
+            irn=d.get("irn"), ack_no=d.get("ack_no"), ack_date=ack, signed_qr=d.get("signed_qr", ""), user=request.user)
+        return Response(self.get_serializer(einv).data)
+
+    @action(detail=False, methods=["post"])
+    def manual(self, request):
+        """Manual: a document typed in by hand, sent to the IRP now."""
+        from . import new_einvoice
+
+        require_perm(request, "gst.retry_einvoice")
+        einv = new_einvoice.create_manual(get_company(request), request.data, user=request.user)
+        return Response(self.get_serializer(einv).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """Cancel a typed-in e-invoice's IRN (ERP bills cancel theirs with the bill)."""
+        require_perm(request, "gst.retry_einvoice")
+        einv = self.get_object()
+        if not einv.manual:
+            raise ValidationError("Cancel the bill itself: its IRN is cancelled with it.")
+        reason = str(request.data.get("reason_code") or "2")
+        remarks = (request.data.get("remarks") or "Cancelled")[:100]
+        einv = services.cancel_irn(einv, reason, remarks, user=request.user)
+        return Response(self.get_serializer(einv).data)
+
     @action(detail=False, methods=["post"], url_path="process-now")
     def process_now(self, request):
         """Run the generation step immediately instead of waiting for the worker."""
@@ -152,6 +256,26 @@ class EwayBillViewSet(CompanyScopedViewSet):
             raise ValidationError(exc.message_dict if hasattr(exc, "error_dict") else exc.messages)
         return Response(self.get_serializer(self.get_queryset().get(pk=ewb.pk)).data)
 
+    @action(detail=True, url_path="qr")
+    def qr(self, request, pk=None):
+        """The e-way bill's QR (number / GSTIN / generated), as printed on it."""
+        from . import ewb_pdf
+
+        ewb = self.get_object()
+        if not ewb.ewb_no:
+            raise ValidationError("Generate the e-way bill first.")
+        return _qr_response(request, ewb_pdf.qr_text(ewb))
+
+    @action(detail=True, url_path="pdf")
+    def pdf(self, request, pk=None):
+        """Print of the e-way bill, in the portal's layout."""
+        from . import ewb_pdf
+
+        ewb = self.get_object()
+        if not ewb.ewb_no:
+            raise ValidationError("Generate the e-way bill first.")
+        return _pdf(ewb_pdf.render(ewb), f"eway-bill-{ewb.ewb_no}")
+
     @action(detail=True, methods=["post"])
     def generate(self, request, pk=None):
         return self._act(request, ewaybill.generate)
@@ -184,3 +308,9 @@ def gstr1_view(request):
     from apps.core.seller import gstins_of
 
     return Response({**data, "gstins": gstins_of(company)})
+
+
+def _pdf(content, filename):
+    response = HttpResponse(content, content_type="application/pdf")
+    response["Content-Disposition"] = f'inline; filename="{filename}.pdf"'
+    return response

@@ -377,3 +377,103 @@ class TransportUnlocksWithoutLiveEwayBillTests(IrnPageTests):
         self.assertEqual(again.status_code, 200, again.data)
         self.assertEqual(again.data["einvoice"]["irn"], einv["irn"])
         self.assertTrue(again.data["ewb_numbers"])
+
+
+@override_settings(EINVOICE_PROVIDER="mock", EINVOICE_HOLD_MINUTES=30)
+class EwayBillPrintTests(IrnPageTests):
+    test_off_then_switched_on_later = None
+    test_a_bad_hsn_is_flagged_before_sending = None
+
+    def test_a_stand_alone_e_way_bill_prints_as_a_pdf(self):
+        Company.objects.filter(pk=self.company.pk).update(einvoice_enabled=False)
+        pk = self._posted_bill()
+        self.client.post(f"/api/sales/invoices/{pk}/transport/", {"vehicle_no": "HR51AT2231", "distance_km": 40}, format="json")
+        ewb = self.client.post(f"/api/sales/invoices/{pk}/eway-bill/").data["ewb_numbers"][0]
+        res = self.client.get(f"/api/gst/eway-bills/{ewb['id']}/pdf/")
+        qr = self.client.get(f"/api/gst/eway-bills/{ewb['id']}/qr/", {"text": "1"}).content.decode()
+        self.assertTrue(qr.startswith(f"{ewb['no']}/"), qr)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["Content-Type"], "application/pdf")
+        self.assertTrue(res.content.startswith(b"%PDF"))
+
+    def test_the_e_way_bill_made_with_the_irn_prints_and_the_signed_qr_shows(self):
+        Company.objects.filter(pk=self.company.pk).update(einvoice_enabled=True)
+        pk = self._posted_bill()
+        self.client.post(f"/api/sales/invoices/{pk}/transport/", {"vehicle_no": "HR51AT2231", "distance_km": 40}, format="json")
+        einv = self.client.post(f"/api/sales/invoices/{pk}/eway-bill/").data["einvoice"]
+        self.assertTrue(einv["ewb_no"])
+        res = self.client.get(f"/api/gst/einvoices/{einv['id']}/ewb-pdf/")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.content.startswith(b"%PDF"))
+        svg = self.client.get(f"/api/gst/einvoices/{einv['id']}/qr/")
+        self.assertEqual(svg["Content-Type"], "image/svg+xml")
+        ewb_qr = self.client.get(f"/api/gst/einvoices/{einv['id']}/ewb-qr/", {"text": "1"})
+        self.assertTrue(ewb_qr.content.decode().startswith(f"{einv['ewb_no']}/"))
+        self.assertEqual(self.client.get(f"/api/gst/einvoices/{einv['id']}/ewb-qr/")["Content-Type"], "image/svg+xml")
+        text = self.client.get(f"/api/gst/einvoices/{einv['id']}/qr/", {"text": "1"})
+        self.assertEqual(text["Content-Type"], "text/plain")
+        self.assertTrue(text.content)
+
+    def test_a_draft_e_way_bill_has_nothing_to_print(self):
+        pk = self._posted_bill()
+        draft = self.client.post("/api/gst/eway-bills/", self.client.get("/api/gst/eway-bills/prefill/", {"invoice": pk}).data, format="json")
+        self.assertEqual(self.client.get(f"/api/gst/eway-bills/{draft.data['id']}/pdf/").status_code, 400)
+
+    def test_the_print_takes_the_portal_details_when_the_portal_has_them(self):
+        from unittest import mock
+
+        from apps.gst import ewb_pdf
+        from apps.gst.models import EwayBill
+
+        Company.objects.filter(pk=self.company.pk).update(einvoice_enabled=False)
+        pk = self._posted_bill()
+        self.client.post(f"/api/sales/invoices/{pk}/transport/", {"vehicle_no": "HR51AT2231", "distance_km": 40}, format="json")
+        ewb = EwayBill.objects.get(pk=self.client.post(f"/api/sales/invoices/{pk}/eway-bill/").data["ewb_numbers"][0]["id"])
+        portal = {"status": "ACT", "validUpto": "20/12/2026 11:59:00 PM", "actualDist": 41,
+                  "VehiclListDetails": [
+                      {"transMode": "1", "vehicleNo": "HR51AT2231", "fromPlace": "Faridabad", "enteredDate": "15/12/2026 09:00:00 AM"},
+                      {"transMode": "1", "vehicleNo": "UP16BT0001", "fromPlace": "Palwal", "enteredDate": "15/12/2026 01:00:00 PM"}]}
+        fake = mock.Mock(get_bill=mock.Mock(return_value=portal))
+        with mock.patch.object(ewb_pdf, "get_provider", return_value=fake):
+            shown, _lines, rows, source = ewb_pdf.from_portal(ewb, [])
+            self.assertTrue(ewb_pdf.render(EwayBill.objects.get(pk=ewb.pk)).startswith(b"%PDF"))
+        self.assertEqual(shown.vehicle_no, "UP16BT0001")  # changed on the portal by the transporter
+        self.assertEqual(shown.distance_km, 41)
+        self.assertEqual(len(rows), 2)
+        self.assertIn("e-way bill portal", source)
+        # Nothing is saved: the ERP's own record is unchanged.
+        self.assertEqual(EwayBill.objects.get(pk=ewb.pk).vehicle_no, "HR51AT2231")
+        # Portal down: the print still comes, from the ERP's details.
+        from apps.gst.providers import ProviderError
+
+        down = mock.Mock(get_bill=mock.Mock(side_effect=ProviderError("timeout")))
+        with mock.patch.object(ewb_pdf, "get_provider", return_value=down):
+            self.assertIn("not reachable", ewb_pdf.from_portal(EwayBill.objects.get(pk=ewb.pk), [])[3])
+
+
+@override_settings(EINVOICE_PROVIDER="mock", EINVOICE_HOLD_MINUTES=30)
+class CancelPreviewTests(IrnPageTests):
+    test_off_then_switched_on_later = None
+    test_a_bad_hsn_is_flagged_before_sending = None
+
+    def test_the_bill_says_what_goes_with_it_and_refuses_after_24_hours(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.gst.models import EwayBill
+
+        Company.objects.filter(pk=self.company.pk).update(einvoice_enabled=False)
+        pk = self._posted_bill()
+        self.client.post(f"/api/sales/invoices/{pk}/transport/", {"vehicle_no": "HR51AT2231", "distance_km": 40}, format="json")
+        ewb_no = self.client.post(f"/api/sales/invoices/{pk}/eway-bill/").data["ewb_numbers"][0]["no"]
+        info = self.client.get(f"/api/sales/invoices/{pk}/").data["cancel_info"]
+        self.assertTrue(info["allowed"])
+        self.assertEqual([(a["kind"], a["no"]) for a in info["also"]], [("E-way bill", ewb_no)])
+        # Past 24 hours: not allowed, with the reason, and the cancel is refused.
+        EwayBill.objects.filter(ewb_no=ewb_no).update(ewb_date=timezone.now() - timedelta(hours=25))
+        info = self.client.get(f"/api/sales/invoices/{pk}/").data["cancel_info"]
+        self.assertFalse(info["allowed"])
+        self.assertIn("24 hours", info["why"])
+        self.assertEqual(self.client.post(f"/api/sales/invoices/{pk}/cancel/", {"reason": "Wrong"}, format="json").status_code, 400)
+        self.assertEqual(EwayBill.objects.get(ewb_no=ewb_no).status, "GENERATED")

@@ -20,7 +20,15 @@ logger = logging.getLogger(__name__)
 def _gstin(einv):
     """The GSTIN the document was issued under: its plant's own, or the company's."""
     doc = einv.document
+    if doc is None:  # typed by hand: the seller is in the request itself
+        return (einv.request_payload.get("SellerDtls") or {}).get("Gstin", "")
     return getattr(doc, "seller_gstin", "") or seller_of(doc).gstin
+
+
+def financial_year_of(day):
+    """'2026-27' for any date from 1 April 2026 to 31 March 2027."""
+    start = day.year if day.month >= 4 else day.year - 1
+    return f"{start}-{str(start + 1)[2:]}"
 
 
 def check_cancellable(einv):
@@ -34,16 +42,23 @@ def generate(einv: EInvoice, *, user=None):
     doc = einv.document
     einv.attempts += 1
     try:
-        body = payload_builder.build(doc)
-        einv.request_payload = body
-        result = get_provider().generate_irn(body, doc.financial_year.name)
+        if doc is None:  # typed by hand: send the request as it was typed
+            from datetime import datetime
+
+            body = einv.request_payload
+            year = financial_year_of(datetime.strptime(body["DocDtls"]["Dt"], "%d/%m/%Y").date())
+        else:
+            body = payload_builder.build(doc)
+            einv.request_payload = body
+            year = doc.financial_year.name
+        result = get_provider().generate_irn(body, year)
     except (ProviderError, ValidationError, KeyError, ValueError) as exc:
         einv.error = str(exc)[:2000]
         if einv.attempts >= settings.EINVOICE_MAX_ATTEMPTS:
             einv.status = EInvoice.Status.FAILED
         einv.next_attempt_at = timezone.now() + timedelta(minutes=2 ** einv.attempts)
         einv.save()
-        audit.record("EINVOICE", doc, user=user, changes={"result": "error", "error": einv.error})
+        audit.record("EINVOICE", doc or einv, user=user, changes={"result": "error", "error": einv.error})
         return einv
 
     einv.status = EInvoice.Status.GENERATED
@@ -54,7 +69,7 @@ def generate(einv: EInvoice, *, user=None):
     einv.response = result.raw
     einv.error = ""
     einv.save()
-    audit.record("EINVOICE", doc, user=user, changes={"result": "generated", "irn": einv.irn, "ewb_no": einv.ewb_no})
+    audit.record("EINVOICE", doc or einv, user=user, changes={"result": "generated", "irn": einv.irn, "ewb_no": einv.ewb_no})
     return einv
 
 

@@ -19,6 +19,10 @@ from django.db import models
 from apps.core.models import Company, FinancialYear, NumberSeries
 
 
+# Invoice value at which a gate entry needs an e-way bill number or a "no e-way bill" reason (old CMC rule, S3002).
+EWAY_BILL_LIMIT = 50000
+
+
 class GateEntry(models.Model):
     class EntryType(models.TextChoices):
         PURCHASE = "PUR", "Purchase"
@@ -70,6 +74,25 @@ class GateEntry(models.Model):
     contact_no = models.CharField(max_length=20, blank=True)
     eway_bill_no = models.CharField(max_length=12, blank=True)
     eway_bill_date = models.DateField(null=True, blank=True)
+    # Material came without an e-way bill (for example on a job work challan). Asked for when the invoice value is at
+    # or above EWAY_BILL_LIMIT and no e-way bill number is entered; the reason says why.
+    no_eway_bill = models.BooleanField(default=False)
+    no_eway_bill_reason = models.CharField(max_length=100, blank=True)
+    # Fields other CMC clients fill in (S3002); High Tech leaves them empty.
+    consignee = models.ForeignKey(
+        "masters.Party", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Party the goods are shipped for, when not the sender",
+    )
+    lr_date = models.DateField(null=True, blank=True, help_text="Date of the LR / docket")
+    driver_licence_no = models.CharField(max_length=50, blank=True)
+    vehicle_insurance_no = models.CharField(max_length=50, blank=True)
+    is_service = models.BooleanField(default=False, help_text="Goods in for service: no e-way bill needed")
+    original_invoice = models.ForeignKey(
+        "sales.SalesInvoice", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Our sales invoice a sale return comes back against",
+    )
+    original_invoice_no = models.CharField(max_length=50, blank=True)
+    original_invoice_date = models.DateField(null=True, blank=True)
     pdir_received = models.BooleanField(default=False, help_text="Pre-dispatch inspection report received")
     packets = models.PositiveIntegerField(default=0)
     package_type = models.CharField(max_length=3, choices=PackageType.choices, blank=True)
@@ -102,8 +125,17 @@ class GateEntryLine(models.Model):
         "sales.CustomerOrderLine", null=True, blank=True, on_delete=models.PROTECT, related_name="gate_lines",
         help_text="Customer job work order line this material is sent against",
     )
+    po_line = models.ForeignKey(
+        "purchase.PurchaseOrderLine", null=True, blank=True, on_delete=models.PROTECT, related_name="gate_lines",
+        help_text="Our purchase order line this material is supplied against",
+    )
     description = models.CharField(max_length=300, blank=True)
     challan_qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
+    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)])
+    assessable_rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)])
+    alt_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)],
+                                  help_text="Quantity in a second unit, e.g. kg next to pieces")
+    alt_uom = models.ForeignKey("masters.Uom", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     remarks = models.CharField(max_length=200, blank=True)
 
     class Meta:
@@ -134,7 +166,13 @@ class JobWorkReceipt(models.Model):
     rel_no = models.CharField(max_length=30, blank=True)
     transporter = models.CharField(max_length=100, blank=True)
     vehicle_no = models.CharField(max_length=15, blank=True)
+    class JobWorkType(models.TextChoices):
+        NORMAL = "N", "Normal job work"
+        CAPITAL = "C", "Capital job work"
+
     job_work = models.CharField(max_length=100, blank=True, help_text="Process, e.g. anodizing, powder coating")
+    job_work_type = models.CharField(max_length=1, choices=JobWorkType.choices, blank=True,
+                                     help_text="Legacy JW_TYPE: capital goods sent for job work are tracked apart")
     remarks = models.CharField(max_length=300, blank=True)
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.DRAFT)
     authorised_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -157,6 +195,14 @@ class JobWorkReceipt(models.Model):
 
 
 class JobWorkReceiptLine(models.Model):
+    class ReceiveType(models.TextChoices):
+        NORMAL = "N", "Normal"
+        REWORK = "R", "Rework"
+
+    class Inspection(models.TextChoices):
+        OK = "OK", "OK (no inspection needed)"
+        PENDING = "P", "Awaiting inspection"
+
     receipt = models.ForeignKey(JobWorkReceipt, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     gate_line = models.ForeignKey(GateEntryLine, null=True, blank=True, on_delete=models.PROTECT, related_name="receipt_lines")
@@ -166,8 +212,13 @@ class JobWorkReceiptLine(models.Model):
     rejected_qty = models.DecimalField(
         max_digits=14, decimal_places=3, default=0, help_text="Rejected or scrapped against this challan"
     )
+    accepted_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0, help_text="Received less rejected; this is what enters stock")
     rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Value per unit of the customer's parts, as on their challan")
     value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    receive_type = models.CharField(max_length=1, choices=ReceiveType.choices, default=ReceiveType.NORMAL,
+                                    help_text="Rework: parts the customer sent back to be redone (legacy P_TYPE)")
+    inspection = models.CharField(max_length=2, choices=Inspection.choices, default=Inspection.OK,
+                                  help_text="Set on saving from the item's 'needs inspection' (legacy QC_DONE / INS_STS)")
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT)
     rack = models.CharField(max_length=20, blank=True)
 

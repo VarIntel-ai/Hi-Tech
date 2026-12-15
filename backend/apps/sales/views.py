@@ -4,7 +4,7 @@ import django_filters
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, F, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
 from apps.core.context import get_companies, get_company
+from apps.core.grid import CHOICE, DATE, NUMBER, Col, auto_col
 from apps.core.models import State
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party, PartyAddress, PartyItem
@@ -62,6 +63,20 @@ class OrderFilter(DocumentFilter):
         fields = ["status", "party", "series"]
 
 
+# The invoice and note lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
+DOCUMENT_GRID = {
+    "number": Col("number"),
+    "date": Col("date", DATE),
+    "party": Col("party__name"),
+    "gstin": Col("bill_gstin"),
+    "taxable": Col("taxable_value", NUMBER),
+    "tax": Col("grid_tax", NUMBER, annotate=F("cgst_amount") + F("sgst_amount") + F("igst_amount") + F("cess_amount")),
+    "total": Col("grand_total", NUMBER),
+    "status": Col("status", CHOICE),
+    "irn": Col("einvoice__ack_no"),
+}
+
+
 class DraftOnlyMixin:
     """Posted documents are immutable; only drafts can be edited or deleted."""
 
@@ -91,6 +106,11 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     serializer_class = CustomerOrderSerializer
     filterset_class = OrderFilter
     search_fields = ["number", "party__name", "customer_po_no"]
+    # The order list's columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
+        "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
+    }
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -178,6 +198,10 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         return services.with_stage(super().get_queryset(), notes=False)
     search_fields = ["number", "bill_name", "bill_gstin", "customer_po_no", "vehicle_no"]
     ordering_fields = ["date", "number", "grand_total"]
+    grid_columns = {
+        **DOCUMENT_GRID,
+        "ewb": auto_col(SalesInvoice, "eway_bills__ewb_no"),
+    }
 
     @action(detail=True, methods=["post"], url_path="post")
     def post_invoice(self, request, pk=None):
@@ -259,6 +283,7 @@ class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         # Each row says how far it has got (stage dots on the list) without a query per row.
         return services.with_stage(super().get_queryset(), notes=True)
     search_fields = ["number", "bill_name", "bill_gstin"]
+    grid_columns = {**DOCUMENT_GRID, "type": Col("note_type", CHOICE)}
 
     @action(detail=True, methods=["post"], url_path="post")
     def post_note(self, request, pk=None):

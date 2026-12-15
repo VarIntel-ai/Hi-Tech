@@ -2,6 +2,8 @@ from datetime import date
 
 import django_filters
 from django.core.exceptions import ValidationError
+from django.db.models import Count, DecimalField, F, IntegerField, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -12,12 +14,13 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
 from apps.core.context import get_companies, get_company
+from apps.core.grid import CHOICE, DATE, NUMBER, Col
 from apps.core.models import NumberSeries
 from apps.core.permissions import require_perm
 from apps.masters.models import Location, Party
 
 from . import pdf, services
-from .models import DeliveryInstruction, MonthlySchedule, PackingList
+from .models import DeliveryInstruction, DeliveryInstructionLine, MonthlySchedule, MonthlyScheduleLine, PackingLine, PackingList
 from .serializers import DeliveryInstructionSerializer, MonthlyScheduleSerializer, PackingListSerializer
 
 MAX_UPLOAD = 5 * 1024 * 1024
@@ -33,6 +36,17 @@ def _party(request, company, required=True):
     if party is None:
         raise ValidationError({"party": "Unknown customer."})
     return party
+
+
+def _per_doc(line_model, fk, aggregate, number=True):
+    """A total over a document's lines as a sub-query, so a search joining the same lines cannot multiply it."""
+    out = DecimalField(max_digits=20, decimal_places=4) if number else IntegerField()
+    sub = line_model.objects.filter(**{fk: OuterRef("pk")}).order_by().values(fk).annotate(t=aggregate).values("t")
+    return Coalesce(Subquery(sub, output_field=out), Value(0), output_field=out)
+
+
+def _count(line_model, fk):
+    return _per_doc(line_model, fk, Count("pk"), number=False)
 
 
 class CreatedByMixin:
@@ -57,6 +71,13 @@ class MonthlyScheduleViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = MonthlyScheduleSerializer
     filterset_class = ScheduleFilter
     search_fields = ["party__name", "party__code"]
+    # The list screen's grid (apps/core/grid.py). Month sorts by year then month; its filter is the screen's own.
+    grid_columns = {
+        "party": Col("party__name"),
+        "month": Col("grid_period", NUMBER, annotate=F("year") * 100 + F("month"), filterable=False),
+        "schedule_date": Col("schedule_date", DATE),
+        "items": Col("grid_items", NUMBER, annotate=_count(MonthlyScheduleLine, "schedule")),
+    }
 
     @action(detail=False, url_path="copy-items")
     def copy_items(self, request):
@@ -93,6 +114,13 @@ class DeliveryInstructionViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = DeliveryInstructionSerializer
     filterset_class = DiFilter
     search_fields = ["party__name", "party__code", "lines__di_no"]
+    grid_columns = {
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "di_numbers": Col("lines__di_no", many=True),
+        "lines": Col("grid_lines", NUMBER, annotate=_count(DeliveryInstructionLine, "di")),
+        "qty": Col("grid_qty", NUMBER, annotate=_per_doc(DeliveryInstructionLine, "di", Sum("qty"))),
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -140,6 +168,18 @@ class PackingListViewSet(CreatedByMixin, CompanyScopedViewSet):
     filterset_class = PackingFilter
     search_fields = ["number", "party__name", "party__code", "vehicle_no", "lines__di_line__di_no"]
     ordering_fields = ["date", "number"]
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "location": Col("location__code"),
+        "qty": Col("grid_qty", NUMBER, annotate=_per_doc(PackingLine, "packing_list", Sum("qty"))),
+        "packets": Col("grid_packets", NUMBER, annotate=_per_doc(PackingLine, "packing_list", Sum("packets"), number=False)),
+        "gross": Col("gross_weight_kg", NUMBER),
+        "value": Col("grid_value", NUMBER, annotate=_per_doc(PackingLine, "packing_list", Sum(F("qty") * F("rate")))),
+        "pack_type": Col("pack_type", CHOICE),
+        "vehicle": Col("vehicle_no"),
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()

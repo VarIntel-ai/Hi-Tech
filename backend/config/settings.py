@@ -142,8 +142,11 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["apps.core.permissions.ModelPermissions"],
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
-        "rest_framework.filters.SearchFilter",
-        "rest_framework.filters.OrderingFilter",
+        # Search ranks exact code / name matches first (apps/core/filters.py).
+        "apps.core.filters.RankedSearchFilter",
+        "apps.core.filters.RankedOrderingFilter",
+        # Excel-style column filters and heading sort for views that declare grid_columns (apps/core/grid.py).
+        "apps.core.grid.GridFilter",
     ],
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.Pagination",
     "PAGE_SIZE": 50,

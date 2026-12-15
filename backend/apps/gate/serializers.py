@@ -7,7 +7,7 @@ from rest_framework import serializers
 from apps.core.base import CompanyScopedSerializer
 from apps.core.models import DocType, FinancialYear, NumberSeries
 
-from .models import GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine
+from .models import EWAY_BILL_LIMIT, GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine
 
 
 def _allocate(validated, doc_type, when):
@@ -29,11 +29,15 @@ class GateEntryLineSerializer(serializers.ModelSerializer):
     order_number = serializers.SerializerMethodField()
     order_date = serializers.SerializerMethodField()
     received_qty = serializers.SerializerMethodField()
+    # Where the item is put away by default, so a receipt can start from it.
+    store_location = serializers.IntegerField(source="item.store_location_id", read_only=True, default=None)
+    store_rack = serializers.CharField(source="item.store_rack.code", read_only=True, default="")
 
     class Meta:
         model = GateEntryLine
         fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "order_line", "order_number", "order_date",
-                  "description", "challan_qty", "remarks", "received_qty"]
+                  "po_line", "description", "challan_qty", "rate", "assessable_rate", "alt_qty", "alt_uom", "remarks",
+                  "received_qty", "store_location", "store_rack"]
         read_only_fields = ["line_no"]
 
     def get_order_number(self, obj):
@@ -76,7 +80,9 @@ class GateEntrySerializer(CompanyScopedSerializer):
             "id", "series", "series_code", "number", "entry_at", "entry_type", "entry_type_display", "party",
             "party_code", "party_name", "shipping_at", "bill_no", "bill_date", "challan_no", "challan_date",
             "invoice_value", "delivery_mode", "transporter_name", "vehicle_no", "lr_no", "delivery_person",
-            "contact_no", "eway_bill_no", "eway_bill_date", "pdir_received", "packets", "package_type", "remarks",
+            "contact_no", "eway_bill_no", "eway_bill_date", "no_eway_bill", "no_eway_bill_reason",
+            "consignee", "lr_date", "driver_licence_no", "vehicle_insurance_no", "is_service", "original_invoice",
+            "original_invoice_no", "original_invoice_date", "pdir_received", "packets", "package_type", "remarks",
             "status", "status_display", "cancel_reason", "total_challan_qty", "has_bill_copy", "has_legacy_bill_copy", "receipt", "lines",
             "created_at",
         ]
@@ -115,10 +121,28 @@ class GateEntrySerializer(CompanyScopedSerializer):
                     raise serializers.ValidationError({"lines": "An order line belongs to another party."})
                 if ol.item_id != line["item"].pk:
                     raise serializers.ValidationError({"lines": "An order line is for a different item."})
+            pl = line.get("po_line")
+            if pl is not None:
+                if pl.order.company_id != company.pk or pl.order.party_id != party.pk:
+                    raise serializers.ValidationError({"lines": "A purchase order line belongs to another party."})
+                if pl.item_id != line["item"].pk:
+                    raise serializers.ValidationError({"lines": "A purchase order line is for a different item."})
+            uom = line.get("alt_uom")
+            if uom is not None and uom.company_id != company.pk:
+                raise serializers.ValidationError({"lines": "A unit belongs to another company."})
+        consignee = attrs.get("consignee")
+        if consignee is not None and consignee.company_id != company.pk:
+            raise serializers.ValidationError({"consignee": "This party belongs to another company."})
+        invoice = attrs.get("original_invoice")
+        if invoice is not None:
+            if invoice.company_id != company.pk or invoice.party_id != party.pk:
+                raise serializers.ValidationError({"original_invoice": "Choose an invoice of this party."})
+            attrs["original_invoice_no"], attrs["original_invoice_date"] = invoice.number, invoice.date
         if self.instance is not None and self.instance.receipts.exclude(status=JobWorkReceipt.Status.CANCELLED).exists():
             raise serializers.ValidationError("A material receipt exists against this gate entry; it can no longer be changed.")
         # The same customer challan entered twice would double the parts shown as pending.
         get = lambda k: attrs.get(k, getattr(self.instance, k, None) if self.instance is not None else None)  # noqa: E731
+        self._check_eway_bill(attrs, get)
         if get("challan_no") and get("entry_type") in (None, GateEntry.EntryType.JOB_WORK):
             same = GateEntry.objects.filter(company=company, party=party, challan_no__iexact=get("challan_no"),
                                             challan_date=get("challan_date")).exclude(status=GateEntry.Status.CANCELLED)
@@ -126,7 +150,51 @@ class GateEntrySerializer(CompanyScopedSerializer):
                 same = same.exclude(pk=self.instance.pk)
             if same.exists():
                 raise serializers.ValidationError({"challan_no": f"Challan {get('challan_no')} of this party is already entered as gate entry {same.first().number}."})
+        self._check_repeats(company, party, get)
         return attrs
+
+    def _others(self, company):
+        others = GateEntry.objects.filter(company=company).exclude(status=GateEntry.Status.CANCELLED)
+        return others.exclude(pk=self.instance.pk) if self.instance is not None else others
+
+    def _check_repeats(self, company, party, get):
+        """An e-way bill covers one document, so its number can never be on two gate entries. A party's bill
+        number is used once a financial year (old CMC rule, S3002)."""
+        ewb_no = (get("eway_bill_no") or "").strip()
+        if ewb_no:
+            same = self._others(company).filter(eway_bill_no=ewb_no).first()
+            if same is not None:
+                raise serializers.ValidationError({"eway_bill_no": f"E-way bill {ewb_no} is already on gate entry {same.number}. One e-way bill covers one challan or bill."})
+        bill_no = (get("bill_no") or "").strip()
+        if bill_no and party is not None:
+            when = timezone.localtime(get("entry_at") or timezone.now()).date()
+            fy = FinancialYear.objects.filter(company=company, start_date__lte=when, end_date__gte=when).first()
+            same = self._others(company).filter(party=party, bill_no__iexact=bill_no)
+            if fy is not None:
+                same = same.filter(financial_year=fy)
+            same = same.first()
+            if same is not None:
+                raise serializers.ValidationError({"bill_no": f"Bill {bill_no} of this party is already entered as gate entry {same.number}."})
+
+    def _check_eway_bill(self, attrs, get):
+        """Old CMC rule (S3002): at EWAY_BILL_LIMIT or more the gate entry needs an e-way bill number. Staff
+        used to type "NA" to get past it; here they tick "No e-way bill" and say why instead."""
+        ewb_no = (get("eway_bill_no") or "").strip()
+        if ewb_no and (len(ewb_no) != 12 or not ewb_no.isdigit()):
+            raise serializers.ValidationError({"eway_bill_no": "An e-way bill number has 12 digits."})
+        if get("is_service") and not ewb_no:
+            attrs["no_eway_bill"], attrs["no_eway_bill_reason"] = False, ""
+            return
+        if get("no_eway_bill"):
+            if ewb_no:
+                raise serializers.ValidationError({"no_eway_bill": "Untick \"No e-way bill\" or clear the e-way bill number."})
+            if not (get("no_eway_bill_reason") or "").strip():
+                raise serializers.ValidationError({"no_eway_bill_reason": "Say why there is no e-way bill."})
+            attrs["eway_bill_date"] = None
+        else:
+            attrs["no_eway_bill_reason"] = ""
+            if not ewb_no and (get("invoice_value") or 0) >= EWAY_BILL_LIMIT:
+                raise serializers.ValidationError({"eway_bill_no": f"Invoice value is ₹{EWAY_BILL_LIMIT:,} or more: enter the e-way bill number, or tick \"No e-way bill\" and give the reason."})
 
     @transaction.atomic
     def create(self, validated):
@@ -167,12 +235,17 @@ class ReceiptLineSerializer(serializers.ModelSerializer):
     item_name = serializers.CharField(source="item.name", read_only=True)
     uom = serializers.CharField(source="item.uom.code", read_only=True)
     location_code = serializers.CharField(source="location.code", read_only=True)
+    receive_type_display = serializers.CharField(source="get_receive_type_display", read_only=True)
+    inspection_display = serializers.CharField(source="get_inspection_display", read_only=True)
 
     class Meta:
         model = JobWorkReceiptLine
         fields = ["id", "line_no", "gate_line", "item", "item_code", "item_name", "uom", "challan_qty", "received_qty",
-                  "rejected_qty", "rate", "value", "location", "location_code", "rack"]
-        read_only_fields = ["line_no", "item", "challan_qty", "value"]
+                  "rejected_qty", "accepted_qty", "rate", "value", "receive_type", "receive_type_display", "inspection",
+                  "inspection_display", "location", "location_code", "rack"]
+        read_only_fields = ["line_no", "item", "challan_qty", "accepted_qty", "value", "inspection"]
+        # Left out, the store and rack come from the item master.
+        extra_kwargs = {"location": {"required": False, "allow_null": True}}
 
 
 class JobWorkReceiptSerializer(CompanyScopedSerializer):
@@ -192,7 +265,7 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
             "id", "series", "series_code", "number", "date", "gate_entry", "gate_entry_number", "gate_entry_at",
             "party", "party_code", "party_name", "challan_no", "challan_date", "f57_no", "f57_date", "rrgr_no",
             "rrgr_date", "road_permit_no", "total_cases", "rel_no", "transporter", "vehicle_no", "job_work",
-            "remarks", "status", "status_display", "authorised_by_name", "authorised_at", "cancel_reason",
+            "job_work_type", "remarks", "status", "status_display", "authorised_by_name", "authorised_at", "cancel_reason",
             "total_value", "lines", "created_at",
         ]
         read_only_fields = ["number", "party", "status", "authorised_at", "cancel_reason"]
@@ -230,12 +303,49 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
             seen.add(gl.pk)
             if line.get("rejected_qty", 0) < 0 or Decimal(line.get("rate") or 0) < 0:
                 raise serializers.ValidationError({"lines": f"{gl.item.code}: rejected quantity and rate cannot be negative."})
+            # Legacy rule for every company: a line that arrived must carry a value (rate x received qty above 0).
+            if line["received_qty"] > 0 and Decimal(line.get("rate") or 0) <= 0:
+                raise serializers.ValidationError({"lines": f"{gl.item.code}: enter the rate; the value can't be 0."})
             if line["received_qty"] > gl.challan_qty:
                 raise serializers.ValidationError({"lines": f"{gl.item.code}: received quantity is more than the challan quantity."})
             if line.get("rejected_qty", 0) > line["received_qty"]:
                 raise serializers.ValidationError({"lines": f"{gl.item.code}: rejected quantity is more than received."})
+            # Store and rack: as given, else the item's own (legacy JITEM.L_CODE / RACK_CODE).
+            item = gl.item
+            if line.get("location") is None:
+                line["location"] = item.store_location
+                if not line.get("rack") and item.store_rack_id:
+                    line["rack"] = item.store_rack.code
+            if line["location"] is None:
+                raise serializers.ValidationError({"lines": f"{item.code}: pick the store (or set one on the item)."})
             if line["location"].company_id != company.pk:
                 raise serializers.ValidationError({"lines": "A location belongs to another company."})
+            racks = {r.code for r in line["location"].racks.filter(is_active=True)}
+            if racks and line.get("rack", "") not in racks:
+                raise serializers.ValidationError(
+                    {"lines": f"{item.code}: pick a rack of store {line['location'].code} ({', '.join(sorted(racks))})."}
+                )
+        # F57: where the company asks for it (legacy rule), the principal's own challan number is typed and is
+        # digits only; otherwise a blank one is taken from the challan number on saving.
+        if company.f57_mandatory:
+            f57 = (attrs.get("f57_no", getattr(self.instance, "f57_no", "")) or "").strip()
+            if not f57:
+                raise serializers.ValidationError({"f57_no": "Enter the F57 no. from the principal's challan."})
+            if not f57.isdigit():
+                raise serializers.ValidationError({"f57_no": "The F57 no. is a number: digits only."})
+            attrs["f57_no"] = f57
+        # Series set to "no back date": a new receipt can't be dated before the latest one in it.
+        series = attrs.get("series") if self.instance is None else self.instance.series
+        when = attrs.get("date") or getattr(self.instance, "date", None)
+        if series is not None and series.no_back_date and when:
+            later = JobWorkReceipt.objects.filter(series=series, date__gt=when).exclude(status=JobWorkReceipt.Status.CANCELLED)
+            if self.instance is not None:
+                later = later.exclude(pk=self.instance.pk)
+            last = later.order_by("-date").values_list("date", flat=True).first()
+            if last:
+                raise serializers.ValidationError(
+                    {"date": f"Series {series.code} doesn't allow back dates: the latest receipt is dated {last:%d-%m-%Y}."}
+                )
         return attrs
 
     @transaction.atomic
@@ -275,10 +385,14 @@ def _save_receipt_lines(receipt, lines):
     for n, data in enumerate(lines, start=1):
         gl = data["gate_line"]
         rate = Decimal(data.get("rate") or 0)
+        rejected = data.get("rejected_qty") or 0
+        needs_qc = gl.item.needs_inspection and data["received_qty"] > 0
         rows.append(JobWorkReceiptLine(
             receipt=receipt, line_no=n, gate_line=gl, item=gl.item, challan_qty=gl.challan_qty,
-            received_qty=data["received_qty"], rejected_qty=data.get("rejected_qty") or 0, rate=rate,
+            received_qty=data["received_qty"], rejected_qty=rejected, accepted_qty=data["received_qty"] - rejected, rate=rate,
             value=(data["received_qty"] * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+            receive_type=data.get("receive_type") or JobWorkReceiptLine.ReceiveType.NORMAL,
+            inspection=JobWorkReceiptLine.Inspection.PENDING if needs_qc else JobWorkReceiptLine.Inspection.OK,
             location=data["location"], rack=data.get("rack", ""),
         ))
     JobWorkReceiptLine.objects.bulk_create(rows)

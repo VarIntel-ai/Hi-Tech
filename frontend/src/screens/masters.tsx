@@ -1,5 +1,5 @@
-import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Transporter, Uom, Vehicle } from '../api/types'
-import { MasterScreen, useStates, type MasterConfig } from '../components/MasterScreen'
+import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
+import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
 import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
 import { AddressBox } from '../components/AddressBox'
@@ -82,12 +82,13 @@ const parties: MasterConfig<Party> = {
   endpoint: '/masters/parties/',
   perm: 'masters.party',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'GSTIN', render: (r) => r.gstin || <span className="text-text-soft-400">{r.registration_display}</span> },
-    { label: 'City', render: (r) => r.city },
-    { label: 'State', render: (r) => r.state_name },
-    { label: 'Credit days', render: (r) => r.credit_days, align: 'right' },
+    { key: 'code', label: 'Code', width: 110, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 260, filter: 'text', render: (r) => r.name },
+    { key: 'gstin', label: 'GSTIN', width: 170, filter: 'text', text: (r) => r.gstin || r.registration_display,
+      render: (r) => r.gstin || <span className="text-text-soft-400">{r.registration_display}</span> },
+    { key: 'city', label: 'City', width: 140, filter: 'text', render: (r) => r.city },
+    { key: 'state', label: 'State', width: 150, filter: 'text', render: (r) => r.state_name },
+    { key: 'credit_days', label: 'Credit days', width: 110, filter: 'number', render: (r) => r.credit_days, align: 'right' },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 20, section: 'Customer' },
@@ -112,28 +113,30 @@ const parties: MasterConfig<Party> = {
   extra: (form, set, error) => <AddressGrid rows={form.addresses ?? []} onChange={(addresses) => set({ addresses })} error={error} party={form} />,
 }
 
+const ITEM_TYPES = [
+  { value: 'FG', label: 'Finished goods' }, { value: 'SFG', label: 'Semi-finished' }, { value: 'RM', label: 'Raw material' },
+  { value: 'CON', label: 'Consumable' }, { value: 'SCR', label: 'Scrap' }, { value: 'SRV', label: 'Service' },
+]
+
 const items: MasterConfig<Item> = {
   title: 'Items',
   code: 'S1009',
   endpoint: '/masters/items/',
   perm: 'masters.item',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'Type', render: (r) => r.item_type_display },
-    { label: 'Unit', render: (r) => r.uom_code },
-    { label: 'HSN', render: (r) => r.hsn_code },
-    { label: 'Sale rate', render: (r) => money(r.sale_rate), align: 'right' },
+    { key: 'code', label: 'Code', width: 140, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 280, filter: 'text', render: (r) => r.name },
+    { key: 'type', label: 'Type', width: 140, filter: { options: ITEM_TYPES }, render: (r) => r.item_type_display },
+    { key: 'unit', label: 'Unit', width: 90, filter: 'text', render: (r) => r.uom_code },
+    { key: 'hsn', label: 'HSN', width: 110, filter: 'text', render: (r) => r.hsn_code },
+    { key: 'sale_rate', label: 'Sale rate', width: 120, filter: 'number', text: (r) => r.sale_rate, render: (r) => money(r.sale_rate), align: 'right' },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 30 },
     { name: 'name', label: 'Name', wide: true },
     {
       name: 'item_type', label: 'Type', type: 'select',
-      options: [
-        { value: 'FG', label: 'Finished goods' }, { value: 'SFG', label: 'Semi-finished' }, { value: 'RM', label: 'Raw material' },
-        { value: 'CON', label: 'Consumable' }, { value: 'SCR', label: 'Scrap' }, { value: 'SRV', label: 'Service' },
-      ],
+      options: ITEM_TYPES,
     },
     { name: 'uom', label: 'Unit', type: 'lookup', endpoint: '/masters/uoms/', display: code },
     { name: 'hsn', label: 'HSN / SAC', type: 'lookup', endpoint: '/masters/hsn/', display: (h: Hsn) => `${h.code} - ${h.description} (${h.current_rate ?? '?'}%)` },
@@ -144,9 +147,13 @@ const items: MasterConfig<Item> = {
     { name: 'is_stocked', label: 'Maintain stock', type: 'checkbox' },
     { name: 'reorder_level', label: 'Reorder level (home screen warns below this)', type: 'number', hint: '0 = no warning' },
     { name: 'needs_inspection', label: 'Production needs QC inspection', type: 'checkbox' },
+    { name: 'store_location', label: 'Store on receipt', type: 'lookup', endpoint: '/masters/locations/', display: (l: Location) => `${l.code} - ${l.name}`,
+      hint: 'Job work receipts put this item here by default' },
+    { name: 'store_rack', label: 'Rack on receipt', type: 'lookup', endpoint: '/masters/racks/', display: (r: Rack) => `${r.location_code} / ${r.code}`,
+      hint: 'A rack of that store' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null },
+  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null },
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {
@@ -186,10 +193,11 @@ const hsn: MasterConfig<Hsn> = {
   endpoint: '/masters/hsn/',
   perm: 'masters.hsn',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Description', render: (r) => r.description },
-    { label: 'Kind', render: (r) => (r.is_service ? 'SAC (service)' : 'HSN (goods)') },
-    { label: 'GST % today', render: (r) => (r.current_rate ? `${Number(r.current_rate)}%` : '—'), align: 'right' },
+    { key: 'code', label: 'Code', width: 110, filter: 'text', render: (r) => r.code },
+    { key: 'description', label: 'Description', width: 360, filter: 'text', render: (r) => r.description },
+    { key: 'service', label: 'Kind', width: 130, filter: { options: [{ value: 'no', label: 'HSN (goods)' }, { value: 'yes', label: 'SAC (service)' }] },
+      render: (r) => (r.is_service ? 'SAC (service)' : 'HSN (goods)') },
+    { key: 'rate', label: 'GST % today', width: 110, text: (r) => r.current_rate ?? '', render: (r) => (r.current_rate ? `${Number(r.current_rate)}%` : '—'), align: 'right' },
   ],
   fields: [
     { name: 'code', label: 'HSN / SAC code', maxLength: 8, hint: '4, 6 or 8 digits' },
@@ -206,12 +214,12 @@ const rateList: MasterConfig<any> = {
   endpoint: '/masters/party-items/',
   perm: 'masters.partyitem',
   columns: [
-    { label: 'Customer', render: (r) => r.party_name },
-    { label: 'Item', render: (r) => `${r.item_code} - ${r.item_name}` },
-    { label: 'Customer part no.', render: (r) => r.customer_item_code },
-    { label: 'Rate', render: (r) => money(r.rate), align: 'right' },
-    { label: 'Disc. %', render: (r) => Number(r.discount_pct), align: 'right' },
-    { label: 'Valid from', render: (r) => date(r.valid_from) },
+    { key: 'customer', label: 'Customer', width: 240, filter: 'text', render: (r) => r.party_name },
+    { key: 'item', label: 'Item', width: 280, filter: 'text', render: (r) => `${r.item_code} - ${r.item_name}` },
+    { key: 'part_no', label: 'Customer part no.', width: 150, filter: 'text', render: (r) => r.customer_item_code },
+    { key: 'rate', label: 'Rate', width: 110, filter: 'number', text: (r) => r.rate, render: (r) => money(r.rate), align: 'right' },
+    { key: 'discount', label: 'Disc. %', width: 90, filter: 'number', render: (r) => Number(r.discount_pct), align: 'right' },
+    { key: 'valid_from', label: 'Valid from', width: 120, filter: 'date', render: (r) => date(r.valid_from) },
   ],
   fields: [
     { name: 'party', label: 'Customer', type: 'lookup', endpoint: '/masters/parties/', display: code, wide: true },
@@ -234,10 +242,10 @@ const uoms: MasterConfig<Uom> = {
   endpoint: '/masters/uoms/',
   perm: 'masters.uom',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'GST UQC', render: (r) => r.gst_uqc },
-    { label: 'Decimals', render: (r) => r.decimals, align: 'right' },
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 220, filter: 'text', render: (r) => r.name },
+    { key: 'uqc', label: 'GST UQC', width: 110, filter: { options: GST_UQC }, render: (r) => r.gst_uqc },
+    { key: 'decimals', label: 'Decimals', width: 100, filter: 'number', render: (r) => r.decimals, align: 'right' },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 10 },
@@ -254,12 +262,13 @@ const plants: MasterConfig<Plant> = {
   endpoint: '/masters/plants/',
   perm: 'masters.plant',
   columns: [
-    { label: 'Code', render: (r) => r.code, strong: true },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'City', render: (r) => r.city },
-    { label: 'State', render: (r) => r.state_name },
-    { label: 'GSTIN', render: (r) => r.gstin ? <span className="font-mono text-paragraph-xs">{r.gstin}</span> : <span className="text-text-soft-400">Company's</span> },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code, strong: true },
+    { key: 'name', label: 'Name', width: 240, filter: 'text', render: (r) => r.name },
+    { key: 'city', label: 'City', width: 140, filter: 'text', render: (r) => r.city },
+    { key: 'state', label: 'State', width: 150, filter: 'text', render: (r) => r.state_name },
+    { key: 'gstin', label: 'GSTIN', width: 170, filter: 'text', text: (r) => r.gstin || "Company's",
+      render: (r) => r.gstin ? <span className="font-mono text-paragraph-xs">{r.gstin}</span> : <span className="text-text-soft-400">Company's</span> },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 10, section: 'Plant' },
@@ -284,10 +293,11 @@ const locations: MasterConfig<Location> = {
   endpoint: '/masters/locations/',
   perm: 'masters.location',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'Plant', render: (r) => r.plant_code || <span className="text-text-soft-400">Registered office</span> },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 240, filter: 'text', render: (r) => r.name },
+    { key: 'plant', label: 'Plant', width: 150, filter: 'text', text: (r) => r.plant_code || 'Registered office',
+      render: (r) => r.plant_code || <span className="text-text-soft-400">Registered office</span> },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 10 },
@@ -303,17 +313,42 @@ const locations: MasterConfig<Location> = {
   blank: { is_active: true, plant: null },
 }
 
+const racks: MasterConfig<Rack> = {
+  title: 'Rack Master',
+  code: 'S1003R',
+  endpoint: '/masters/racks/',
+  perm: 'masters.rack',
+  columns: [
+    { key: 'store', label: 'Store', width: 110, render: (r) => r.location_code },
+    { key: 'code', label: 'Rack', width: 120, render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 260, render: (r) => r.name },
+    { key: 'active', label: 'Active', width: 90, render: (r) => (r.is_active ? 'Yes' : 'No') },
+  ],
+  fields: [
+    { name: 'location', label: 'Store', type: 'lookup', endpoint: '/masters/locations/', display: (l: Location) => `${l.code} - ${l.name}`,
+      hint: 'Once a store has racks, receipts into it must pick one' },
+    { name: 'code', label: 'Rack code', maxLength: 20 },
+    { name: 'name', label: 'Name' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' },
+  ],
+  blank: { is_active: true, location: null, name: '' },
+}
+
+// Ledgers the program posts to by itself (accounts.models.LedgerAccount.SystemKey).
+const SYSTEM_KEYS = ['SALES', 'SALES_RETURN', 'OUTPUT_CGST', 'OUTPUT_SGST', 'OUTPUT_IGST', 'OUTPUT_CESS', 'TCS_PAYABLE', 'FREIGHT', 'ROUND_OFF', 'CASH',
+  'PURCHASE', 'PURCHASE_IGST', 'INPUT_CGST', 'INPUT_SGST', 'INPUT_IGST', 'INPUT_CESS', 'FREIGHT_INWARD', 'TDS_PAYABLE', 'TCS_RECEIVABLE']
+
 const ledgers: MasterConfig<any> = {
   title: 'Ledger accounts',
   code: 'S1014L',
   endpoint: '/accounts/ledgers/',
   perm: 'accounts.ledgeraccount',
   columns: [
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'Group', render: (r) => r.group_name },
-    { label: 'System', render: (r) => r.system_key || '' },
-    { label: 'Opening (Dr +)', render: (r) => money(r.opening_balance), align: 'right' },
+    { key: 'code', label: 'Code', width: 110, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 260, filter: 'text', render: (r) => r.name },
+    { key: 'group', label: 'Group', width: 200, filter: 'text', render: (r) => r.group_name },
+    { key: 'system', label: 'System', width: 130, filter: { options: SYSTEM_KEYS.map((k) => ({ value: k, label: k })) }, render: (r) => r.system_key || '' },
+    { key: 'opening', label: 'Opening (Dr +)', width: 140, filter: 'number', text: (r) => r.opening_balance, render: (r) => money(r.opening_balance), align: 'right' },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 20 },
@@ -350,12 +385,12 @@ const series: MasterConfig<NumberSeries> = {
   perm: 'core.numberseries',
   paginated: false,
   columns: [
-    { label: 'Document', render: (r) => r.doc_type_display },
-    { label: 'Code', render: (r) => r.code },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'Year', render: (r) => r.financial_year_name },
-    { label: 'Next number', render: (r) => <code className="font-mono text-paragraph-xs">{r.preview}</code> },
-    { label: 'Default', render: (r) => (r.is_default ? 'Yes' : '') },
+    { key: 'document', label: 'Document', width: 190, filter: { options: DOC_TYPES }, render: (r) => r.doc_type_display },
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 200, filter: 'text', render: (r) => r.name },
+    { key: 'year', label: 'Year', width: 100, filter: 'text', render: (r) => r.financial_year_name },
+    { key: 'next', label: 'Next number', width: 150, text: (r) => r.preview, render: (r) => <code className="font-mono text-paragraph-xs">{r.preview}</code> },
+    { key: 'default', label: 'Default', width: 90, filter: YES_NO, render: (r) => (r.is_default ? 'Yes' : '') },
   ],
   fields: [
     { name: 'doc_type', label: 'Document type', type: 'select', options: DOC_TYPES, readOnlyOnEdit: true },
@@ -367,6 +402,7 @@ const series: MasterConfig<NumberSeries> = {
     { name: 'padding', label: 'Digits', type: 'number' },
     { name: 'gstin', label: 'Only for GSTIN', maxLength: 15, hint: "Empty = any. Set it when a plant has its own GSTIN: GST wants a separate number run per GSTIN" },
     { name: 'is_default', label: 'Default for this document type', type: 'checkbox' },
+    { name: 'no_back_date', label: "No back dates: a new document can't be dated before the latest one", type: 'checkbox' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
   blank: { gstin: '', doc_type: 'SI', next_number: 1, padding: 4, is_default: false, is_active: true, prefix: '', financial_year: null },
@@ -379,11 +415,11 @@ const years: MasterConfig<any> = {
   perm: 'core.financialyear',
   paginated: false,
   columns: [
-    { label: 'Year', render: (r) => r.name },
-    { label: 'From', render: (r) => date(r.start_date) },
-    { label: 'To', render: (r) => date(r.end_date) },
-    { label: 'Locked up to', render: (r) => date(r.locked_until) || '—' },
-    { label: 'Closed', render: (r) => (r.is_closed ? 'Yes' : 'No') },
+    { key: 'name', label: 'Year', width: 110, filter: 'text', render: (r) => r.name },
+    { key: 'start', label: 'From', width: 120, filter: 'date', render: (r) => date(r.start_date) },
+    { key: 'end', label: 'To', width: 120, filter: 'date', render: (r) => date(r.end_date) },
+    { key: 'locked', label: 'Locked up to', width: 130, filter: 'date', render: (r) => date(r.locked_until) || '—' },
+    { key: 'closed', label: 'Closed', width: 90, filter: YES_NO, render: (r) => (r.is_closed ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'name', label: 'Name', hint: 'e.g. 2027-28', maxLength: 9 },
@@ -401,6 +437,7 @@ export const HsnScreen = () => <MasterScreen config={hsn} />
 export const RateListScreen = () => <MasterScreen config={rateList} />
 export const UomScreen = () => <MasterScreen config={uoms} />
 export const LocationScreen = () => <MasterScreen config={locations} />
+export const RackScreen = () => <MasterScreen config={racks} />
 export const PlantScreen = () => <MasterScreen config={plants} />
 
 const transporters: MasterConfig<Transporter> = {
@@ -409,11 +446,12 @@ const transporters: MasterConfig<Transporter> = {
   endpoint: '/masters/transporters/',
   perm: 'masters.transporter',
   columns: [
-    { label: 'Code', render: (r) => r.code, strong: true },
-    { label: 'Name', render: (r) => r.name },
-    { label: 'GSTIN / ID', render: (r) => <span className="font-mono text-paragraph-xs">{r.transporter_id}</span> },
-    { label: 'Phone', render: (r) => r.phone },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code, strong: true },
+    { key: 'name', label: 'Name', width: 240, filter: 'text', render: (r) => r.name },
+    { key: 'transporter_id', label: 'GSTIN / ID', width: 170, filter: 'text', text: (r) => r.transporter_id,
+      render: (r) => <span className="font-mono text-paragraph-xs">{r.transporter_id}</span> },
+    { key: 'phone', label: 'Phone', width: 130, filter: 'text', render: (r) => r.phone },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'code', label: 'Code', maxLength: 10 },
@@ -431,12 +469,15 @@ const vehicles: MasterConfig<Vehicle> = {
   endpoint: '/masters/vehicles/',
   perm: 'masters.vehicle',
   columns: [
-    { label: 'Vehicle no.', render: (r) => <span className="font-mono">{r.vehicle_no}</span>, strong: true },
-    { label: 'Transporter', render: (r) => r.transporter_name || <span className="text-text-soft-400">Own vehicle</span> },
-    { label: 'Transporter GSTIN / ID', render: (r) => <span className="font-mono text-paragraph-xs">{r.transporter_gstin}</span> },
-    { label: 'Driver', render: (r) => [r.driver_name, r.driver_mobile].filter(Boolean).join(' · ') },
-    { label: 'Type', render: (r) => (r.vehicle_type === 'O' ? 'Over dimensional' : 'Regular') },
-    { label: 'Active', render: (r) => (r.is_active ? 'Yes' : 'No') },
+    { key: 'vehicle_no', label: 'Vehicle no.', width: 140, filter: 'text', text: (r) => r.vehicle_no, render: (r) => <span className="font-mono">{r.vehicle_no}</span>, strong: true },
+    { key: 'transporter', label: 'Transporter', width: 220, filter: 'text', text: (r) => r.transporter_name || 'Own vehicle',
+      render: (r) => r.transporter_name || <span className="text-text-soft-400">Own vehicle</span> },
+    { key: 'transporter_id', label: 'Transporter GSTIN / ID', width: 180, filter: 'text', text: (r) => r.transporter_gstin,
+      render: (r) => <span className="font-mono text-paragraph-xs">{r.transporter_gstin}</span> },
+    { key: 'driver', label: 'Driver', width: 200, filter: 'text', render: (r) => [r.driver_name, r.driver_mobile].filter(Boolean).join(' · ') },
+    { key: 'type', label: 'Type', width: 140, filter: { options: [{ value: 'R', label: 'Regular' }, { value: 'O', label: 'Over dimensional' }] },
+      render: (r) => (r.vehicle_type === 'O' ? 'Over dimensional' : 'Regular') },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
   ],
   fields: [
     { name: 'vehicle_no', label: 'Vehicle no.', maxLength: 15, hint: 'e.g. HR55AB1234. On a bill, typing the last digits finds it' },

@@ -1035,6 +1035,13 @@
   html.glass-nav:root .app-card [class*="border-stroke-soft-200"] { border-color: rgba(14, 66, 71, 0.08); }
   html.glass-nav:root .app-card label.group\/input-wrapper, html.glass-nav:root .app-card .group\/input-wrapper { background: rgba(255, 255, 255, 0.82); }
   html.glass-nav.dark:root .app-card .group\/input-wrapper { background: rgba(255, 255, 255, 0.04); }
+  /* list grids: the filter row and the boxes in it are frosted like the rest of the card; rows show the glass through */
+  html.glass-nav:root .app-card .grid-filter-row { background: rgba(255, 255, 255, 0.45); }
+  html.glass-nav.dark:root .app-card .grid-filter-row { background: rgba(255, 255, 255, 0.03); }
+  html.glass-nav:root .app-card .grid-filter-row :is(input, select, [class*="bg-bg-white-0"]) { background: rgba(255, 255, 255, 0.78); }
+  html.glass-nav.dark:root .app-card .grid-filter-row :is(input, select, [class*="bg-bg-white-0"]) { background: rgba(255, 255, 255, 0.05); }
+  html.glass-nav:root .app-card .grid-head { background: #2b7a75; }
+  html.glass-nav:root .app-card :is(form, div) > .relative > input[aria-label="Search"], html.glass-nav:root .app-card label > select { background: rgba(255, 255, 255, 0.78); }
   /* inside the glass menu: frosted pieces instead of solid grey, a teal highlight that matches the theme, softer lines */
   html.glass-nav:root .app-sidebar { --glass-ink: #0e6f6a; --glass-tint: rgba(14, 111, 106, 0.1); --glass-line: rgba(14, 66, 71, 0.08); --glass-fill: rgba(255, 255, 255, 0.45); }
   html.glass-nav.dark:root .app-sidebar { --glass-ink: #8fd3cc; --glass-tint: rgba(127, 200, 194, 0.13); --glass-line: rgba(255, 255, 255, 0.07); --glass-fill: rgba(255, 255, 255, 0.05); }
@@ -1056,6 +1063,30 @@
   html.glass-nav:root .side-avatar { color: var(--glass-ink); background: var(--glass-tint); }
   html.glass-nav:root .side-search:focus-visible, html.glass-nav:root .side-item:focus-visible, html.glass-nav:root .side-group:focus-visible,
   html.glass-nav:root .side-leaf:focus-visible, html.glass-nav:root .side-module:focus-visible { outline-color: var(--glass-ink); }
+  /* the header's search box and unit picker: frosted like the menu, a little firmer than it so they still read as fields */
+  html.glass-nav:root .app-header { --glass-ink: #0e6f6a; --glass-line: rgba(255, 255, 255, 0.75); --glass-fill: rgba(255, 255, 255, 0.5); --glass-hover: rgba(255, 255, 255, 0.68); }
+  html.glass-nav.dark:root .app-header { --glass-ink: #8fd3cc; --glass-line: rgba(255, 255, 255, 0.08); --glass-fill: rgba(255, 255, 255, 0.05); --glass-hover: rgba(255, 255, 255, 0.09); }
+  html.glass-nav:root .head-search, html.glass-nav:root .unit-pick {
+    background: var(--glass-fill); backdrop-filter: blur(16px) saturate(1.3); --tw-ring-color: var(--glass-line); box-shadow: inset 0 0 0 1px var(--glass-line);
+  }
+  html.glass-nav:root .head-search:focus-within { background: var(--glass-hover); box-shadow: inset 0 0 0 1px var(--glass-ink), 0 4px 18px -8px rgba(14, 66, 71, 0.25); }
+  html.glass-nav:root .unit-pick:hover:not(:disabled), html.glass-nav:root .unit-pick[data-state='open'] { background: var(--glass-hover); }
+  html.glass-nav:root .unit-pick:disabled:hover { background: var(--glass-fill); }
+  html.glass-nav:root .head-kbd { background: var(--glass-fill); --tw-ring-color: var(--glass-line); box-shadow: inset 0 0 0 1px var(--glass-line); }
+  /* icon buttons in the header and the profile button at the foot of the menu: a frosted hover, not a grey block */
+  html.glass-nav:root .chrome-btn:hover { background: var(--glass-fill); }
+  html.glass-nav:root .rail-btn:hover, html.glass-nav:root .rail-btn.is-on { background: var(--glass-fill); }
+  html.glass-nav:root .rail-btn.is-on { color: var(--glass-ink); }
+  /* drop-down panels opened from the header and menu (search results, units, profile): frosted, firmer so lists stay easy to read */
+  html.glass-nav:root .glass-pop {
+    background: rgba(255, 255, 255, 0.84); backdrop-filter: blur(28px) saturate(1.4); --tw-ring-color: rgba(255, 255, 255, 0.8);
+    box-shadow: 0 16px 40px -16px rgba(14, 66, 71, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.8);
+  }
+  html.glass-nav.dark:root .glass-pop { background: rgba(14, 26, 28, 0.84); --tw-ring-color: rgba(255, 255, 255, 0.07); box-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
+  html.glass-nav:root .glass-pop [class*='hover:bg-bg-weak-50']:hover, html.glass-nav:root .glass-pop [class~='bg-bg-weak-50'],
+  html.glass-nav:root .glass-pop [role='menuitem'][data-highlighted] { background: rgba(14, 111, 106, 0.08); }
+  html.glass-nav.dark:root .glass-pop [class*='hover:bg-bg-weak-50']:hover, html.glass-nav.dark:root .glass-pop [class~='bg-bg-weak-50'],
+  html.glass-nav.dark:root .glass-pop [role='menuitem'][data-highlighted] { background: rgba(127, 200, 194, 0.1); }
 }
 
 /* the slim strip left when the menu is hidden */
@@ -2336,3 +2367,37 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
 .tray-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 2px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; line-height: 1; color: #fff; background: var(--warning-base, #f59e0b); font-variant-numeric: tabular-nums; animation: tray-count-pop .35s cubic-bezier(.3,1.6,.5,1) both; }
 @keyframes tray-count-pop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tray-count { animation: none; } }
+
+/* A saved record shown to read (before Edit): it reads like a document, not a locked form.
+   Labels small and grey, values in full-strength text, no boxes, arrows, empty choices or typing hints. */
+.read-view { --rv-ink: var(--text-strong-950); }
+.read-view label, .read-view .text-label-sm { color: var(--text-sub-600); font-size: 12px; font-weight: 500; }
+.read-view :is(input, textarea, select, button):disabled { color: var(--rv-ink); -webkit-text-fill-color: var(--rv-ink); opacity: 1; cursor: text; font-size: 14px; font-weight: 500; }
+.read-view :is(input, textarea)::placeholder { color: transparent; -webkit-text-fill-color: transparent; }
+.read-view [class*="text-text-disabled"], .read-view [data-placeholder] { color: var(--rv-ink) !important; }
+/* the boxes around values go away; the value lines up under its label */
+.read-view :is(div, label, button):has(> :is(input, textarea, select):disabled),
+.read-view :is(div, label):has(> :is(div, label) > :is(input, textarea):disabled),
+.read-view button[role="combobox"]:disabled {
+  background: transparent !important; box-shadow: none !important; border-color: transparent !important; padding-left: 0 !important; padding-right: 0 !important; min-height: 0; height: auto;
+}
+.read-view :is(div, label, button):has(> :is(input, textarea, select):disabled)::before,
+.read-view :is(div, label):has(> :is(div, label) > :is(input, textarea):disabled)::before,
+.read-view button[role="combobox"]:disabled::before { display: none; }
+.read-view :is(input, textarea):disabled { padding-left: 0; padding-right: 0; height: 24px; background: transparent; }
+.read-view input[type="date"]::-webkit-calendar-picker-indicator, .read-view input[type="datetime-local"]::-webkit-calendar-picker-indicator { display: none; }
+.read-view button[role="combobox"]:disabled svg, .read-view :is(div, label):has(> :is(input, textarea):disabled) > svg,
+.read-view :is(div, label):has(> :is(div, label) > :is(input, textarea):disabled) svg { display: none; }
+.read-view :is(input, textarea):disabled { text-align: left; }
+.read-view div:has(> button[role="checkbox"][data-state="unchecked"]) { display: none; }
+.read-view button[role="checkbox"][data-state="checked"] { opacity: 1; }
+.read-view div:has(> button[role="checkbox"][data-state="checked"]) label { color: var(--rv-ink); font-size: 14px; }
+/* choices (entry type, delivery mode): only the chosen one, as plain text */
+.read-view [role="radiogroup"] label:not(:has(input:checked)), .read-view label:has(> input[type="radio"]:not(:checked)) { display: none; }
+.read-view label:has(> input[type="radio"]:checked) { background: transparent; box-shadow: none; padding: 0; opacity: 1; color: var(--rv-ink); font-size: 14px; font-weight: 500; --tw-ring-shadow: 0 0 #0000; }
+.read-view input[type="radio"] { display: none; }
+/* tick boxes that are off say nothing; ones that are on read as a plain line */
+.read-view label:has(> input[type="checkbox"]:disabled:not(:checked)) { display: none; }
+.read-view label:has(> input[type="checkbox"]:checked) { opacity: 1; color: var(--rv-ink); }
+/* typing hints under fields are for filling in, not reading */
+.read-view .flex-col > span.text-paragraph-xs.text-text-sub-600 { display: none; }

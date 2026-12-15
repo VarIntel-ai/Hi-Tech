@@ -169,6 +169,26 @@ class Location(CompanyModel):
         return f"{self.code} - {self.name}"
 
 
+class Rack(CompanyModel):
+    """A rack or bin inside a store (legacy RACK). When a store has racks, receipts into it must name one of them."""
+
+    location = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="racks")
+    code = models.CharField(max_length=20)
+    name = models.CharField(max_length=60, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["location__code", "code"]
+        unique_together = [("location", "code")]
+
+    def __str__(self):
+        return f"{self.location.code}/{self.code}"
+
+    def clean(self):
+        if self.location_id and self.company_id and self.location.company_id != self.company_id:
+            raise ValidationError({"location": "The store belongs to another company."})
+
+
 class Item(CompanyModel):
     class ItemType(models.TextChoices):
         FINISHED = "FG", "Finished goods"
@@ -194,6 +214,11 @@ class Item(CompanyModel):
         help_text="The home screen warns when total stock falls below this quantity; 0 = no warning",
     )
     needs_inspection = models.BooleanField(default=False, help_text="Production or purchase receipts of this item wait in the QC store until inspected")
+    # Where this item is put away when it arrives (legacy JITEM.L_CODE / RACK_CODE); receipts start from these.
+    store_location = models.ForeignKey(Location, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                       help_text="Store a receipt of this item goes to by default")
+    store_rack = models.ForeignKey(Rack, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                   help_text="Rack in that store, by default")
     is_active = models.BooleanField(default=True)
 
     class Meta:

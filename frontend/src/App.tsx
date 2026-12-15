@@ -12,6 +12,7 @@ import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './scr
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
+import { CompanyRules } from './screens/admin/Rules'
 import { BrandingScreen } from './screens/admin/Branding'
 import { Favourites } from './screens/admin/Favourites'
 import { Landing } from './screens/home/Landing'
@@ -19,11 +20,12 @@ import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
 import { ManagementDashboard, isManagement } from './screens/management/Management'
+import { JobWorkBoardPage } from './screens/management/JobWorkBoard'
 import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -66,6 +68,7 @@ export default function App() {
       <Route path="/apps" element={<Launcher />} />
       <Route path="/apps/:key" element={<AppPreview />} />
       <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
+      <Route path="/management/job-work" element={isManagement(user, can) ? <JobWorkBoardPage /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
         <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
@@ -74,6 +77,7 @@ export default function App() {
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />
         <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/racks" element={<RackScreen />} />
         <Route path="masters/plants" element={<PlantScreen />} />
         <Route path="masters/transporters" element={<TransporterScreen />} />
         <Route path="masters/vehicles" element={<VehicleScreen />} />
@@ -169,6 +173,7 @@ export default function App() {
         <Route path="reports/stock" element={<StockSummary />} />
         <Route path="reports/gstr1" element={<Gstr1Report />} />
         <Route path="admin/company" element={<CompanySettings />} />
+        <Route path="admin/settings" element={<CompanyRules />} />
         <Route path="admin/series" element={<SeriesScreen />} />
         <Route path="admin/users" element={<UsersScreen />} />
         <Route path="admin/years" element={<YearsScreen />} />

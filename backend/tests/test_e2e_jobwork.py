@@ -60,8 +60,7 @@ class EndToEndJobWork(TestCase):
             "lines": [{"gate_line": entry.data["lines"][0]["id"], "received_qty": qty, "rejected_qty": rejected, "rate": rate,
                        "location": self.jws.pk}]}, format="json")
         self.assertEqual(rec.status_code, 201, rec.data)
-        res = self.client.post(f"/api/gate/job-work-receipts/{rec.data['id']}/authorise/")
-        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(rec.data["status"], "A")  # every item arrived in full, so it is authorised on saving
         return rec.data
 
     def _invoice(self, qty, date="2026-06-20", expect=201, **extra):

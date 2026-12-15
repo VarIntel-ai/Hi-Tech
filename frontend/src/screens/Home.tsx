@@ -6,7 +6,7 @@ import type { AuditEntry, Company } from '../api/types'
 import { useSession } from '../auth/session'
 import { useStates } from '../components/MasterScreen'
 import {
-  Button, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, Notice, PageHeader, Select, Table, Td, TextArea, TextInput, Th, Tr,
+  Button, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, Notice, PageHeader, Select, Table, Td, TextArea, TextInput, Th, Tr,
   useDebounced,
 } from '../components/ui'
 import { dateTime } from '../format'
@@ -83,11 +83,6 @@ export function CompanySettings() {
             <Field label="Invoice terms & conditions" full>
               <TextArea rows={3} value={form.invoice_terms ?? ''} onChange={(v) => set({ invoice_terms: v })} />
             </Field>
-            <div className="col-span-full flex flex-col gap-1">
-              <Checkbox label="E-invoicing applies (queue IRN for B2B, SEZ and export invoices)" checked={Boolean(form.einvoice_enabled)} onChange={(v) => set({ einvoice_enabled: v })} />
-              <Checkbox label="Round invoice totals to the nearest rupee" checked={Boolean(form.round_off_invoice)} onChange={(v) => set({ round_off_invoice: v })} />
-              <Checkbox label="Allow invoicing without enough stock" checked={Boolean(form.allow_negative_stock)} onChange={(v) => set({ allow_negative_stock: v })} />
-            </div>
           </FormGrid>
         </Card>
       </fieldset>

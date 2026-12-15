@@ -154,6 +154,11 @@ class PurchaseOrderLine(LineAmounts):
     def __str__(self):
         return f"{self.order.number}/{self.line_no}"
 
+    @property
+    def is_open_ended(self):
+        """Open order line (legacy PODATA.O_QTY 0): no quantity limit, received against until the order is closed."""
+        return self.qty == 0
+
     def received_qty(self, exclude_receipt=None):
         """Accepted quantity on receipts that are not cancelled (drafts count, to stop over-receiving)."""
         qs = self.receipt_lines.exclude(receipt__status=MaterialReceipt.Status.CANCELLED)

@@ -1,14 +1,15 @@
 import {
-  RiAddLine, RiCheckLine, RiKey2Line, RiLockPasswordLine, RiRefreshLine, RiSearchLine, RiShieldUserLine, RiUserForbidLine,
+  RiAddLine, RiCheckLine, RiKey2Line, RiLockPasswordLine, RiRefreshLine, RiShieldUserLine, RiUserForbidLine,
   RiUserFollowLine, RiUserSettingsLine,
 } from '@remixicon/react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState, type ReactNode } from 'react'
-import { api, qs } from '../../api/client'
+import { api, qs, type Page } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import {
-  Button, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, HintText, Modal, Notice, PageHeader, Select, StatusBadge,
-  Table, Td, TextInput, Th, Tr, cn, useDebounced,
+  Button, Card, Checkbox, ErrorBanner, Field, fieldError, HintText, Modal, Notice, PageHeader, Select, StatusBadge,
+  TextInput, cn,
 } from '../../components/ui'
 import { dateTime } from '../../format'
 
@@ -39,29 +40,71 @@ function suggestPassword() {
   return `${chunk()}-${chunk()}-${10 + rnd(90)}`
 }
 
+const userStatus = (u: ManagedUser) => (!u.is_active ? 'switched off' : u.must_change_password ? 'temporary password' : 'active')
+const ACTIVE_OPTIONS = [{ value: 'yes', label: 'Active' }, { value: 'no', label: 'Switched off' }]
+
+// The users list's columns; the server knows the same keys (UserViewSet.grid_columns).
+const USER_COLUMNS: GridColumn<ManagedUser>[] = [
+  { key: 'person', label: 'Person', width: 300, fixed: true, filter: 'text', text: (u) => `${fullName(u)} (${u.username})`,
+    cell: (u) => (
+      <span className="flex items-center gap-2" title={[u.username, u.role_tag, u.designation].filter(Boolean).join(' · ')}>
+        <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-medium ring-1 ring-inset',
+          u.is_active ? 'bg-primary-alpha-10 text-primary-base ring-primary-alpha-16' : 'bg-bg-weak-50 text-text-soft-400 ring-stroke-soft-200')}>
+          {initials(fullName(u))}
+        </span>
+        <span className="truncate"><span className="font-medium">{fullName(u)}</span>{' '}
+          <span className="text-text-sub-600">· {[u.username, u.role_tag, u.designation].filter(Boolean).join(' · ')}</span></span>
+      </span>
+    ) },
+  { key: 'roles', label: 'Roles', width: 280, filter: 'text', sortable: false,
+    text: (u) => [...(u.is_superuser ? ['Super administrator'] : []), ...u.role_names, ...(u.manager_right ? ['Manager right'] : [])].join(', '),
+    cell: (u) => (
+      <span className="flex gap-1 truncate">
+        {u.is_superuser && <span className="rounded-md bg-feature-lighter px-1.5 py-0.5 text-label-xs text-feature-base">Super administrator</span>}
+        {u.role_names.map((r) => <span key={r} className="rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{r}</span>)}
+        {u.manager_right && <span className="rounded-md bg-primary-alpha-10 px-1.5 py-0.5 text-label-xs text-primary-base">Manager right</span>}
+      </span>
+    ) },
+  { key: 'last_login', label: 'Last sign-in', width: 150, filter: 'date', text: (u) => (u.last_login ? dateTime(u.last_login) : 'Never'),
+    cell: (u) => <span className="text-text-sub-600">{u.last_login ? dateTime(u.last_login) : 'Never'}</span> },
+  { key: 'status', label: 'Status', width: 160, filter: { options: ACTIVE_OPTIONS }, text: userStatus,
+    cell: (u) => <StatusBadge status={!u.is_active ? 'X' : u.must_change_password ? 'D' : 'P'} label={userStatus(u)} /> },
+]
+
 export function UsersScreen() {
   const { can, user: me } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('true')
-  const [role, setRole] = useState('')
   const [editing, setEditing] = useState<ManagedUser | 'new' | null>(null)
   const [resetting, setResetting] = useState<ManagedUser | null>(null)
   const [given, setGiven] = useState<{ name: string; username: string; password: string } | null>(null)
-  const debounced = useDebounced(search, 250)
+  const mayEdit = (u: ManagedUser) => can('auth.change_user') && !(u.is_superuser && !me?.is_superuser)
+  // The reset button is a real action in its row; a click on it does not open the person.
+  const columns: GridColumn<ManagedUser>[] = [...USER_COLUMNS, {
+    key: 'reset', label: 'Password', width: 160, align: 'right', text: () => '',
+    cell: (u) => (mayEdit(u) && u.is_active && u.id !== me?.id
+      ? <span onClick={(e) => e.stopPropagation()}><Button size="xsmall" icon={RiKey2Line} onClick={() => setResetting(u)}>Reset password</Button></span>
+      : null),
+  }]
+  const grid = useGrid(columns, { status: 'true', role: '' })
+  const { f, page, size } = grid
+  const { status, role } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<ManagedUser>>(`/users/${qs({ ...grid.params, status: undefined, is_active: status, role, page: p, page_size: n })}`)
   const users = useQuery({
-    queryKey: ['/users', debounced, status, role],
-    queryFn: () => api<ManagedUser[]>(`/users/${qs({ search: debounced, is_active: status, role })}`),
+    queryKey: ['/users', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
   })
+  // Everyone, for "copy rights from" in the dialog (the grid shows one page).
+  const everyone = useQuery({ queryKey: ['/users', 'all'], queryFn: () => api<ManagedUser[]>('/users/'), enabled: Boolean(editing) })
   const roles = useQuery({ queryKey: ['/users/roles'], queryFn: () => api<Role[]>('/users/roles/') })
-  const rows = users.data ?? []
+  const roleOptions = (roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))
+  const actions: GridAction[] = can('auth.add_user') ? [{ label: 'New user', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => setEditing('new') }] : []
 
   return (
     <div>
       <PageHeader title="Users & roles" code="S9002" icon={RiUserSettingsLine}
-        description="Who can sign in, what each person may do, and their passwords. Switch people off when they leave; their entries stay in the records.">
-        {can('auth.add_user') && <Button tone="primary" icon={RiAddLine} onClick={() => setEditing('new')}>New user</Button>}
-      </PageHeader>
-      <ErrorBanner error={users.error ?? roles.error} />
+        description="Who can sign in, what each person may do, and their passwords. Switch people off when they leave; their entries stay in the records." />
+      <ErrorBanner error={roles.error} />
       {given && (
         <Notice tone="success" className="mb-4">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -73,62 +116,22 @@ export function UsersScreen() {
           </div>
         </Notice>
       )}
-      <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
-        <Card flush>
-          <FilterBar>
-            <TextInput icon={RiSearchLine} className="w-64" placeholder="Name, username, email" aria-label="Search" value={search} onChange={setSearch} />
-            <Select aria-label="Status" className="w-40" value={status} onChange={setStatus} placeholder="Everyone"
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <DataGrid listKey="users" title="Users" grid={grid} fetchPage={fetchPage} data={users.data} loading={users.isFetching} error={users.error}
+          rowKey={(u) => u.id} onOpen={(u) => { if (mayEdit(u)) setEditing(u) }} actions={actions} noun="users" onRefresh={() => void users.refetch()}
+          empty="No users match."
+          summary={<>{status === 'true' ? 'Active' : status === 'false' ? 'Switched off' : 'Everyone'}
+            {role && <> · <b className="font-medium text-text-strong-950">{roleOptions.find((r) => r.value === role)?.label ?? 'role'}</b></>}</>}
+          toolbar={<>
+            <Select aria-label="Status" className="w-40" value={f.draft.status} onChange={(v) => f.apply({ status: v })} placeholder="Everyone"
               options={[{ value: 'true', label: 'Active' }, { value: 'false', label: 'Switched off' }]} />
-            <Select aria-label="Role" className="w-48" value={role} onChange={setRole} placeholder="All roles"
-              options={(roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))} />
-          </FilterBar>
-          <div className="p-2">
-            <Table>
-              <thead><tr><Th>Person</Th><Th>Roles</Th><Th>Last sign-in</Th><Th>Status</Th><Th /></tr></thead>
-              <tbody>
-                {rows.map((u) => (
-                  <Tr key={u.id} onClick={can('auth.change_user') && !(u.is_superuser && !me?.is_superuser) ? () => setEditing(u) : undefined}>
-                    <Td>
-                      <div className="flex items-center gap-3">
-                        <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-full text-label-xs ring-1 ring-inset',
-                          u.is_active ? 'bg-primary-alpha-10 text-primary-base ring-primary-alpha-16' : 'bg-bg-weak-50 text-text-soft-400 ring-stroke-soft-200')}>
-                          {initials(fullName(u))}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-label-sm text-text-strong-950">{fullName(u)}{u.id === me?.id && <span className="ml-1.5 text-paragraph-xs text-text-soft-400">(you)</span>}</div>
-                          <div className="truncate text-paragraph-xs text-text-sub-600">{[u.username, u.role_tag, u.designation].filter(Boolean).join(' · ')}</div>
-                        </div>
-                      </div>
-                    </Td>
-                    <Td>
-                      <div className="flex flex-wrap gap-1">
-                        {u.is_superuser && <span className="rounded-md bg-feature-lighter px-1.5 py-0.5 text-label-xs text-feature-base">Super administrator</span>}
-                        {u.role_names.map((r) => <span key={r} className="rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{r}</span>)}
-                        {u.manager_right && <span className="rounded-md bg-primary-alpha-10 px-1.5 py-0.5 text-label-xs text-primary-base">Manager right</span>}
-                      </div>
-                    </Td>
-                    <Td muted className="whitespace-nowrap">{u.last_login ? dateTime(u.last_login) : 'Never'}</Td>
-                    <Td>
-                      {!u.is_active ? <StatusBadge status="X" label="switched off" />
-                        : u.must_change_password ? <StatusBadge status="D" label="temporary password" />
-                        : <StatusBadge status="P" label="active" />}
-                    </Td>
-                    <Td align="right" onClick={(e) => e.stopPropagation()}>
-                      {can('auth.change_user') && u.is_active && u.id !== me?.id && !(u.is_superuser && !me?.is_superuser) &&
-                        <Button size="xsmall" icon={RiKey2Line} onClick={() => setResetting(u)}>Reset password</Button>}
-                    </Td>
-                  </Tr>
-                ))}
-                {!users.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiUserSettingsLine}>No users match.</EmptyRow>}
-              </tbody>
-            </Table>
-          </div>
-        </Card>
+            <Select aria-label="Role" className="w-48" value={f.draft.role} onChange={(v) => f.apply({ role: v })} placeholder="All roles" options={roleOptions} />
+          </>} />
         <Card title="Roles" description="A person can have more than one role." icon={RiShieldUserLine}>
           <ul className="m-0 flex list-none flex-col gap-3 p-0">
             {(roles.data ?? []).map((r) => (
               <li key={r.id}>
-                <button type="button" className="w-full text-left" onClick={() => setRole(role === String(r.id) ? '' : String(r.id))}>
+                <button type="button" className="w-full text-left" onClick={() => f.apply({ role: role === String(r.id) ? '' : String(r.id) })}>
                   <div className="flex items-baseline justify-between gap-2">
                     <span className={cn('text-label-sm', role === String(r.id) ? 'text-primary-base' : 'text-text-strong-950')}>{r.name}</span>
                     <span className="text-paragraph-xs tabular-nums text-text-sub-600">{r.users} {r.users === 1 ? 'person' : 'people'}</span>
@@ -140,7 +143,7 @@ export function UsersScreen() {
           </ul>
         </Card>
       </div>
-      {editing && <UserDialog user={editing === 'new' ? null : editing} roles={roles.data ?? []} users={rows} onClose={() => setEditing(null)}
+      {editing && <UserDialog user={editing === 'new' ? null : editing} roles={roles.data ?? []} users={everyone.data ?? []} onClose={() => setEditing(null)}
         onCreated={(u, password) => setGiven({ name: fullName(u), username: u.username, password })} />}
       {resetting && <ResetDialog user={resetting} onClose={() => setResetting(null)}
         onDone={(password) => setGiven({ name: fullName(resetting), username: resetting.username, password })} />}

@@ -1,19 +1,25 @@
 import mimetypes
 
 import django_filters
+from django.db import transaction
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, NullIf
 from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
 from django.utils.dateparse import parse_date
+from rest_framework import serializers as drf, viewsets
 from rest_framework.decorators import action, api_view
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
+from apps.core.grid import BOOL, CHOICE, DATE, DATETIME, NUMBER, Col
 from apps.core.context import get_companies
 from apps.core.permissions import require_perm
 
 from . import reports, services
-from .models import GateEntry, JobWorkReceipt
+from .models import GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine
 from .serializers import GateEntrySerializer, JobWorkReceiptSerializer
 
 ALLOWED_UPLOADS = {".pdf", ".jpg", ".jpeg", ".png"}
@@ -40,11 +46,28 @@ class GateEntryViewSet(CompanyScopedViewSet):
     """Gate inward register (legacy Material Management → GATE → Gate Inward Entry)."""
 
     queryset = GateEntry.objects.select_related("party", "series").prefetch_related(
-        "lines__item__uom", "lines__order_line__order", "lines__receipt_lines__receipt", "receipts"
+        "lines__item__uom", "lines__item__store_rack", "lines__order_line__order", "lines__receipt_lines__receipt", "receipts"
     )
     serializer_class = GateEntrySerializer
     filterset_class = GateEntryFilter
     search_fields = ["number", "party__name", "party__code", "challan_no", "bill_no", "vehicle_no", "eway_bill_no"]
+    # The list screen's grid: each column's filter box and heading sort (apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("entry_at", DATETIME),
+        "type": Col("entry_type", CHOICE),
+        "party": Col("party__name"),
+        "challan": Col("challan_no"),
+        "challan_date": Col("challan_date", DATE),
+        "bill": Col("bill_no"),
+        "vehicle": Col("vehicle_no"),
+        "value": Col("invoice_value", NUMBER),
+        "ewb": Col("eway_bill_no"),
+        "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)),
+        "qty": Col("grid_qty", NUMBER, annotate=Sum("lines__challan_qty")),
+        "status": Col("status", CHOICE),
+        "receipt": Col("receipts__number", many=True),
+    }
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -72,6 +95,111 @@ class GateEntryViewSet(CompanyScopedViewSet):
         raise ValidationError({"detail": "Attach copies from the entry's Copies window."})
 
 
+class GateLineRowSerializer(drf.ModelSerializer):
+    """One item line of the gate register, with its entry's details beside it (the old program's register layout)."""
+
+    entry = drf.IntegerField(source="gate_entry_id")
+    number = drf.CharField(source="gate_entry.number")
+    entry_at = drf.DateTimeField(source="gate_entry.entry_at")
+    entry_type_display = drf.CharField(source="gate_entry.get_entry_type_display")
+    status = drf.CharField(source="gate_entry.status")
+    status_display = drf.CharField(source="gate_entry.get_status_display")
+    party_code = drf.CharField(source="gate_entry.party.code")
+    party_name = drf.CharField(source="gate_entry.party.name")
+    party_city = drf.CharField(source="gate_entry.party.city")
+    challan_no = drf.CharField(source="gate_entry.challan_no")
+    challan_date = drf.DateField(source="gate_entry.challan_date")
+    bill_no = drf.CharField(source="gate_entry.bill_no")
+    bill_date = drf.DateField(source="gate_entry.bill_date")
+    order_no = drf.SerializerMethodField()
+    order_date = drf.SerializerMethodField()
+    item_code = drf.CharField(source="item.code")
+    item_name = drf.CharField(source="item.name")
+    uom = drf.CharField(source="item.uom.code", default="")
+    amount = drf.DecimalField(source="grid_amount", max_digits=18, decimal_places=2, read_only=True, default=0)
+    delivery_person = drf.CharField(source="gate_entry.delivery_person")
+    contact_no = drf.CharField(source="gate_entry.contact_no")
+    vehicle_no = drf.CharField(source="gate_entry.vehicle_no")
+    pdir_received = drf.BooleanField(source="gate_entry.pdir_received")
+    entry_remarks = drf.CharField(source="gate_entry.remarks")
+
+    def _order(self, line):
+        if line.order_line_id:
+            return line.order_line.order
+        if line.po_line_id:
+            return line.po_line.order
+        return None
+
+    def get_order_no(self, line):
+        # As on the entry: the customer's own PO number when the order has one.
+        o = self._order(line)
+        return (getattr(o, "customer_po_no", "") or o.number) if o else ""
+
+    def get_order_date(self, line):
+        o = self._order(line)
+        d = getattr(o, "date", None) if o else None
+        return d.isoformat() if d else None
+
+    class Meta:
+        model = GateEntryLine
+        fields = [
+            "id", "entry", "number", "entry_at", "entry_type_display", "status", "status_display", "party_code", "party_name",
+            "party_city", "challan_no", "challan_date", "bill_no", "bill_date", "order_no", "order_date", "line_no", "item_code",
+            "item_name", "uom", "challan_qty", "rate", "amount", "delivery_person", "contact_no", "vehicle_no", "pdir_received",
+            "entry_remarks",
+        ]
+
+
+class CanViewGateEntries(BasePermission):
+    """Item lines are part of gate entries: whoever may read gate entries may read this register."""
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.has_perm("gate.view_gateentry"))
+
+
+class GateLineRegisterViewSet(viewsets.ReadOnlyModelViewSet):
+    """Gate register by item line (legacy S3002 → Reporting Options → Register): one row per item received, with the
+    entry, party, order, driver and vehicle beside it. Read-only; open the entry to change it."""
+
+    serializer_class = GateLineRowSerializer
+    permission_classes = [CanViewGateEntries]
+    search_fields = ["gate_entry__number", "gate_entry__party__name", "gate_entry__party__code", "gate_entry__challan_no",
+                     "gate_entry__bill_no", "gate_entry__vehicle_no", "item__code", "item__name"]
+    grid_columns = {
+        "number": Col("gate_entry__number"),
+        "date": Col("gate_entry__entry_at", DATETIME),
+        "type": Col("gate_entry__entry_type", CHOICE),
+        "status": Col("gate_entry__status", CHOICE),
+        "challan": Col("gate_entry__challan_no"),
+        "bill": Col("gate_entry__bill_no"),
+        "order": Col("order_line__order__number"),
+        "party": Col("gate_entry__party__name"),
+        "item_name": Col("item__name"),
+        "item_code": Col("item__code"),
+        "qty": Col("challan_qty", NUMBER),
+        "rate": Col("rate", NUMBER),
+        "amount": Col("grid_amount", NUMBER),
+        "driver": Col("gate_entry__delivery_person"),
+        "pdir": Col("gate_entry__pdir_received", BOOL),
+        "mobile": Col("gate_entry__contact_no"),
+        "vehicle": Col("gate_entry__vehicle_no"),
+        "remarks": Col("gate_entry__remarks"),
+    }
+
+    def get_queryset(self):
+        qs = GateEntryLine.objects.filter(gate_entry__company__in=get_companies(self.request)).select_related(
+            "gate_entry__party", "item__uom", "order_line__order", "po_line__order",
+        ).annotate(grid_amount=ExpressionWrapper(F("challan_qty") * F("rate"), output_field=DecimalField(max_digits=18, decimal_places=2)))
+        p = self.request.query_params
+        if p.get("date_from"):
+            qs = qs.filter(gate_entry__entry_at__date__gte=p["date_from"])
+        if p.get("date_to"):
+            qs = qs.filter(gate_entry__entry_at__date__lte=p["date_to"])
+        if p.get("status"):
+            qs = qs.filter(gate_entry__status=p["status"])
+        return qs.order_by("-gate_entry__entry_at", "-gate_entry_id", "line_no")
+
+
 class ReceiptFilter(django_filters.FilterSet):
     date_from = django_filters.DateFilter(field_name="date", lookup_expr="gte")
     date_to = django_filters.DateFilter(field_name="date", lookup_expr="lte")
@@ -90,10 +218,39 @@ class JobWorkReceiptViewSet(CompanyScopedViewSet):
     serializer_class = JobWorkReceiptSerializer
     filterset_class = ReceiptFilter
     search_fields = ["number", "party__name", "challan_no", "f57_no", "gate_entry__number"]
+    # The list screen's grid (apps/core/grid.py). "Challan / F57" shows the F57 number, else the challan number.
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "gate_entry": Col("gate_entry__number"),
+        "party": Col("party__name"),
+        "challan": Col("grid_challan", annotate=Coalesce(NullIf("f57_no", Value("")), "challan_no")),
+        "job_work": Col("job_work"),
+        "value": Col("grid_value", NUMBER, annotate=Coalesce(Subquery(
+            JobWorkReceiptLine.objects.filter(receipt=OuterRef("pk")).order_by().values("receipt").annotate(t=Sum("value")).values("t"),
+            output_field=DecimalField(max_digits=20, decimal_places=2)), Value(0), output_field=DecimalField(max_digits=20, decimal_places=2))),
+        "status": Col("status", CHOICE),
+    }
 
+    # Saving and the automatic authorisation are one step: if authorising fails, nothing is saved.
+    @transaction.atomic
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
         audit.record("CREATE", serializer.instance, request=self.request)
+        self._authorise_if_full(serializer.instance)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        super().perform_update(serializer)
+        self._authorise_if_full(serializer.instance)
+
+    def _authorise_if_full(self, receipt):
+        """Legacy rule for every company: a receipt where every item arrived in full (received = challan qty) is
+        authorised as it is saved; only short receipts wait for someone to authorise them."""
+        lines = list(receipt.lines.all())
+        if receipt.status == JobWorkReceipt.Status.DRAFT and lines and all(l.received_qty == l.challan_qty > 0 for l in lines):
+            services.authorise_receipt(receipt, user=self.request.user, request=self.request)
+            receipt.refresh_from_db()
 
     def perform_destroy(self, instance):
         if instance.status != JobWorkReceipt.Status.DRAFT:

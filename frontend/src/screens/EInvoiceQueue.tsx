@@ -1,22 +1,21 @@
 import { NewEinvoiceMenu } from './EInvoiceNew'
 import { ShareMenu } from '../components/ShareMenu'
-import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiArrowLeftLine, RiArrowRightLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiCodeSSlashLine,
-  RiErrorWarningLine, RiExternalLinkLine, RiFileCopyLine, RiFileTextLine, RiQrCodeLine, RiRefreshLine, RiSearchLine,
+  RiArrowLeftLine, RiArrowRightLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiCodeSSlashLine,
+  RiErrorWarningLine, RiExternalLinkLine, RiFileCopyLine, RiFileTextLine, RiQrCodeLine, RiRefreshLine,
   RiSendPlaneLine, RiTimeLine, RiTruckLine,
 } from '@remixicon/react'
-import { Fragment, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadJson, fetchFile, qs, type Page } from '../api/client'
 import type { EInvoiceRow } from '../api/types'
 import { useSession } from '../auth/session'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, FilterBar, Loading, Notice, PageHeader, ReasonDialog, Select, Table, Td, TextInput, Th, Tr,
-  useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Loading, Notice, PageHeader, ReasonDialog, Select, Table, Td, Th, Tr,
 } from '../components/ui'
 import { date, dateTime, fromNow, money, plusHours, qty, stillOpen } from '../format'
 
@@ -43,19 +42,60 @@ function EinvChip({ r }: { r: Pick<EInvoiceRow, 'status'> }) {
 
 const docPath = (r: Pick<EInvoiceRow, 'document_type' | 'document_id'>) => `/sales/${r.document_type === 'invoice' ? 'invoices' : 'notes'}/${r.document_id}`
 
+const EINV_STATUSES = [
+  { value: 'GENERATED', label: 'IRN generated' }, { value: 'PENDING', label: 'Queued' },
+  { value: 'FAILED', label: 'Failed' }, { value: 'CANCELLED', label: 'Cancelled' },
+]
+const docKind = (r: EInvoiceRow) => (r.document_type === 'invoice' ? 'Invoice' : r.document_type === 'note' ? 'Note' : 'Typed by hand')
+
+// The list's columns; the server knows the same keys (EInvoiceViewSet.grid_columns).
+const EINV_COLUMNS: GridColumn<EInvoiceRow>[] = [
+  { key: 'document', label: 'Document', width: 170, fixed: true, filter: 'text', text: (r) => r.document_number,
+    cell: (r) => <span className="font-medium" title={`${docKind(r)}${r.recorded ? ' · IRN from portal' : ''}`}>{r.document_number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => (r.document_date ? date(r.document_date) : ''),
+    cell: (r) => <span className="text-text-sub-600">{r.document_date ? date(r.document_date) : ''}</span> },
+  { key: 'party', label: 'Party', width: 230, filter: 'text', text: (r) => r.party_name, cell: (r) => <span title={r.party_name}>{r.party_name}</span> },
+  { key: 'amount', label: 'Amount (₹)', width: 120, align: 'right', filter: 'number', text: (r) => r.amount, cell: (r) => <span className="font-medium">{money(r.amount)}</span> },
+  { key: 'irn', label: 'IRN', width: 220, filter: 'text', text: (r) => r.irn || r.error,
+    cell: (r) => (r.irn
+      ? <span title={`${r.irn}\nAck ${r.ack_no} · ${dateTime(r.ack_date)}`}><span className="font-mono">{r.irn.slice(0, 12)}…{r.irn.slice(-6)}</span> <span className="text-text-sub-600">· Ack {r.ack_no}</span></span>
+      : r.error ? <span className="text-error-base" title={r.error}>{r.error}</span>
+        : <span className="text-text-sub-600">Next try {fromNow(r.next_attempt_at)}{r.attempts ? ` · ${r.attempts} tries` : ''}</span>) },
+  { key: 'ewb', label: 'E-way bill', width: 200, filter: 'text', text: (r) => r.ewb_no || r.other_ewb?.no || '',
+    cell: (r) => (r.ewb_no ? <>
+      <span className="font-mono">{r.ewb_no}</span>{' '}
+      <span className={r.ewb_cancelled_at || !stillOpen(r.ewb_valid_until) ? 'text-error-base' : 'text-text-sub-600'}>
+        · {r.ewb_cancelled_at ? 'Cancelled' : r.ewb_valid_until ? `Valid ${fromNow(r.ewb_valid_until)}` : 'Vehicle to come'}</span>
+    </> : r.other_ewb ? <>
+      <span className="font-mono">{r.other_ewb.no}</span>{' '}
+      <span className={r.other_ewb.status === 'CANCELLED' || (r.other_ewb.valid_until && !stillOpen(r.other_ewb.valid_until)) ? 'text-error-base' : 'text-text-sub-600'}>
+        · {r.other_ewb.status === 'CANCELLED' ? 'Cancelled' : r.other_ewb.valid_until ? `Valid ${fromNow(r.other_ewb.valid_until)}` : 'Vehicle to come'} · separate</span>
+    </> : <span className="text-text-soft-400">—</span>) },
+  { key: 'status', label: 'Status', width: 140, filter: { options: EINV_STATUSES }, text: (r) => einvState(r).label, cell: (r) => <EinvChip r={r} /> },
+]
+
 /** E-invoices: every IRN request for posted invoices and notes. */
 export function EInvoiceQueue() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const debounced = useDebounced(search, 300)
-  const [status, setStatus] = useParamState('status')
+  const retry = useMutation({ mutationFn: (id: number) => api(`/gst/einvoices/${id}/retry/`, { method: 'POST' }), onSettled: () => refresh() })
+  // A failed or queued one can be sent again from its row.
+  const columns: GridColumn<EInvoiceRow>[] = [...EINV_COLUMNS, {
+    key: 'go', label: 'Retry', width: 90, align: 'right', sortable: false, text: () => '',
+    cell: (r) => ((r.status === 'FAILED' || r.status === 'PENDING') && can('gst.retry_einvoice')
+      ? <Button size="xxsmall" icon={RiRefreshLine} onClick={(e) => { e.stopPropagation(); retry.mutate(r.id) }} disabled={retry.isPending}>Retry</Button>
+      : null),
+  }]
   // From the dashboard's "e-way bills end today" row: the bills whose e-way bill (made with the e-invoice) ends today.
-  const [endsToday, setEndsToday] = useParamState('ends_today')
+  const grid = useGrid(columns, { status: '', ends_today: '' })
+  const { f, page, size } = grid
+  const { status, ends_today: endsToday } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ ...grid.params, status, ends_today: endsToday, page: p, page_size: n })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/gst/einvoices', debounced, status, endsToday],
-    queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`, { allUnits: true }),
+    queryKey: ['/gst/einvoices', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
@@ -65,8 +105,7 @@ export function EInvoiceQueue() {
     refetchInterval: 15_000,
   }).data?.count
   const counts = { GENERATED: useCount('GENERATED'), PENDING: useCount('PENDING'), FAILED: useCount('FAILED'), CANCELLED: useCount('CANCELLED') }
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['/gst/einvoices'] })
-  const retry = useMutation({ mutationFn: (id: number) => api(`/gst/einvoices/${id}/retry/`, { method: 'POST' }), onSettled: refresh })
+  function refresh() { void queryClient.invalidateQueries({ queryKey: ['/gst/einvoices'] }) }
   const processNow = useMutation({ mutationFn: () => api<{ processed: number }>('/gst/einvoices/process-now/', { method: 'POST' }), onSettled: refresh })
 
   const tiles: { key: keyof typeof counts; label: string; icon: typeof RiQrCodeLine; tone: string }[] = [
@@ -75,94 +114,26 @@ export function EInvoiceQueue() {
     { key: 'FAILED', label: 'Failed', icon: RiErrorWarningLine, tone: 'bg-error-lighter text-error-base' },
     { key: 'CANCELLED', label: 'Cancelled', icon: RiCloseCircleLine, tone: 'bg-bg-soft-200 text-text-sub-600' },
   ]
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('gst.retry_einvoice') ? [{
+    label: processNow.isPending ? 'Sending…' : `Send queued now${counts.PENDING ? ` (${counts.PENDING})` : ''}`,
+    icon: RiSendPlaneLine, onClick: () => processNow.mutate(), disabled: processNow.isPending,
+  }] : []
 
-  // The user picks and orders the columns; the document always comes first, the arrow always last.
-  const einvCols = useColumns('einvoices', [
-    { key: 'document', label: 'Document', fixed: true },
-    { key: 'party', label: 'Party' },
-    { key: 'amount', label: 'Amount' },
-    { key: 'irn', label: 'IRN' },
-    { key: 'ewb', label: 'E-way bill' },
-    { key: 'status', label: 'Status' },
-  ])
-  const einvHead: Record<string, ReactNode> = {
-    document: <Th>Document</Th>, party: <Th>Party</Th>, amount: <Th align="right">Amount (₹)</Th>, irn: <Th>IRN</Th>,
-    ewb: <Th>E-way bill</Th>, status: <Th>Status</Th>, go: <Th />,
-  }
-  const einvCell = (k: string, r: EInvoiceRow): ReactNode => {
-    switch (k) {
-      case 'document': return (
-<Td>
-                    <div className="whitespace-nowrap text-label-sm text-text-strong-950">{r.document_number}<UnitTag row={r} className="ml-1.5" /></div>
-                    <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">{date(r.document_date)} · {r.document_type === 'invoice' ? 'Invoice' : r.document_type === 'note' ? 'Note' : 'Typed by hand'}{r.recorded ? ' · IRN from portal' : ''}</div>
-                  </Td>
-      )
-      case 'party': return (
-<Td><div className="max-w-64 truncate text-paragraph-sm text-text-strong-950">{r.party_name}</div></Td>
-      )
-      case 'amount': return (
-<Td align="right" strong className="whitespace-nowrap tabular-nums">{money(r.amount)}</Td>
-      )
-      case 'irn': return (
-<Td>
-                    {r.irn ? <>
-                      <div className="whitespace-nowrap font-mono text-paragraph-sm text-text-strong-950" title={r.irn}>{r.irn.slice(0, 12)}…{r.irn.slice(-6)}</div>
-                      <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">Ack {r.ack_no} · {dateTime(r.ack_date)}</div>
-                    </> : r.error ? (
-                      <div className="line-clamp-2 max-w-80 text-paragraph-xs text-error-base" title={r.error}>{r.error}</div>
-                    ) : (
-                      <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">Next try {fromNow(r.next_attempt_at)}{r.attempts ? ` · ${r.attempts} tries` : ''}</div>
-                    )}
-                  </Td>
-      )
-      case 'ewb': return (
-<Td>
-                    {r.ewb_no ? <>
-                      <div className="whitespace-nowrap font-mono text-paragraph-sm text-text-strong-950">{r.ewb_no}</div>
-                      <div className={`whitespace-nowrap text-paragraph-xs ${r.ewb_cancelled_at || !stillOpen(r.ewb_valid_until) ? 'text-error-base' : 'text-text-sub-600'}`}>
-                        {r.ewb_cancelled_at ? 'Cancelled' : r.ewb_valid_until ? `Valid ${fromNow(r.ewb_valid_until)}` : 'Vehicle to come'}</div>
-                    </> : r.other_ewb ? <>
-                      <div className="whitespace-nowrap font-mono text-paragraph-sm text-text-strong-950">{r.other_ewb.no}</div>
-                      <div className={`whitespace-nowrap text-paragraph-xs ${r.other_ewb.status === 'CANCELLED' || (r.other_ewb.valid_until && !stillOpen(r.other_ewb.valid_until)) ? 'text-error-base' : 'text-text-sub-600'}`}>
-                        {r.other_ewb.status === 'CANCELLED' ? 'Cancelled' : r.other_ewb.valid_until ? `Valid ${fromNow(r.other_ewb.valid_until)}` : 'Vehicle to come'} · separate</div>
-                    </> : <span className="text-paragraph-xs text-text-soft-400">—</span>}
-                  </Td>
-      )
-      case 'status': return (
-<Td><EinvChip r={r} /></Td>
-      )
-      case 'go': return (
-<Td align="right">
-                    <div className="flex items-center justify-end gap-2">
-                      {(r.status === 'FAILED' || r.status === 'PENDING') && can('gst.retry_einvoice') && (
-                        <Button size="xxsmall" icon={RiRefreshLine} onClick={(e) => { e.stopPropagation(); retry.mutate(r.id) }} disabled={retry.isPending}>Retry</Button>
-                      )}
-                      <RiArrowRightSLine className="size-5 text-text-soft-400 transition group-hover:translate-x-0.5 group-hover:text-primary-base" />
-                    </div>
-                  </Td>
-      )
-      default: return null
-    }
-  }
   return (
     <div>
       <PageHeader title="E-invoices" code="S5052E" icon={RiQrCodeLine}
         description="Every IRN for posted invoices and notes. The worker sends queued ones on its own and retries failures.">
-        {can('gst.retry_einvoice') && <>
-          <Button icon={RiSendPlaneLine} onClick={() => processNow.mutate()} disabled={processNow.isPending}>
-            {processNow.isPending ? 'Sending…' : `Send queued now${counts.PENDING ? ` (${counts.PENDING})` : ''}`}</Button>
-          <NewEinvoiceMenu />
-        </>}
+        {/* A menu of ways to make one, so it stays a menu here rather than a grid button. */}
+        {can('gst.retry_einvoice') && <NewEinvoiceMenu />}
       </PageHeader>
-      <ErrorBanner error={list.error ?? retry.error ?? processNow.error} />
+      <ErrorBanner error={retry.error ?? processNow.error} />
       {processNow.data && <Notice tone="success">{processNow.data.processed} sent.</Notice>}
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((t) => {
           const on = status === t.key && !endsToday
           return (
-            <button key={t.key} type="button" aria-pressed={on} onClick={() => { setEndsToday(''); setStatus(on ? '' : t.key) }}
+            <button key={t.key} type="button" aria-pressed={on} onClick={() => f.apply({ ends_today: '', status: on ? '' : t.key })}
               className={`flex items-center gap-3 rounded-2xl bg-bg-white-0 p-4 text-left shadow-regular-xs ring-1 ring-inset transition hover:shadow-regular-md ${on ? 'ring-2 ring-primary-base' : 'ring-stroke-soft-200 hover:ring-stroke-sub-300'}`}>
               <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${t.tone}`}><t.icon className="size-5" /></span>
               <span className="min-w-0">
@@ -177,31 +148,15 @@ export function EInvoiceQueue() {
       {endsToday && (
         <Notice tone="warning">
           E-way bills that end today. Deliver the goods or extend them before midnight.{' '}
-          <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => f.apply({ ends_today: '' })}>Show all</button>
         </Notice>
       )}
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Invoice, party, IRN, e-way bill" aria-label="Search" value={search} onChange={setSearch} />
-          <Select aria-label="Status" className="w-44" value={status} placeholder="All statuses" onChange={setStatus}
-            options={tiles.map((t) => ({ value: t.key, label: t.label }))} />
-          <span className="flex-1" />
-          <ColumnsMenu columns={einvCols} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr>{[...einvCols.visible, 'go'].map((k) => <Fragment key={k}>{einvHead[k]}</Fragment>)}</tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/gst/einvoices/${r.id}`)} className="group">
-                  {[...einvCols.visible, 'go'].map((k) => <Fragment key={k}>{einvCell(k, r)}</Fragment>)}
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={einvCols.count + 1} icon={RiQrCodeLine}>No e-invoices here.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <DataGrid listKey="einvoices-grid" title="E-invoices" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/gst/einvoices/${r.id}`)} actions={actions} noun="e-invoices" onRefresh={() => void list.refetch()}
+        empty="No e-invoices here."
+        summary={<>{status ? <b className="font-medium text-text-strong-950">{EINV_STATUSES.find((x) => x.value === status)?.label}</b> : 'Every status'}
+          {endsToday && <> · e-way bill ends today</>}</>}
+        toolbar={<Select aria-label="Status" className="w-44" value={f.draft.status} placeholder="All statuses" onChange={(v) => f.apply({ status: v })} options={EINV_STATUSES} />} />
     </div>
   )
 }

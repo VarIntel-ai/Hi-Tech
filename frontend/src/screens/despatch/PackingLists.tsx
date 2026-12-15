@@ -1,7 +1,7 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArchive2Line, RiArrowLeftLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiMagicLine,
-  RiSaveLine, RiSearchLine, RiTruckLine, RiUser3Line,
+  RiSaveLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -11,9 +11,9 @@ import type { Location, Party, PackingLineT, PackingList, PackPendingLine } from
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, InlineField, Loading, Notice, PageHeader,
-  Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Notice, PageHeader,
+  ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr } from '../../components/ui'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, firstOfMonth, localInput, money, qty, today } from '../../format'
 import { useParty, useSeries } from '../purchase/common'
 import { UnitTag } from '../../components/UnitTag'
@@ -36,58 +36,64 @@ export const packets = (q: string | number, per: string | number) => {
   return n > 0 ? Math.ceil(n / size) : 0
 }
 
+const PL_STATUSES = [{ value: 'A', label: 'Active' }, { value: 'X', label: 'Cancelled' }]
+
+function billingBadge(r: PackingList) {
+  if (r.status === 'X') return <StatusBadge status="X" label="Cancelled" />
+  const [tone, label] = BILLING[r.billing]
+  return <StatusBadge status={tone === 'completed' ? 'P' : tone === 'disabled' ? 'C' : 'D'} label={label} />
+}
+
+// The list's columns: what each shows, and how its filter box works (the server knows the same keys).
+const PACKING_COLUMNS: GridColumn<PackingList>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'party', label: 'Customer', width: 240, filter: 'text', text: (r) => `${r.party_name} ${r.party_code}`,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'location', label: 'From', width: 110, filter: 'text', text: (r) => `${r.location_code}${r.rack ? ` / ${r.rack}` : ''}`,
+    cell: (r) => <span className="text-text-sub-600">{r.location_code}{r.rack ? ` / ${r.rack}` : ''}</span> },
+  { key: 'qty', label: 'Qty', width: 100, align: 'right', filter: 'number', text: (r) => r.total_qty, cell: (r) => qty(r.total_qty) },
+  { key: 'packets', label: 'Packets', width: 90, align: 'right', filter: 'number', cell: (r) => r.total_packets },
+  { key: 'gross', label: 'Gross wt (kg)', width: 120, align: 'right', filter: 'number', text: (r) => r.gross_weight_kg, cell: (r) => qty(r.gross_weight_kg) },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.total_value, cell: (r) => money(r.total_value) },
+  { key: 'billing', label: 'Billing', width: 130, filter: false, sortable: false,
+    text: (r) => (r.status === 'X' ? 'Cancelled' : BILLING[r.billing][1]), cell: billingBadge },
+  { key: 'pack_type', label: 'Packing type', width: 120, filter: { options: PACK_TYPES }, on: false,
+    text: (r) => r.pack_type_display, cell: (r) => r.pack_type_display },
+  { key: 'vehicle', label: 'Vehicle no.', width: 120, filter: 'text', on: false, cell: (r) => r.vehicle_no },
+]
+
 export function PackingListList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('A')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(PACKING_COLUMNS, { status: 'A', from: firstOfMonth(), to: today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PackingList>>(`/despatch/packing-lists/${qs({ ...grid.params, from: undefined, to: undefined, status, date_from: from, date_to: to, page: p, page_size: n })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/despatch/packing-lists', debounced, status, from, to, page],
-    queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/despatch/packing-lists', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = can('despatch.add_packinglist')
+    ? [{ label: 'New packing list', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/despatch/packing-lists/new') }] : []
   return (
     <div>
       <PageHeader title="Packing lists" code="S5016" icon={RiArchive2Line}
-        description="Goods packed against customer orders (and DI). Autopack turns packing lists into the GST invoice.">
-        {can('despatch.add_packinglist') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/packing-lists/new">New packing list</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, customer, vehicle, DI no." value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" options={[{ value: 'A', label: 'Active' }, { value: 'X', label: 'Cancelled' }]} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Customer</Th><Th>From</Th><Th align="right">Qty</Th><Th align="right">Packets</Th><Th align="right">Gross wt (kg)</Th><Th align="right">Value</Th><Th>Billing</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/despatch/packing-lists/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td muted>{r.location_code}{r.rack ? ` / ${r.rack}` : ''}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
-                  <Td align="right" className="tabular-nums">{r.total_packets}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.gross_weight_kg)}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
-                  <Td>{r.status === 'X' ? <StatusBadge status="X" label="Cancelled" /> : <StatusBadge status={BILLING[r.billing][0] === 'completed' ? 'P' : BILLING[r.billing][0] === 'disabled' ? 'C' : 'D'} label={BILLING[r.billing][1]} />}</Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiArchive2Line}>No packing lists in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="packing lists" />}
-      </Card>
+        description="Goods packed against customer orders (and DI). Autopack turns packing lists into the GST invoice." />
+      <DataGrid listKey="packing-lists" title="Packing lists" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/despatch/packing-lists/${r.id}`)} actions={actions} noun="packing lists"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {' · '}<b className="font-medium text-text-strong-950">{PL_STATUSES.find((x) => x.value === status)?.label ?? 'Active and cancelled'}</b></>}
+        empty="No packing lists match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-40" value={f.draft.status} placeholder="All" options={PL_STATUSES} onChange={(v) => f.apply({ status: v })} />
+        </>} />
     </div>
   )
 }

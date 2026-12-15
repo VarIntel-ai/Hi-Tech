@@ -1,65 +1,71 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine, RiSearchLine,
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
-import type { GateEntry, JobWorkReceipt, Location, NumberSeries, ReceiptLine } from '../../api/types'
+import type { GateEntry, JobWorkReceipt, Location, NumberSeries, Rack, ReceiptLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, InlineField, Loading, Notice, PageHeader,
-  ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Notice, PageHeader,
+  ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
 } from '../../components/ui'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
+
+const RECEIPT_STATUSES = [{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]
+
+// The list's columns: what each shows, and how its filter box works (the server knows the same keys).
+const RECEIPT_COLUMNS: GridColumn<JobWorkReceipt>[] = [
+  { key: 'number', label: 'Receipt', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'gate_entry', label: 'Gate entry', width: 130, filter: 'text', cell: (r) => r.gate_entry_number },
+  { key: 'party', label: 'Party', width: 230, filter: 'text', text: (r) => r.party_name, cell: (r) => <span title={r.party_name}>{r.party_name}</span> },
+  { key: 'challan', label: 'Challan / F57', width: 170, filter: 'text',
+    text: (r) => `${r.f57_no || r.challan_no}${r.challan_date ? ` ${date(r.challan_date)}` : ''}`,
+    cell: (r) => <>{r.f57_no || r.challan_no} {r.challan_date && <span className="text-text-sub-600">{date(r.challan_date)}</span>}</> },
+  { key: 'job_work', label: 'Job work', width: 150, filter: 'text', cell: (r) => r.job_work },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.total_value, cell: (r) => money(r.total_value) },
+  { key: 'status', label: 'Status', width: 170, filter: { options: RECEIPT_STATUSES }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
 
 export function ReceiptList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
-  const [from, setFrom] = useState(status ? '' : firstOfMonth())
-  const [to, setTo] = useState(status ? '' : today())
-  const debounced = useDebounced(search, 300)
+  const [params] = useSearchParams()
+  const anyDate = params.has('status') || params.has('f_status')
+  const grid = useGrid(RECEIPT_COLUMNS, { status: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ ...grid.params, from: undefined, to: undefined, status, date_from: from, date_to: to, page: p, page_size: n })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/gate/job-work-receipts', debounced, status, from, to],
-    queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`, { allUnits: true }),
+    queryKey: ['/gate/job-work-receipts', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
+  const actions: GridAction[] = can('gate.add_jobworkreceipt')
+    ? [{ label: 'New receipt', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/gate/receipts/new') }] : []
   return (
     <div>
-      <PageHeader title="Material receipts (job work)" code="S3052" icon={RiInboxArchiveLine} description="Job work material taken into stock against gate entries.">
-        {can('gate.add_jobworkreceipt') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/receipts/new">New receipt</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Receipt, party, challan / F57, gate entry" aria-label="Search" value={search} onChange={setSearch} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
-          <Select aria-label="Status" className="w-52" value={status} placeholder="All" onChange={setStatus}
-            options={[{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Receipt</Th><Th>Date</Th><Th>Gate entry</Th><Th>Party</Th><Th>Challan / F57</Th><Th>Job work</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/gate/receipts/${r.id}`)}>
-                  <Td strong>{r.number}<UnitTag row={r} className="ml-1.5" /></Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.gate_entry_number}</Td><Td>{r.party_name}</Td>
-                  <Td>{r.f57_no || r.challan_no} {r.challan_date && <span className="text-paragraph-xs text-text-sub-600">{date(r.challan_date)}</span>}</Td>
-                  <Td>{r.job_work}</Td><Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={8} icon={RiInboxArchiveLine}>No receipts in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <PageHeader title="Material receipts (job work)" code="S3052" icon={RiInboxArchiveLine} description="Job work material taken into stock against gate entries." />
+      <DataGrid listKey="gate-receipts" title="Material receipts (job work)" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/gate/receipts/${r.id}`)} actions={actions} noun="receipts"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{RECEIPT_STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No receipts match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-52" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={RECEIPT_STATUSES} />
+        </>} />
     </div>
   )
 }
@@ -73,13 +79,15 @@ export function ReceiptEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
+  const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', job_work_type: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 
   const receipt = useQuery({ queryKey: ['/gate/job-work-receipts', id], queryFn: () => api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'JR'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=JR&is_active=true') })
   const locations = useQuery({ queryKey: ['/masters/locations', 'all'], queryFn: () => api<Page<Location>>('/masters/locations/?is_active=true&page_size=200') })
+  const racks = useQuery({ queryKey: ['/masters/racks', 'all'], queryFn: () => api<Page<Rack>>('/masters/racks/?is_active=true&page_size=1000') })
+  const racksOf = (loc: number | null) => (racks.data?.results ?? []).filter((r) => r.location === loc)
   const gateEntryId = form.gate_entry ?? (isNew && params.get('gate_entry') ? Number(params.get('gate_entry')) : undefined)
   const gate = useQuery({ queryKey: ['/gate/entries', String(gateEntryId)], queryFn: () => api<GateEntry>(`/gate/entries/${gateEntryId}/`), enabled: Boolean(gateEntryId) })
 
@@ -98,14 +106,16 @@ export function ReceiptEditor() {
       party_name: g.party_name,
       challan_no: g.challan_no,
       challan_date: g.challan_date,
-      f57_no: f.f57_no || g.challan_no,
+      // F57 is the principal's own challan number: typed from their paper, not copied from the challan.
       f57_date: f.f57_date || g.challan_date,
       transporter: f.transporter || g.transporter_name,
       vehicle_no: f.vehicle_no || g.vehicle_no,
       total_cases: f.total_cases || g.packets,
       lines: g.lines.map((l) => ({
         gate_line: l.id!, item: l.item, item_code: l.item_code, item_name: l.item_name, uom: l.uom, challan_qty: l.challan_qty,
-        received_qty: l.challan_qty, rejected_qty: '0', rate: '0', location: defaultLoc, rack: '',
+        received_qty: l.challan_qty, rejected_qty: '0', rate: '0', receive_type: 'N',
+        // The item's own store and rack (item master), else the job work store.
+        location: l.store_location ?? defaultLoc, rack: l.store_location ? l.store_rack ?? '' : '',
       })),
     }))
   }, [isNew, gate.data, locations.data, form.gate_entry, form.lines.length])
@@ -126,8 +136,8 @@ export function ReceiptEditor() {
     mutationFn: () => {
       const body = {
         ...form,
-        lines: form.lines.map(({ gate_line, received_qty, rejected_qty, rate, location, rack }) => ({
-          gate_line, received_qty: received_qty || '0', rejected_qty: rejected_qty || '0', rate: rate || '0', location, rack,
+        lines: form.lines.map(({ gate_line, received_qty, rejected_qty, rate, receive_type, location, rack }) => ({
+          gate_line, received_qty: received_qty || '0', rejected_qty: rejected_qty || '0', rate: rate || '0', receive_type, location, rack,
         })),
       }
       return isNew ? api<JobWorkReceipt>('/gate/job-work-receipts/', { method: 'POST', json: body }) : api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`, { method: 'PUT', json: body })
@@ -136,7 +146,9 @@ export function ReceiptEditor() {
       queryClient.setQueryData(['/gate/job-work-receipts', String(saved.id)], saved)
       void queryClient.invalidateQueries({ queryKey: ['/gate/job-work-receipts'] })
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries'] })
-      setNotice(`Receipt ${saved.number} saved. It goes into stock when authorised.`)
+      setNotice(saved.status === 'A'
+        ? `Receipt ${saved.number} saved and authorised: every item arrived in full, so the material is in stock and the gate entry is closed.`
+        : `Receipt ${saved.number} saved. Some items are short, so it goes into stock when authorised.`)
       if (isNew) navigate(`/gate/receipts/${saved.id}`, { replace: true })
     },
   })
@@ -192,7 +204,7 @@ export function ReceiptEditor() {
             <Field label="Supplier (principal)" wide><TextInput readOnly value={form.party_name ?? gate.data?.party_name ?? ''} /></Field>
             <Field label="Challan no."><TextInput value={form.challan_no} onChange={(v) => set({ challan_no: v })} /></Field>
             <Field label="Challan date"><TextInput type="date" value={form.challan_date} onChange={(v) => set({ challan_date: v || null })} /></Field>
-            <Field label="F57 no." hint="Principal's job work challan (ITC-04)"><TextInput value={form.f57_no} onChange={(v) => set({ f57_no: v })} /></Field>
+            <Field label="F57 no." hint="Principal's job work challan (ITC-04)" error={fieldError(err, 'f57_no')}><TextInput value={form.f57_no} inputMode="numeric" onChange={(v) => set({ f57_no: v })} /></Field>
             <Field label="F57 date"><TextInput type="date" value={form.f57_date} onChange={(v) => set({ f57_date: v || null })} /></Field>
             <Field label="RRGR no."><TextInput value={form.rrgr_no} onChange={(v) => set({ rrgr_no: v })} /></Field>
             <Field label="RRGR date"><TextInput type="date" value={form.rrgr_date} onChange={(v) => set({ rrgr_date: v || null })} /></Field>
@@ -201,6 +213,8 @@ export function ReceiptEditor() {
             <Field label="Rel. no."><TextInput value={form.rel_no} onChange={(v) => set({ rel_no: v })} /></Field>
             <Field label="Transporter"><TextInput value={form.transporter} onChange={(v) => set({ transporter: v })} /></Field>
             <Field label="Vehicle no."><TextInput value={form.vehicle_no} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>
+            <Field label="Job work type"><Select value={form.job_work_type ?? ''} placeholder="Not said" onChange={(v) => set({ job_work_type: v as Form['job_work_type'] })}
+              options={[{ value: 'N', label: 'Normal job work' }, { value: 'C', label: 'Capital job work' }]} /></Field>
             <Field label="Job work (process)"><TextInput value={form.job_work} placeholder="e.g. Anodizing" onChange={(v) => set({ job_work: v })} /></Field>
           </FormGrid>
         </Card>
@@ -214,7 +228,7 @@ export function ReceiptEditor() {
             </div>
           ) : (
             <Table dense>
-              <thead><tr><Th>Item code</Th><Th>Item name</Th><Th>Unit</Th><Th align="right">Chl. qty</Th><Th align="right">Rec. qty</Th><Th align="right">Rejected</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th></tr></thead>
+              <thead><tr><Th>Item code</Th><Th>Item name</Th><Th>Unit</Th><Th align="right">Chl. qty</Th><Th align="right">Rec. qty</Th><Th align="right">Rejected</Th><Th align="right">Accepted</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th>Type</Th><Th>Store</Th><Th>Rack</Th>{!isNew && <Th>Inspection</Th>}</tr></thead>
               <tbody>
                 {form.lines.map((l, i) => (
                   <Tr key={l.gate_line}>
@@ -222,17 +236,26 @@ export function ReceiptEditor() {
                     <Td align="right" className="tabular-nums">{qty(l.challan_qty)}</Td>
                     <Td align="right" className="tabular-nums">{editable ? <TextInput aria-label={`Received quantity for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-24" type="number" step="any" value={l.received_qty} onChange={(v) => setLine(i, { received_qty: v })} /> : qty(l.received_qty)}</Td>
                     <Td align="right" className="tabular-nums">{editable ? <TextInput aria-label={`Rejected quantity for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-20" type="number" step="any" value={l.rejected_qty} onChange={(v) => setLine(i, { rejected_qty: v })} /> : qty(l.rejected_qty)}</Td>
+                    <Td align="right" className="tabular-nums">{qty(String(Number(l.received_qty || 0) - Number(l.rejected_qty || 0)))}</Td>
                     <Td align="right" className="tabular-nums">{editable ? <TextInput aria-label={`Rate for ${l.item_code}`} size="xsmall" align="right" className="ml-auto w-24" type="number" step="any" value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
                     <Td align="right" strong className="tabular-nums">{money(Number(l.received_qty || 0) * Number(l.rate || 0))}</Td>
                     <Td>{editable ? (
-                      <Select aria-label={`Location for ${l.item_code}`} size="xsmall" className="w-28" value={l.location ?? ''} placeholder="Select" onChange={(v) => setLine(i, { location: v ? Number(v) : null })}
+                      <Select aria-label={`Receive type for ${l.item_code}`} size="xsmall" className="w-24" value={l.receive_type ?? 'N'} onChange={(v) => setLine(i, { receive_type: v as ReceiptLine['receive_type'] })}
+                        options={[{ value: 'N', label: 'Normal' }, { value: 'R', label: 'Rework' }]} />
+                    ) : l.receive_type_display}</Td>
+                    <Td>{editable ? (
+                      <Select aria-label={`Location for ${l.item_code}`} size="xsmall" className="w-28" value={l.location ?? ''} placeholder="Select" onChange={(v) => setLine(i, { location: v ? Number(v) : null, rack: '' })}
                         options={(locations.data?.results ?? []).map((loc) => ({ value: loc.id, label: loc.code }))} />
                     ) : l.location_code}</Td>
-                    <Td>{editable ? <TextInput aria-label={`Rack for ${l.item_code}`} size="xsmall" className="w-24" value={l.rack} onChange={(v) => setLine(i, { rack: v })} /> : l.rack}</Td>
+                    <Td>{editable ? (racksOf(l.location).length ? (
+                      <Select aria-label={`Rack for ${l.item_code}`} size="xsmall" className="w-24" value={l.rack} placeholder="Pick" onChange={(v) => setLine(i, { rack: v })}
+                        options={racksOf(l.location).map((r) => ({ value: r.code, label: r.code }))} />
+                    ) : <TextInput aria-label={`Rack for ${l.item_code}`} size="xsmall" className="w-24" value={l.rack} onChange={(v) => setLine(i, { rack: v })} />) : l.rack}</Td>
+                    {!isNew && <Td muted>{l.inspection_display}</Td>}
                   </Tr>
                 ))}
               </tbody>
-              <tfoot><tr><Tf colSpan={7} align="right" className="font-normal text-text-sub-600">Total value</Tf><Tf align="right" className="tabular-nums">{money(totalValue)}</Tf><Tf colSpan={2} /></tr></tfoot>
+              <tfoot><tr><Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Total value</Tf><Tf align="right" className="tabular-nums">{money(totalValue)}</Tf><Tf colSpan={isNew ? 3 : 4} /></tr></tfoot>
             </Table>
           )}
           <FormGrid className="border-t border-stroke-soft-200 px-3 pb-2 pt-4 mt-2">

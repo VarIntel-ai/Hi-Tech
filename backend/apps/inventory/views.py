@@ -1,4 +1,5 @@
-from django.db.models import F, Sum
+from django.db.models import DecimalField, F, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import serializers
@@ -104,10 +105,11 @@ from rest_framework.decorators import action  # noqa: E402
 
 from apps.core import audit  # noqa: E402
 from apps.core.base import CompanyScopedViewSet  # noqa: E402
+from apps.core.grid import CHOICE, DATE, NUMBER, Col  # noqa: E402
 from apps.core.permissions import require_perm  # noqa: E402
 
 from . import services  # noqa: E402
-from .models import ItemMerge, StockDocStatus, StockIssue  # noqa: E402
+from .models import ItemMerge, StockDocStatus, StockIssue, StockIssueLine  # noqa: E402
 from .serializers import ItemMergeSerializer, StockIssueSerializer  # noqa: E402
 
 
@@ -223,6 +225,17 @@ class StockIssueViewSet(_StockDocViewSet):
     serializer_class = StockIssueSerializer
     filterset_fields = ["status", "party", "reason"]
     search_fields = ["number", "party__name", "issued_to", "remarks"]
+    # The list screen's grid (apps/core/grid.py). "Given to" is the party, else the person it was handed to.
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "given_to": Col("grid_given_to", annotate=Coalesce(NullIf(F("party__name"), Value("")), "issued_to")),
+        "reason": Col("reason", CHOICE),
+        "qty": Col("grid_qty", NUMBER, annotate=Coalesce(Subquery(
+            StockIssueLine.objects.filter(issue=OuterRef("pk")).order_by().values("issue").annotate(t=Sum("qty")).values("t"),
+            output_field=DecimalField(max_digits=20, decimal_places=3)), Value(0), output_field=DecimalField(max_digits=20, decimal_places=3))),
+        "status": Col("status", CHOICE),
+    }
     post_perm, cancel_perm = "inventory.post_stockissue", "inventory.cancel_stockissue"
     post_service, cancel_service = staticmethod(services.post_issue), staticmethod(services.cancel_issue)
 
@@ -234,5 +247,7 @@ class ItemMergeViewSet(_StockDocViewSet):
     serializer_class = ItemMergeSerializer
     filterset_fields = ["status", "from_item", "to_item"]
     search_fields = ["number", "from_item__code", "to_item__code", "remarks"]
+    grid_fields = {"number": "number", "date": "date", "from_item": "from_item__code", "to_item": "to_item__code",
+                   "location": "location__code", "qty": "qty", "status": "status"}
     post_perm, cancel_perm = "inventory.post_itemmerge", "inventory.cancel_itemmerge"
     post_service, cancel_service = staticmethod(services.post_merge), staticmethod(services.cancel_merge)

@@ -5,6 +5,7 @@ from . import copies, views
 
 router = DefaultRouter()
 router.register("entries", views.GateEntryViewSet)
+router.register("entry-lines", views.GateLineRegisterViewSet, basename="gate-entry-line")
 router.register("job-work-receipts", views.JobWorkReceiptViewSet)
 urlpatterns = [
     path("copies/", copies.copies),

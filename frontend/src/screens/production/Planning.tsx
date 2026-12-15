@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Modal, Notice, PageHeader, Select, Table, Td, TextInput, Th, Tr,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Modal, Notice, PageHeader, Select, Table, Td, TextInput, Th, Tr, useFilters,
 } from '../../components/ui'
 import { qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
@@ -71,9 +71,8 @@ export function ProductionPlan() {
   const now = new Date()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [year, setYear] = useState(String(now.getFullYear()))
-  const [month, setMonth] = useState(String(now.getMonth() + 1))
-  const [upto, setUpto] = useState('')
+  const f = useFilters({ year: String(now.getFullYear()), month: String(now.getMonth() + 1), upto: '' })
+  const { year, month, upto } = f.applied
   const [plan, setPlan] = useState<Record<number, string>>({})
   const [confirming, setConfirming] = useState(false)
   const [made, setMade] = useState<{ id: number; number: string; location: string; lines: number }[]>([])
@@ -113,10 +112,10 @@ export function ProductionPlan() {
         <Notice tone="warning" className="mb-4">No approved BOM for {data.data?.missing_bom.join(', ')}: their material is not counted and they can't be planned yet.</Notice>
       )}
       <Card flush title="Plan" className="mb-4">
-        <FilterBar>
-          <InlineField label="Month"><Select className="w-40" value={month} onChange={setMonth} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} /></InlineField>
-          <InlineField label="Year"><Select className="w-28" value={year} onChange={setYear} options={years} /></InlineField>
-          <InlineField label="Deliveries up to day"><TextInput className="w-24" type="number" placeholder="All" value={upto} onChange={setUpto} /></InlineField>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="Month"><Select className="w-40" value={f.draft.month} onChange={f.set('month')} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} /></InlineField>
+          <InlineField label="Year"><Select className="w-28" value={f.draft.year} onChange={f.set('year')} options={years} /></InlineField>
+          <InlineField label="Deliveries up to day"><TextInput className="w-24" type="number" placeholder="All" value={f.draft.upto} onChange={f.set('upto')} /></InlineField>
         </FilterBar>
         <div className="p-2">
           <Table dense>

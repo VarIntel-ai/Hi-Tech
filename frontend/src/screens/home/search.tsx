@@ -71,7 +71,7 @@ export function HeaderSearch({ className }: { className?: string }) {
   const showList = open && debounced.length >= 1
   return (
     <div className={cn('relative', className)}>
-      <div className={cn('flex h-9 items-center gap-2 rounded-xl bg-bg-white-0 px-3 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition-shadow focus-within:shadow-regular-md focus-within:ring-stroke-sub-300')}>
+      <div className={cn('head-search flex h-9 items-center gap-2 rounded-xl bg-bg-white-0 px-3 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition-shadow focus-within:shadow-regular-md focus-within:ring-stroke-sub-300')}>
         <RiSearchLine className="size-5 shrink-0 text-text-soft-400" />
         <input
           ref={inputRef}
@@ -93,10 +93,10 @@ export function HeaderSearch({ className }: { className?: string }) {
           aria-autocomplete="list"
           className="min-w-0 flex-1 text-ellipsis bg-transparent text-paragraph-sm text-text-strong-950 outline-none placeholder:text-text-soft-400"
         />
-        {!q && <Kbd.Root aria-hidden className="hidden text-label-sm sm:flex">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>}
+        {!q && <Kbd.Root aria-hidden className="head-kbd hidden text-label-sm sm:flex">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>}
       </div>
       {showList && (
-        <div id="home-search-results" role="listbox" className="dash-pop absolute left-0 top-full z-30 mt-2 max-h-[420px] w-full min-w-[min(440px,calc(100vw-48px))] overflow-y-auto rounded-2xl bg-bg-white-0 p-2 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200" style={{ animationDuration: '220ms' }}>
+        <div id="home-search-results" role="listbox" className="dash-pop glass-pop absolute left-0 top-full z-30 mt-2 max-h-[420px] w-full min-w-[min(440px,calc(100vw-48px))] overflow-y-auto rounded-2xl bg-bg-white-0 p-2 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200" style={{ animationDuration: '220ms' }}>
           {hits.length === 0 && (
             <div className="px-3 py-6 text-center text-paragraph-sm text-text-sub-600">
               {remote.isFetching || debounced.length < 2 ? (debounced.length < 2 ? 'Keep typing…' : 'Searching…') : `Nothing matches “${debounced}”.`}

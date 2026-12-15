@@ -21,6 +21,7 @@ import { FactoryBackdrop } from '../auth/Backdrop'
 import { shortRupees } from '../home/story'
 import type { AttentionItem, HomeData } from '../home/types'
 import type { IconType } from '../launcher/apps'
+import { JobWorkBoardLink } from './JobWorkBoard'
 import { OwnerBoard } from './OwnerBoard'
 import { Info } from './info'
 
@@ -170,6 +171,8 @@ export function ManagementDashboard() {
         )}
 
         {!loading && d && <Summary d={d} m={m} />}
+
+        <div className="lx-group" style={{ '--delay': '30ms' } as CSSProperties}><JobWorkBoardLink /></div>
 
         {/* The ERP home screen as it was before the 11 Dec redesign, then what an owner needs on top of it. */}
         <div className="lx-group" style={{ '--delay': '40ms' } as CSSProperties}>

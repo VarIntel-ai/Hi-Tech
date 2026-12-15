@@ -9,7 +9,8 @@ from django.contrib.auth import get_user_model, password_validation
 from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Value
+from django.db.models.functions import Concat
 from django.utils import timezone
 from rest_framework import mixins, permissions, serializers, status, viewsets
 from rest_framework.authtoken.models import Token
@@ -23,6 +24,7 @@ from apps.masters.models import Item, Party
 from . import audit
 from .authentication import LoginUserThrottle
 from .context import get_company, user_companies
+from .grid import BOOL, DATETIME, Col
 from .models import Company, CompanyMembership, DocType, NumberSeries, UserSecurity
 from .permissions import require_perm
 
@@ -290,7 +292,20 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     permission_classes = [permissions.IsAuthenticated]  # each action checks its own auth.* permission
     search_fields = ["username", "first_name", "last_name", "email"]
     filterset_fields = ["is_active"]
-    pagination_class = None
+    # The Users screen's columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_columns = {
+        "person": Col("grid_person", annotate=Concat("first_name", Value(" "), "last_name", Value(" "), "username")),
+        "roles": Col("groups__name", many=True),
+        "last_login": Col("last_login", DATETIME),
+        "status": Col("is_active", BOOL),
+    }
+
+    @property
+    def paginator(self):
+        """Pages only when asked (?page / ?page_size, as the Users grid does); pickers get every user at once."""
+        if not {"page", "page_size"} & set(self.request.query_params):
+            return None
+        return super().paginator
 
     def get_queryset(self):
         company = get_company(self.request)

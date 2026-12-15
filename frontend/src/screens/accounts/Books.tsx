@@ -2,14 +2,13 @@ import {
   RiBankLine, RiBookletLine, RiCalendarCheckLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPieChartLine, RiScales2Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Fragment, useState } from 'react'
 import { api, downloadFile, qs } from '../../api/client'
 import type { LedgerAccount } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, money, today } from '../../format'
 import { useBooks } from './Vouchers'
@@ -47,10 +46,10 @@ function Period({ from, to, setFrom, setTo }: { from: string; to: string; setFro
 interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; narration: string; debit: string; credit: string; balance: string }[] }
 
 export function LedgerStatement() {
-  const [params, setParams] = useSearchParams()
-  const [ledger, setLedger] = useState<number | null>(Number(params.get('ledger')) || null)
-  const [from, setFrom] = useState(params.get('from') || fyStart())
-  const [to, setTo] = useState(params.get('to') || today())
+  // ledger, from and to may come in the address (deep links from the trial balance and the dashboard).
+  const f = useFilters({ ledger: '', from: fyStart(), to: today() })
+  const { from, to } = f.applied
+  const ledger = Number(f.applied.ledger) || null
   const st = useQuery({
     queryKey: ['/accounts/ledgers/statement', ledger, from, to],
     queryFn: () => api<Statement>(`/accounts/ledgers/${ledger}/statement/${qs({ from, to })}`),
@@ -64,10 +63,10 @@ export function LedgerStatement() {
       </PageHeader>
       <ErrorBanner error={st.error} />
       <Card flush>
-        <FilterBar>
-          <div className="w-96"><Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={ledger} display={(a) => `${a.name} (${a.group_name})`} aria-label="Account" placeholder="Choose an account"
-            onChange={(id) => { setLedger(id); setParams(id ? { ledger: String(id) } : {}, { replace: true }) }} /></div>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <div className="w-96"><Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={Number(f.draft.ledger) || null} display={(a) => `${a.name} (${a.group_name})`} aria-label="Account" placeholder="Choose an account"
+            onChange={(id) => f.set('ledger')(id ? String(id) : '')} /></div>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
         </FilterBar>
         <div className="p-2">
           <Table>
@@ -111,9 +110,8 @@ const VOUCHER_TYPES = [
 ]
 
 export function DayBook() {
-  const [from, setFrom] = useState(today())
-  const [to, setTo] = useState(today())
-  const [type, setType] = useState('')
+  const f = useFilters({ from: today(), to: today(), type: '' })
+  const { from, to, type } = f.applied
   const [fileError, setFileError] = useState<unknown>(null)
   const book = useQuery({
     queryKey: ['/accounts/reports/day-book', from, to, type],
@@ -129,10 +127,10 @@ export function DayBook() {
       </PageHeader>
       <ErrorBanner error={book.error ?? fileError} />
       <Card flush>
-        <FilterBar>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-          <Select aria-label="Type" className="w-44" value={type} placeholder="All types" options={VOUCHER_TYPES} onChange={setType} />
-          <span className="ml-auto text-paragraph-xs text-text-sub-600">Tally XML: import in Tally with Import Data → Vouchers. Ledger names must match Tally’s.</span>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}
+          extra={<span className="text-paragraph-xs text-text-sub-600">Tally XML: import in Tally with Import Data → Vouchers. Ledger names must match Tally’s.</span>}>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+          <Select aria-label="Type" className="w-44" value={f.draft.type} placeholder="All types" options={VOUCHER_TYPES} onChange={f.set('type')} />
         </FilterBar>
         <div className="p-2">
           <Table dense>
@@ -170,8 +168,8 @@ export function DayBook() {
 interface TbRow { account: number; code: string; name: string; group: string; nature: string; opening: string; debit: string; credit: string; closing: string }
 
 export function TrialBalance() {
-  const [from, setFrom] = useState(fyStart())
-  const [to, setTo] = useState(today())
+  const f = useFilters({ from: fyStart(), to: today() })
+  const { from, to } = f.applied
   const tb = useQuery({
     queryKey: ['/accounts/reports/trial-balance', from, to],
     queryFn: () => api<{ rows: TbRow[] }>(`/accounts/reports/trial-balance/${qs({ from, to })}`),
@@ -187,7 +185,7 @@ export function TrialBalance() {
       </PageHeader>
       <ErrorBanner error={tb.error} />
       <Card flush>
-        <FilterBar><Period from={from} to={to} setFrom={setFrom} setTo={setTo} /></FilterBar>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}><Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} /></FilterBar>
         <div className="p-2">
           <Table dense>
             <thead><tr><Th>Account</Th><Th align="right">Opening</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Closing Dr</Th><Th align="right">Closing Cr</Th></tr></thead>
@@ -253,8 +251,8 @@ function GroupList({ groups, total, label }: { groups: Group[]; total: string; l
 }
 
 export function ProfitLoss() {
-  const [from, setFrom] = useState(fyStart())
-  const [to, setTo] = useState(today())
+  const f = useFilters({ from: fyStart(), to: today() })
+  const { from, to } = f.applied
   const pl = useQuery({
     queryKey: ['/accounts/reports/profit-loss', from, to],
     queryFn: () => api<{ income: Group[]; expense: Group[]; total_income: string; total_expense: string; net_profit: string }>(`/accounts/reports/profit-loss/${qs({ from, to })}`),
@@ -265,9 +263,9 @@ export function ProfitLoss() {
     <div>
       <PageHeader title="Profit & loss" code="S7016" icon={RiFundsLine} description="Income and expenses for the period, from the posted entries." />
       <ErrorBanner error={pl.error} />
-      <Card flush className="mb-6"><FilterBar>
-        <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-        {d && <span className={cn('ml-auto text-label-md', profit >= 0 ? 'text-success-base' : 'text-error-base')}>{profit >= 0 ? 'Profit' : 'Loss'} ₹ {money(Math.abs(profit))}</span>}
+      <Card flush className="mb-6"><FilterBar onSearch={() => f.apply()} dirty={f.dirty}
+        extra={d && <span className={cn('text-label-md', profit >= 0 ? 'text-success-base' : 'text-error-base')}>{profit >= 0 ? 'Profit' : 'Loss'} ₹ {money(Math.abs(profit))}</span>}>
+        <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
       </FilterBar></Card>
       <Notice tone="information">Opening and closing stock are not in the books yet, so this is income minus expenses booked, not the final profit.</Notice>
       {d && (
@@ -281,7 +279,8 @@ export function ProfitLoss() {
 }
 
 export function BalanceSheet() {
-  const [asOn, setAsOn] = useState(today())
+  const f = useFilters({ as_on: today() })
+  const asOn = f.applied.as_on
   const bs = useQuery({
     queryKey: ['/accounts/reports/balance-sheet', asOn],
     queryFn: () => api<{ assets: Group[]; liabilities: Group[]; total_assets: string; total_liabilities: string; difference: string }>(`/accounts/reports/balance-sheet/${qs({ as_on: asOn })}`),
@@ -291,7 +290,7 @@ export function BalanceSheet() {
     <div>
       <PageHeader title="Balance sheet" code="S7015" icon={RiScales2Line} description="What the company owns and owes on a date. Profit to date is shown under liabilities." />
       <ErrorBanner error={bs.error} />
-      <Card flush className="mb-6"><FilterBar><InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField></FilterBar></Card>
+      <Card flush className="mb-6"><FilterBar onSearch={() => f.apply()} dirty={f.dirty}><InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField></FilterBar></Card>
       {d && num(d.difference) !== 0 && <Notice tone="warning">Assets and liabilities differ by ₹ {money(Math.abs(num(d.difference)))}. Usually an opening balance is missing in the ledger master.</Notice>}
       {d && (
         <div className="grid items-start gap-6 lg:grid-cols-2">
@@ -313,10 +312,12 @@ export function BankReconciliation() {
   const queryClient = useQueryClient()
   const books = useBooks()
   const banks = (books.data ?? []).filter((b) => b.kind === 'B')
-  const [bookId, setBookId] = useState<number | null>(null)
-  const [asOn, setAsOn] = useState(today())
-  const [pendingOnly, setPendingOnly] = useState(true)
-  useEffect(() => { if (!bookId && banks.length) setBookId(banks[0].id) }, [bookId, banks])
+  const f = useFilters({ book: '', as_on: today(), pending: '1' })
+  // Until a bank is picked, the first one is shown.
+  const bookId = Number(f.applied.book) || banks[0]?.id || null
+  const draftBookId = Number(f.draft.book) || banks[0]?.id || null
+  const asOn = f.applied.as_on
+  const pendingOnly = f.applied.pending === '1'
   const reco = useQuery({
     queryKey: ['/accounts/reports/bank-reco', bookId, asOn],
     queryFn: () => api<Reco>(`/accounts/reports/bank-reco/${qs({ book: bookId, as_on: asOn })}`),
@@ -350,10 +351,10 @@ export function BankReconciliation() {
         </div>
       )}
       <Card flush>
-          <FilterBar>
-            <Select aria-label="Bank" className="w-72" value={bookId ?? ''} onChange={(v) => setBookId(Number(v))} options={banks.map((b) => ({ value: b.id, label: b.name }))} />
-            <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
-            <Select aria-label="Show" className="w-44" value={pendingOnly ? '1' : '0'} onChange={(v) => setPendingOnly(v === '1')}
+          <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+            <Select aria-label="Bank" className="w-72" value={draftBookId ?? ''} onChange={f.set('book')} options={banks.map((b) => ({ value: b.id, label: b.name }))} />
+            <InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField>
+            <Select aria-label="Show" className="w-44" value={f.draft.pending} onChange={f.set('pending')}
               options={[{ value: '1', label: 'Not cleared only' }, { value: '0', label: 'All entries' }]} />
           </FilterBar>
           <div className="p-2">

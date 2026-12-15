@@ -11,6 +11,10 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import ValidationError
 
 from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.grid import CHOICE, DATE, NUMBER, Col
+from django.db.models import CharField, DecimalField
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast, Coalesce
 from apps.masters.models import Party
 from apps.sales.models import SalesInvoice
 
@@ -78,6 +82,20 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     serializer_class = EInvoiceSerializer
     filterset_fields = ["status"]
     search_fields = ["irn", "ewb_no", "invoice__number", "note__number", "invoice__bill_name"]
+    # The list's columns (Excel-style filters and heading sort, apps/core/grid.py). A typed-in e-invoice has no
+    # document in the ERP: its number, buyer and value are read from the JSON it was sent with.
+    grid_columns = {
+        "document": Col("grid_doc", annotate=Coalesce("invoice__number", "note__number", KT("request_payload__DocDtls__No"), output_field=CharField())),
+        "date": Col("grid_date", DATE, annotate=Coalesce("invoice__date", "note__date")),
+        "party": Col("grid_party", annotate=Coalesce("invoice__bill_name", "note__bill_name", KT("request_payload__BuyerDtls__LglNm"), output_field=CharField())),
+        "amount": Col("grid_amount", NUMBER, annotate=Coalesce(
+            "invoice__grand_total", "note__grand_total",
+            Cast(KT("request_payload__ValDtls__TotInvVal"), DecimalField(max_digits=16, decimal_places=2)),
+            output_field=DecimalField(max_digits=16, decimal_places=2))),
+        "irn": Col("irn"),
+        "ewb": Col("ewb_no"),
+        "status": Col("status", CHOICE),
+    }
 
     def get_queryset(self):
         # Reading may cover every ticked unit; retrying, e-way bills and cancelling work in the one unit.
@@ -241,6 +259,11 @@ class EwayBillViewSet(CompanyScopedViewSet):
     serializer_class = EwayBillSerializer
     filterset_fields = ["status", "invoice", "party", "doc_type"]
     search_fields = ["ewb_no", "doc_no", "to_name", "to_gstin", "vehicle_no"]
+    # The list's columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_fields = {
+        "ewb": "ewb_no", "document": "doc_no", "doc_date": "doc_date", "route": "to_name", "vehicle": "vehicle_no",
+        "value": "total_inv_value", "valid": "valid_until", "status": "status",
+    }
 
     def get_queryset(self):
         queryset = super().get_queryset()

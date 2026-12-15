@@ -3,11 +3,11 @@
  * Screens use these instead of raw HTML so the look stays consistent.
  */
 import {
-  RiAlertFill, RiArrowLeftSLine, RiArrowRightSLine, RiCheckboxCircleFill, RiErrorWarningFill, RiInformationFill,
+  RiAlertFill, RiArrowLeftSLine, RiSearchLine, RiArrowRightSLine, RiCheckboxCircleFill, RiErrorWarningFill, RiInformationFill,
   type RemixiconComponentType,
 } from '@remixicon/react'
 import {
-  createContext, useContext, useEffect, useId, useState,
+  createContext, useCallback, useContext, useEffect, useId, useState,
   type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref,
   type TdHTMLAttributes, type ThHTMLAttributes,
 } from 'react'
@@ -339,8 +339,51 @@ export function Card({ title, description, actions, children, className, bodyCla
 }
 
 /** Bar of filters above a list. */
-export function FilterBar({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3', className)}>{children}</div>
+/** The filters above a list. With `onSearch`, the filters only change a draft: the list follows them when the user
+ *  presses Search (or Enter in a box). The button is lit while there are changes not searched yet.
+ *  `extra` goes at the far right (e.g. the Columns button), outside the search. */
+export function FilterBar({ children, className, onSearch, dirty, extra }: {
+  children: ReactNode; className?: string; onSearch?: () => void; dirty?: boolean; extra?: ReactNode
+}) {
+  const cls = cn('flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3', className)
+  if (!onSearch) return <div className={cls}>{children}{extra && <><span className="flex-1" />{extra}</>}</div>
+  return (
+    <form role="search" className={cls} onSubmit={(e) => { e.preventDefault(); onSearch() }}>
+      {children}
+      <Button type="submit" tone={dirty ? 'primary' : 'neutral'} icon={RiSearchLine} aria-label="Search with these filters"
+        title={dirty ? 'Filters changed: press Search (or Enter) to show the list for them' : undefined}>Search</Button>
+      {extra && <><span className="flex-1" />{extra}</>}
+    </form>
+  )
+}
+
+/** A list's filters: `draft` is what the boxes show, `applied` what the list shows. `apply()` (the Search button) makes the
+ *  draft the list's filters and keeps them in the page address, so a refresh, a shared link or Back shows the same list.
+ *  A filter at its default is left out of the address. `apply({ status: '' })` changes some filters and searches at once. */
+export function useFilters<T extends Record<string, string>>(defaults: T) {
+  const [params, setParams] = useSearchParams()
+  const keys = Object.keys(defaults) as (keyof T & string)[]
+  const read = (): T => Object.fromEntries(keys.map((k) => [k, params.has(k) ? params.get(k)! : defaults[k]])) as T
+  const applied = read()
+  const sig = keys.map((k) => `${k}=${applied[k]}`).join('&')
+  const [draft, setDraft] = useState<T>(applied)
+  // The address changed from outside (a dashboard link, Back, a "show all" button): the boxes follow it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => setDraft(read()), [sig])
+  const set = useCallback((k: keyof T & string) => (v: string) => setDraft((d) => ({ ...d, [k]: v })), [])
+  const apply = (changes?: Partial<T>) => {
+    const next = { ...draft, ...changes } as T
+    const url = new URLSearchParams(window.location.search)
+    url.delete('page')
+    for (const k of keys) {
+      if (next[k] === defaults[k]) url.delete(k)
+      else url.set(k, next[k])
+    }
+    setDraft(next)
+    setParams(url)
+  }
+  const dirty = keys.some((k) => draft[k] !== applied[k])
+  return { draft, applied, set, apply, dirty }
 }
 
 export function PageHeader({ title, code, description, children, icon: Icon, badge }: { title: ReactNode; code?: string; description?: ReactNode; children?: ReactNode; icon?: RemixiconComponentType; badge?: ReactNode }) {
@@ -480,23 +523,59 @@ export function Tf({ align, className, children, ...rest }: TdHTMLAttributes<HTM
   )
 }
 
-export function Pager({ page, count, hasPrev, hasNext, onPage, noun = 'records' }: { page: number; count: number; hasPrev: boolean; hasNext: boolean; onPage: (page: number) => void; noun?: string }) {
-  if (!hasPrev && !hasNext) return null
+/** Under a list: how many records there are, which ones are shown, and buttons to move between pages.
+ *  The server sends 50 a page unless `pageSize` says otherwise; with `onPageSize` the user can pick 25 to 500. */
+export function Pager({ page, count, hasPrev, hasNext, onPage, noun = 'records', pageSize = 50, onPageSize }: {
+  page: number; count: number; hasPrev: boolean; hasNext: boolean; onPage: (page: number) => void; noun?: string
+  pageSize?: number; onPageSize?: (size: number) => void
+}) {
+  if (!count) return null
+  const pages = Math.max(1, Math.ceil(count / pageSize))
+  const first = (page - 1) * pageSize + 1
+  const last = Math.min(count, page * pageSize)
   return (
-    <div className="flex items-center justify-between gap-3 px-5 py-3">
-      <span className="text-paragraph-sm text-text-sub-600">
-        Page {page} · {count} {noun}
+    <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+      <span className="text-paragraph-sm text-text-sub-600" aria-live="polite">
+        Showing <b className="font-medium text-text-strong-950 tabular-nums">{first.toLocaleString('en-IN')}–{last.toLocaleString('en-IN')}</b> of{' '}
+        <b className="font-medium text-text-strong-950 tabular-nums">{count.toLocaleString('en-IN')}</b> {noun}
+        {pages > 1 && <> · page {page.toLocaleString('en-IN')} of {pages.toLocaleString('en-IN')}</>}
       </span>
-      <div className="flex gap-2">
-        <Button size="xsmall" icon={RiArrowLeftSLine} disabled={!hasPrev} onClick={() => onPage(page - 1)}>
-          Previous
-        </Button>
-        <Button size="xsmall" iconRight={RiArrowRightSLine} disabled={!hasNext} onClick={() => onPage(page + 1)}>
-          Next
-        </Button>
+      <div className="flex items-center gap-2">
+        {onPageSize && (
+          <label className="flex items-center gap-1.5 text-paragraph-sm text-text-sub-600">
+            Rows
+            <select aria-label="Rows per page" value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))}
+              className="h-8 rounded-lg bg-bg-white-0 px-2 text-paragraph-sm text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+              {[25, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+        )}
+        {pages > 1 && <>
+          <Button size="xsmall" disabled={!hasPrev} onClick={() => onPage(1)} aria-label="First page">First</Button>
+          <Button size="xsmall" icon={RiArrowLeftSLine} disabled={!hasPrev} onClick={() => onPage(page - 1)}>Previous</Button>
+          <Button size="xsmall" iconRight={RiArrowRightSLine} disabled={!hasNext} onClick={() => onPage(page + 1)}>Next</Button>
+          <Button size="xsmall" disabled={!hasNext} onClick={() => onPage(pages)} aria-label="Last page">Last</Button>
+        </>}
       </div>
     </div>
   )
+}
+
+/** A list's page and rows per page, kept in the page address (?page=, ?size=) so a refresh stays on the same page.
+ *  Searching with new filters goes back to page 1 (useFilters drops ?page=). */
+export function usePage(defaultSize = 50): { page: number; size: number; setPage: (p: number) => void; setSize: (n: number) => void } {
+  const [params, setParams] = useSearchParams()
+  const page = Math.max(1, Number(params.get('page')) || 1)
+  const size = Number(params.get('size')) || defaultSize
+  const write = (changes: Record<string, number>) => {
+    const url = new URLSearchParams(window.location.search)
+    for (const [k, v] of Object.entries(changes)) {
+      if ((k === 'page' && v === 1) || (k === 'size' && v === defaultSize)) url.delete(k)
+      else url.set(k, String(v))
+    }
+    setParams(url)
+  }
+  return { page, size, setPage: (p) => write({ page: p }), setSize: (n) => write({ size: n, page: 1 }) }
 }
 
 /* -------------------------------------------------------------------- stat */
@@ -585,9 +664,18 @@ export function ReasonDialog({ title, onSubmit, onClose, busy, children, confirm
 /* ------------------------------------------------------------------- hooks */
 
 /** useState whose first value comes from the URL (?name=), so a home-screen tile can open a list already filtered. */
+/** A filter kept in the page address (?name=value), so a refresh, a shared link or Back shows the same list.
+ *  The fallback is used while the address doesn't carry the filter; choosing the fallback removes it from the address. */
 export function useParamState(name: string, fallback = ''): [string, (v: string) => void] {
-  const [params] = useSearchParams()
-  const [value, setValue] = useState(params.get(name) ?? fallback)
+  const [params, setParams] = useSearchParams()
+  const value = params.has(name) ? params.get(name)! : fallback
+  const setValue = useCallback((v: string) => {
+    // Read the address afresh: several filters can change in one click, each must keep the others.
+    const next = new URLSearchParams(window.location.search)
+    if (v === fallback) next.delete(name)
+    else next.set(name, v)
+    setParams(next, { replace: true })
+  }, [name, fallback, setParams])
   return [value, setValue]
 }
 

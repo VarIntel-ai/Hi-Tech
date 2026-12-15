@@ -1,7 +1,7 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiEditLine,
-  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiSaveLine, RiSearchLine, RiShoppingBag3Line,
+  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiSaveLine, RiShoppingBag3Line,
   RiStickyNoteLine, RiTimeLine, RiUploadCloud2Line, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -10,11 +10,11 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Item, Party, PurchaseCalc, PurchaseOrder, PurchaseOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
+  Modal, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { LINE_TYPES, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
@@ -26,65 +26,60 @@ const STATUSES = [
   { value: 'X', label: 'Cancelled' },
 ]
 
+const PO_COLUMNS: GridColumn<PurchaseOrder>[] = [
+  { key: 'number', label: 'Order no.', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'type', label: 'Type', width: 140, filter: { options: PO_TYPES }, text: (r) => r.po_type_display, cell: (r) => <span className="text-text-sub-600">{r.po_type_display}</span> },
+  { key: 'party', label: 'Supplier', width: 240, filter: 'text', text: (r) => r.party_name,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'revision', label: 'Rev.', width: 70, align: 'right', filter: 'number', text: (r) => r.revision_no || '', cell: (r) => <span className="text-text-sub-600">{r.revision_no || ''}</span> },
+  { key: 'taxable', label: 'Taxable', width: 120, align: 'right', filter: 'number', text: (r) => r.taxable_value, cell: (r) => money(r.taxable_value) },
+  { key: 'gst', label: 'GST', width: 110, align: 'right', filter: 'number', text: (r) => sumTax(r).toFixed(2), cell: (r) => money(sumTax(r)) },
+  { key: 'total', label: 'Total', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total,
+    cell: (r) => <span className="font-medium text-text-strong-950">{money(r.grand_total)}</span> },
+  { key: 'status', label: 'Status', width: 150, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 /** Purchase order register; with ?status=D it is the approval list (legacy S2021 P.O. Approval). */
 export function PurchaseOrderList({ approval = false }: { approval?: boolean }) {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState(approval ? 'D' : '')
-  const [from, setFrom] = useState(approval ? '' : firstOfMonth())
-  const [to, setTo] = useState(approval ? '' : today())
-  const [page, setPage] = useState(1)
+  const grid = useGrid(PO_COLUMNS, { status: approval ? 'D' : '', from: approval ? '' : firstOfMonth(), to: approval ? '' : today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
   const [uploading, setUploading] = useState(false)
-  const debounced = useDebounced(search, 300)
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, status, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    queryKey: ['/purchase/orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
+    queryKey: ['/purchase/orders', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = !approval && can('purchase.add_purchaseorder') ? [
+    { label: 'Upload Excel (multi)', icon: RiFileExcel2Line, onClick: () => setUploading(true) },
+    { label: 'New order', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/orders/new') },
+  ] : []
+  const title = approval ? 'Purchase order approval' : 'Purchase / job orders'
   return (
     <div>
       <PageHeader
-        title={approval ? 'Purchase order approval' : 'Purchase / job orders'}
+        title={title}
         code={approval ? 'S2021' : 'S2029'}
         icon={approval ? RiCheckDoubleLine : RiShoppingBag3Line}
         description={approval ? 'Orders waiting for authorisation. Open one to check and authorise it.' : 'Orders to suppliers with GST, approval and revisions.'}
-      >
-        {!approval && can('purchase.add_purchaseorder') && <Button icon={RiFileExcel2Line} onClick={() => setUploading(true)}>Upload Excel (multi)</Button>}
-        {!approval && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/orders/new">New order</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Order no., supplier, quotation" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Order no.</Th><Th>Date</Th><Th>Type</Th><Th>Supplier</Th><Th align="right">Rev.</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Total</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td muted>{r.po_type_display}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td align="right" muted>{r.revision_no || ''}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
-                  <Td align="right" className="tabular-nums">{money(sumTax(r))}</Td>
-                  <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiShoppingBag3Line}>{approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="orders" />}
-      </Card>
+      />
+      <DataGrid listKey={approval ? 'purchase-order-approval' : 'purchase-orders'} title={title} grid={grid} fetchPage={fetchPage} data={list.data}
+        loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/orders/${r.id}`)} actions={actions} noun="orders"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty={approval ? 'Nothing is waiting for approval.' : 'No orders match. Widen the period or clear a filter.'}
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
+        </>} />
       {uploading && <MultiUpload onClose={() => setUploading(false)} />}
     </div>
   )

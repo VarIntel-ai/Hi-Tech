@@ -1,12 +1,12 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import { useQuery } from '@tanstack/react-query'
 import { RiFileExcel2Line, RiTimeLine } from '@remixicon/react'
-import { useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { Item, Party, PendingChallanRow } from '../../api/types'
 import { Lookup } from '../../components/Lookup'
-import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
+import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr, useFilters } from '../../components/ui'
 import { date, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
 
@@ -24,15 +24,11 @@ function exportCsv(rows: PendingChallanRow[]) {
 
 /** Party and item wise pending job work challans (legacy "F57 Pending Report"). */
 export function PendingChallans() {
-  const [params] = useSearchParams()
   // A pending report has no start date: an old challan that is still open is exactly what it is for, and the home
   // screen counts every open challan whatever its age.
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState(today())
-  const [party, setParty] = useState<number | null>(params.get('party') ? Number(params.get('party')) : null)
-  const [minAge, setMinAge] = useState(params.get('min_age') ?? '')
-  const [item, setItem] = useState<number | null>(null)
-  const [show, setShow] = useState('pending')
+  // Party and item are lookups holding an id, kept as text in the address.
+  const f = useFilters({ from: '', to: today(), party: '', min_age: '', item: '', show: 'pending' })
+  const { from, to, party, min_age: minAge, item, show } = f.applied
   const report = useQuery({
     queryKey: ['pending-challans', from, to, party, item, show],
     queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ from, to, party, item, show })}`, { allUnits: true }),
@@ -60,18 +56,18 @@ export function PendingChallans() {
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
-        <FilterBar className="no-print">
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
-          <InlineField label="Up to"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+        <FilterBar className="no-print" onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="From"><TextInput type="date" className="w-40" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="Up to"><TextInput type="date" className="w-40" value={f.draft.to} onChange={f.set('to')} /></InlineField>
           <div className="w-60">
-            <Lookup<Party> endpoint="/masters/parties/" value={party} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id)} placeholder="All parties" aria-label="Party" />
+            <Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => f.set('party')(id ? String(id) : '')} placeholder="All parties" aria-label="Party" />
           </div>
           <div className="w-60">
-            <Lookup<Item> endpoint="/masters/items/" value={item} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id)} placeholder="All items" aria-label="Item" />
+            <Lookup<Item> endpoint="/masters/items/" value={Number(f.draft.item) || null} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => f.set('item')(id ? String(id) : '')} placeholder="All items" aria-label="Item" />
           </div>
-          <Select aria-label="Show" className="w-36" value={show} onChange={setShow}
+          <Select aria-label="Show" className="w-36" value={f.draft.show} onChange={f.set('show')}
             options={[{ value: 'pending', label: 'Pending' }, { value: 'complete', label: 'Complete' }, { value: 'all', label: 'All' }]} />
-          <InlineField label="Age at least"><TextInput type="number" className="w-24" value={minAge} onChange={setMinAge} suffix="days" aria-label="Minimum age in days" /></InlineField>
+          <InlineField label="Age at least"><TextInput type="number" className="w-24" value={f.draft.min_age} onChange={f.set('min_age')} suffix="days" aria-label="Minimum age in days" /></InlineField>
         </FilterBar>
         <div className="no-print border-b border-stroke-soft-200 px-5 py-3">
           <HintText>Dispatches on posted sales invoices to the same party for the same item are set against the oldest challan first. Under GST, material received for job work must go back within one year; challans older than 300 days are highlighted.</HintText>

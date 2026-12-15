@@ -90,7 +90,7 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
         model = NumberSeries
         fields = [
             "id", "financial_year", "financial_year_name", "doc_type", "doc_type_display", "code", "name",
-            "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "preview",
+            "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "no_back_date", "preview",
         ]
 
     def get_preview(self, obj):

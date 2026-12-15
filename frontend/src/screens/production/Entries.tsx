@@ -1,5 +1,5 @@
 import {
-  RiAddLine, RiArrowLeftLine, RiCloseCircleLine, RiDeleteBinLine, RiErrorWarningLine, RiFlaskLine, RiHammerLine, RiSaveLine, RiSearchLine,
+  RiAddLine, RiArrowLeftLine, RiCloseCircleLine, RiDeleteBinLine, RiErrorWarningLine, RiFlaskLine, RiHammerLine, RiSaveLine,
   RiSendPlaneLine, RiToolsLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -7,10 +7,10 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import {
-  Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Modal, Notice,
-  PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Modal, Notice,
+  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
@@ -20,57 +20,45 @@ import { UnitTag } from '../../components/UnitTag'
 const STATUSES = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const n = (v: string | number | null | undefined) => Number(v || 0)
 
+const ENTRY_COLUMNS: GridColumn<ProductionEntry>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'shift', label: 'Shift', width: 90, filter: 'text', text: (r) => r.shift_code, cell: (r) => <span className="text-text-sub-600">{r.shift_code}</span> },
+  { key: 'items', label: 'Items', width: 260, filter: 'text', text: (r) => r.lines.map((l) => l.item_code).join(', '), cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
+  { key: 'made', label: 'Made', width: 100, align: 'right', filter: 'number', text: (r) => r.totals.prod_qty, cell: (r) => qty(r.totals.prod_qty) },
+  { key: 'rejected', label: 'Rejected', width: 100, align: 'right', filter: 'number', text: (r) => r.totals.rej_qty,
+    cell: (r) => (n(r.totals.rej_qty) ? <span className="text-error-base">{qty(r.totals.rej_qty)}</span> : '') },
+  { key: 'good', label: 'Good', width: 100, align: 'right', filter: 'number', text: (r) => r.totals.ok_qty, cell: (r) => <span className="font-medium">{qty(r.totals.ok_qty)}</span> },
+  { key: 'status', label: 'Status', width: 130, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function ProductionList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
-  const list = useQuery({
-    queryKey: ['/production/entries', debounced, status, from, to, page],
-    queryFn: () => api<Page<ProductionEntry>>(`/production/entries/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`, { allUnits: true }),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const grid = useGrid(ENTRY_COLUMNS, { status: '', from: firstOfMonth(), to: today() }, '-date')
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, size: number) =>
+    api<Page<ProductionEntry>>(`/production/entries/${qs({ ...grid.params, from: undefined, to: undefined, status, date_from: from, date_to: to, page: p, page_size: size })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/entries', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  const actions: GridAction[] = can('production.add_productionentry')
+    ? [{ label: 'New entry', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/production/entries/new') }] : []
   return (
     <div>
       <PageHeader title="Production entry" code="S4004" icon={RiToolsLine}
-        description="What was made each shift against work orders: good and rejected quantity, machine, operator and hours. Posting uses up material by the BOM and puts the parts in stock (or in QC hold).">
-        {can('production.add_productionentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/entries/new">New entry</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, item, work order" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Shift</Th><Th>Items</Th><Th align="right">Made</Th><Th align="right">Rejected</Th><Th align="right">Good</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/production/entries/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td muted>{r.shift_code}</Td>
-                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.totals.prod_qty)}</Td>
-                  <Td align="right" className={cn('tabular-nums', n(r.totals.rej_qty) > 0 && 'text-error-base')}>{n(r.totals.rej_qty) ? qty(r.totals.rej_qty) : ''}</Td>
-                  <Td align="right" strong className="tabular-nums">{qty(r.totals.ok_qty)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiToolsLine}>No production in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="entries" />}
-      </Card>
+        description="What was made each shift against work orders: good and rejected quantity, machine, operator and hours. Posting uses up material by the BOM and puts the parts in stock (or in QC hold)." />
+      <DataGrid listKey="production-entries" title="Production entry" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/production/entries/${r.id}`)} actions={actions} noun="entries"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No production matches. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-40" value={f.draft.status} placeholder="All statuses" options={STATUSES} onChange={(v) => f.apply({ status: v })} />
+        </>} />
     </div>
   )
 }

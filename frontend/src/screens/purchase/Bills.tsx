@@ -417,7 +417,7 @@ export function PendingMrn() {
                   <Td align="right" strong>{qty(r.balance_qty)}</Td>
                   <Td muted>{r.uom}</Td>
                   <Td align="right" className="tabular-nums">{money(Number(r.balance_qty) * Number(r.net_rate))}</Td>
-                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={`/purchase/bills/new?party=${r.party}`}>Pass bill</ButtonLink>}</Td>
+                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={`/purchase/bills/new?party=${r.party}${(r as { _unit?: number })._unit ? `&unit=${(r as { _unit?: number })._unit}` : ''}`}>Pass bill</ButtonLink>}</Td>
                 </Tr>
               ))}
               {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={11} icon={RiFileList3Line}>Every receipt has been billed.</EmptyRow>}

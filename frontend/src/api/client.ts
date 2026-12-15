@@ -38,7 +38,9 @@ export const storage = {
  * - A list, report or dashboard query asks for all ticked units with `allUnits` (GET only); the server returns them
  *   together, each row marked with its unit (_unit). Pickers, dropdowns and settings never ask, so a form can only
  *   ever offer the working unit's choices.
- * - A row remembers its unit: anything done to it from the list (print, post, cancel) goes to that unit.
+ * - A row remembers its unit: anything done to it from the list (print, post, cancel) goes to that unit. On an
+ *   entry screen (the record itself, or a new document made from it) the screen moves to that unit: a document made
+ *   from a source record always belongs to the source's unit.
  * - An entry screen opened on a record (from a list, the search, the home screen or a report) looks the record up
  *   across the ticked units; if it belongs to another unit, that unit becomes the working unit and the screen redraws.
  */
@@ -47,6 +49,10 @@ let onRowUnit: (unit: number) => void = () => {}
 export function setRowUnitHandler(fn: (unit: number) => void) {
   onRowUnit = fn
 }
+
+/** Where the user is: a reply may only move the screen to another unit if nothing has changed since it was asked. */
+const scene = () => `${window.location.pathname}|${storage.company}|${storage.units.join(',')}`
+const onEntryScreen = () => /\/(new|\d+)(\/|$)/.test(window.location.pathname)
 
 /** The record number of the entry screen on show ("/sales/invoices/5/transport" -> "5"), if any. */
 function screenRecord(): string | undefined {
@@ -82,6 +88,7 @@ export interface UnitOptions {
 
 /** Sets the headers; says whether the answer may move the entry screen to its record's unit. */
 function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}): boolean {
+  // (the switch below happens before the request leaves, so it can never act on an old reply)
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
   const units = storage.units
   const get = method.toUpperCase() === 'GET'
@@ -94,7 +101,7 @@ function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitO
     const isScreenRecord = Boolean(rec && new RegExp(`/${rec}/$`).test(path.split('?')[0]!))
     if (own && units.includes(own)) {
       company = own
-      if (isScreenRecord && own !== storage.company) onRowUnit(own) // opened from a list: work in the record's unit
+      if (onEntryScreen() && own !== storage.company) onRowUnit(own) // the entry works in the record's own unit
     } else if (get && opts.allUnits) headers.set('X-Companies', units.join(','))
     else if (get) {
       // The entry screen's own record ("/sales/invoices/5/" on /sales/invoices/5): find it in whichever ticked unit.
@@ -170,6 +177,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } & UnitOptions = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const ownRecord = unitHeaders(headers, path, init.method, init)
+  const askedIn = scene()
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -190,7 +198,8 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     // The record lives in another ticked unit: work in that unit (the screen redraws and reads it again there).
     if (ownRecord && typeof unit === 'number') {
       rowUnits.set(path.split('?')[0]!, unit) // later requests about it (lines, PDF, post) go to its unit too
-      if (unit !== storage.company) onRowUnit(unit)
+      // Only if the user is still on this record with the same units: a late reply must not move a newer screen.
+      if (unit !== storage.company && scene() === askedIn) onRowUnit(unit)
     }
   }
   return data as T

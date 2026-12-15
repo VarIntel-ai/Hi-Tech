@@ -9,8 +9,10 @@ const loc = { pathname: '/' }
 g.window = { location: loc }
 let sent: Headers[] = []
 let reply: unknown = {}
+let hold: Promise<void> | null = null
 g.fetch = async (_url: string, init: { headers: Headers }) => {
   sent.push(init.headers)
+  if (hold) await hold
   return new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 const { api, setRowUnitHandler } = await import('./client.ts')
@@ -67,4 +69,29 @@ test('a row from a combined list keeps its unit for actions', async () => {
   store.set('erp.units', '[]')
   await api('/sales/invoices/9/post/', { method: 'POST' })
   assert.equal(last().get('X-Company'), '1', 'with one unit ticked the working unit wins')
+})
+
+test('a late reply does not move a screen the user has since left', async () => {
+  loc.pathname = '/sales/invoices/177'
+  reply = { id: 177, _unit: 2 }
+  let release = () => {}
+  hold = new Promise((r) => { release = r })
+  const pending = api('/sales/invoices/177/')
+  loc.pathname = '/sales/orders/new'
+  store.set('erp.units', '[]')
+  release()
+  await pending
+  hold = null
+  assert.deepEqual(switched, [])
+})
+
+test('a new document made from another unit\'s record moves to that unit', async () => {
+  loc.pathname = '/gate/entries'
+  reply = { results: [{ id: 5, _unit: 2 }] }
+  await api('/gate/entries/', { allUnits: true })
+  loc.pathname = '/gate/receipts/new'
+  reply = { id: 5, _unit: 2 }
+  await api('/gate/entries/5/')
+  assert.equal(last().get('X-Company'), '2')
+  assert.deepEqual(switched, [2], 'the receipt is made in the gate entry\'s unit')
 })

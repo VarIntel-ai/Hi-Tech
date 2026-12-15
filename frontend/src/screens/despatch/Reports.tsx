@@ -83,7 +83,7 @@ export function DespatchPlanning() {
                     <Td align="right" className="tabular-nums">{qty(r.invoiced_qty)}</Td>
                     <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
                     <Td align="right" className={cn('tabular-nums', short && 'font-medium text-error-base')} title={short ? 'Free stock does not cover the quantity still to pack' : undefined}>{qty(r.free_stock)}</Td>
-                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={`/despatch/packing-lists/new?party=${r.party}`}>Pack</ButtonLink>}</Td>
+                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={`/despatch/packing-lists/new?party=${r.party}${(r as { _unit?: number })._unit ? `&unit=${(r as { _unit?: number })._unit}` : ''}`}>Pack</ButtonLink>}</Td>
                   </Tr>
                 )
               })}

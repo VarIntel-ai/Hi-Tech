@@ -4,7 +4,7 @@
  * opens at the top of the page.
  */
 import { RiBuilding2Line, RiLock2Line } from '@remixicon/react'
-import { Component, useLayoutEffect, useState, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { useSession } from '../auth/session'
 import { findMenuItem } from '../menu'
@@ -12,19 +12,40 @@ import { findMenuItem } from '../menu'
 // The new entry whose unit was chosen. Outside React state: choosing another unit redraws the whole screen.
 let chosenFor: string | null = null
 const isNewEntry = (path: string) => /\/new(\/|$)/.test(path)
+/** The screen shown before this one: a new entry made from a record ("Make material receipt") belongs to its unit. */
+let previousPath = ''
 
 export function ScreenOutlet() {
   const outlet = useOutlet()
   const location = useLocation()
-  const { can, units } = useSession()
+  const { can, units, company } = useSession()
   const hit = findMenuItem(location.pathname)
   const [, redraw] = useState(0)
   useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
+  useEffect(() => () => { previousPath = location.pathname }, [location.pathname])
   if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
   // With several units ticked, a new entry first asks which unit it is for: a bill or a challan belongs to one.
-  if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) return <WhichUnit forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
+  if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) {
+    // Made from a record or a report row of a known unit: no question, the new entry belongs to that unit.
+    const given = Number(new URLSearchParams(location.search).get('unit'))
+    const fromRecord = location.search && /\/\d+(\/|$)/.test(previousPath)
+    const unit = units.some((u) => u.id === given) ? given : fromRecord ? company?.id : undefined
+    if (unit) return <SourceUnit unit={unit} forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
+    return <WhichUnit forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
+  }
   // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.
   return <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
+}
+
+/** Work in the source's unit, without asking. */
+function SourceUnit({ unit, forKey, onChosen }: { unit: number; forKey: string; onChosen: () => void }) {
+  const { company, setWorkingUnit } = useSession()
+  useEffect(() => {
+    chosenFor = forKey
+    if (unit === company?.id) onChosen()
+    else setWorkingUnit(unit)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  return null
 }
 
 /** If one screen fails, show the reason there instead of blanking the whole app. */

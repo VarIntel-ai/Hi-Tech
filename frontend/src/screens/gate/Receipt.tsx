@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiEditLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine,
+  RiArrowRightSLine, RiBuilding2Line, RiCalendarLine, RiFileTextLine, RiStackLine, RiCheckboxCircleLine, RiCloseLine, RiMoneyRupeeCircleLine,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -10,11 +11,12 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Modal, Notice, PageHeader,
-  ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
+  ReasonDialog, Select, StatCard, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
 } from '../../components/ui'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
+import { ProcessChain } from '../../components/ProcessChain'
 import { SeriesSelect, useDocSeries } from '../../series'
 
 const RECEIPT_STATUSES = [{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]
@@ -178,12 +180,15 @@ export function ReceiptEditor() {
 
   if (!isNew && receipt.isLoading) return <Loading />
   const err = save.error ?? action.error
+  // The rarely used header fields open by themselves when one of them already has something in it.
+  const moreFilled = Boolean(form.rrgr_no || form.rrgr_date || form.road_permit_no || Number(form.total_cases) || form.rel_no
+    || form.transporter || form.vehicle_no || form.job_work_type || form.job_work)
   const r = receipt.data
 
   return (
     <div>
       <PageHeader
-        title={isNew ? 'New material receipt (job work)' : `Material receipt ${r?.number}`}
+        title={isNew ? 'New material receipt (job work)' : `Material receipt (job work) ${r?.number}`}
         code="S3013"
         icon={RiInboxArchiveLine}
         badge={!isNew ? <StatusBadge status={status} label={r?.status_display} /> : undefined}
@@ -208,35 +213,63 @@ export function ReceiptEditor() {
       {status === 'X' && <Notice tone="warning">Cancelled: {r?.cancel_reason}</Notice>}
 
       <div className="flex flex-col gap-6">
-        <Card title="Receipt details" icon={RiFileList3Line}>
-          <FormGrid as="fieldset" disabled={!editable}>
-            <Field label="Series" error={fieldError(err, 'series')}>
-              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
-            </Field>
-            <Field label="Receipt no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
-            <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
-            <Field label="Gate entry no." error={fieldError(err, 'gate_entry')} hint={gate.data ? `${dateTime(gate.data.entry_at)} · ${gate.data.entry_type_display}` : 'Open job work gate entries'}>
+        {!editable && r && <ReceiptSummary r={r} lines={form.lines} totalValue={totalValue} />}
+        {editable && <Card title="Receipt" icon={RiFileList3Line} description="Pick the gate entry: the supplier, challan and items come from it.">
+          <FormGrid>
+            <Field label="Gate entry (party challan)" required wide error={fieldError(err, 'gate_entry')} hint={isNew ? 'Job work gate entries still waiting for their receipt' : undefined}>
               <Lookup<GateEntry> endpoint="/gate/entries/" value={gateEntryId ?? null} disabled={!isNew} params={{ pending: 'true', entry_type: 'JOB' }}
                 display={(g) => `${g.number} · ${g.party_name} · challan ${g.challan_no}`}
                 onChange={(gid) => set({ gate_entry: gid ?? undefined, lines: [] })} aria-label="Gate entry" />
             </Field>
-            <Field label="Supplier (principal)" wide><TextInput readOnly value={form.party_name ?? gate.data?.party_name ?? ''} /></Field>
-            <Field label="Challan no."><TextInput value={form.challan_no} onChange={(v) => set({ challan_no: v })} /></Field>
-            <Field label="Challan date"><TextInput type="date" value={form.challan_date} onChange={(v) => set({ challan_date: v || null })} /></Field>
-            <Field label="F57 no." hint="Principal's job work challan (ITC-04)" error={fieldError(err, 'f57_no')}><TextInput value={form.f57_no} inputMode="numeric" onChange={(v) => set({ f57_no: v })} /></Field>
-            <Field label="F57 date"><TextInput type="date" value={form.f57_date} onChange={(v) => set({ f57_date: v || null })} /></Field>
-            <Field label="RRGR no."><TextInput value={form.rrgr_no} onChange={(v) => set({ rrgr_no: v })} /></Field>
-            <Field label="RRGR date"><TextInput type="date" value={form.rrgr_date} onChange={(v) => set({ rrgr_date: v || null })} /></Field>
-            <Field label="Road permit no."><TextInput value={form.road_permit_no} onChange={(v) => set({ road_permit_no: v })} /></Field>
-            <Field label="Total cases"><TextInput type="number" align="right" value={form.total_cases} onChange={(v) => set({ total_cases: Number(v) || 0 })} /></Field>
-            <Field label="Rel. no."><TextInput value={form.rel_no} onChange={(v) => set({ rel_no: v })} /></Field>
-            <Field label="Transporter"><TextInput value={form.transporter} onChange={(v) => set({ transporter: v })} /></Field>
-            <Field label="Vehicle no."><TextInput value={form.vehicle_no} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>
-            <Field label="Job work type"><Select value={form.job_work_type ?? ''} placeholder="Not said" onChange={(v) => set({ job_work_type: v as Form['job_work_type'] })}
-              options={[{ value: 'N', label: 'Normal job work' }, { value: 'C', label: 'Capital job work' }]} /></Field>
-            <Field label="Job work (process)"><TextInput value={form.job_work} placeholder="e.g. Anodizing" onChange={(v) => set({ job_work: v })} /></Field>
+            <Field label="Date" required error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
+            <Field label="Series" error={fieldError(err, 'series')} hint={isNew ? `Receipt no. on saving: ${(series.data ?? []).find((x) => x.id === form.series)?.preview ?? '—'}` : `Receipt no. ${form.number}`}>
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} next={false} onChange={(id) => set({ series: id })} />
+            </Field>
           </FormGrid>
-        </Card>
+          {gate.data && (
+            <div className="mx-5 mb-5 grid gap-x-8 gap-y-3 rounded-xl bg-bg-weak-50 px-4 py-3 sm:grid-cols-2 xl:grid-cols-4">
+              {([
+                ['Supplier (principal)', gate.data.party_name, gate.data.party_code],
+                ['Party challan', gate.data.challan_no || '—', date(gate.data.challan_date)],
+                ['Arrived at gate', dateTime(gate.data.entry_at), gate.data.vehicle_no ? `Vehicle ${gate.data.vehicle_no}` : undefined],
+                ['Items on the challan', `${gate.data.lines.length} line${gate.data.lines.length === 1 ? '' : 's'}`, `${qty(String(gate.data.lines.reduce((t, l) => t + Number(l.challan_qty || 0), 0)))} pcs`],
+              ] as [string, string, string | undefined][]).map(([k, v, sub]) => (
+                <div key={k} className="min-w-0">
+                  <div className="text-label-xs text-text-soft-400">{k}</div>
+                  <div className="truncate text-label-md text-text-strong-950" title={v}>{v}</div>
+                  {sub && <div className="text-paragraph-xs text-text-sub-600">{sub}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+          <FormGrid className="border-t border-stroke-soft-200 pt-5">
+            <Field label="F57 no." hint="Principal's job work challan (ITC-04). Left blank, the party challan no. is used." error={fieldError(err, 'f57_no')}>
+              <TextInput value={form.f57_no} inputMode="numeric" placeholder={gate.data?.challan_no || ''} onChange={(v) => set({ f57_no: v })} />
+            </Field>
+            <Field label="F57 date"><TextInput type="date" value={form.f57_date} onChange={(v) => set({ f57_date: v || null })} /></Field>
+            <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
+          </FormGrid>
+          <details className="group border-t border-stroke-soft-200 px-5 py-3" open={moreFilled || undefined}>
+            <summary className="flex cursor-pointer select-none items-center gap-2 text-label-sm text-text-sub-600 marker:content-none">
+              <RiArrowRightSLine className="size-5 transition group-open:rotate-90" />
+              More details — challan correction, RRGR, road permit, cases, transporter, vehicle, job work type
+            </summary>
+            <FormGrid className="px-0 pb-1 pt-4">
+              <Field label="Challan no." hint="As on the gate entry; change only to correct it"><TextInput value={form.challan_no} onChange={(v) => set({ challan_no: v })} /></Field>
+              <Field label="Challan date"><TextInput type="date" value={form.challan_date} onChange={(v) => set({ challan_date: v || null })} /></Field>
+              <Field label="RRGR no."><TextInput value={form.rrgr_no} onChange={(v) => set({ rrgr_no: v })} /></Field>
+              <Field label="RRGR date"><TextInput type="date" value={form.rrgr_date} onChange={(v) => set({ rrgr_date: v || null })} /></Field>
+              <Field label="Road permit no."><TextInput value={form.road_permit_no} onChange={(v) => set({ road_permit_no: v })} /></Field>
+              <Field label="Total cases"><TextInput type="number" align="right" value={form.total_cases} onChange={(v) => set({ total_cases: Number(v) || 0 })} /></Field>
+              <Field label="Rel. no."><TextInput value={form.rel_no} onChange={(v) => set({ rel_no: v })} /></Field>
+              <Field label="Transporter"><TextInput value={form.transporter} onChange={(v) => set({ transporter: v })} /></Field>
+              <Field label="Vehicle no."><TextInput value={form.vehicle_no} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>
+              <Field label="Job work type"><Select value={form.job_work_type ?? ''} placeholder="Not said" onChange={(v) => set({ job_work_type: v as Form['job_work_type'] })}
+                options={[{ value: 'N', label: 'Normal job work' }, { value: 'C', label: 'Capital job work' }]} /></Field>
+              <Field label="Job work (process)"><TextInput value={form.job_work} placeholder="e.g. Anodizing" onChange={(v) => set({ job_work: v })} /></Field>
+            </FormGrid>
+          </details>
+        </Card>}
 
         <Card title="Items" icon={RiInboxArchiveLine} bodyClassName="p-2">
           {fieldError(err, 'lines') && <p className="px-3 pt-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
@@ -277,9 +310,6 @@ export function ReceiptEditor() {
               <tfoot><tr><Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Total value</Tf><Tf align="right" className="tabular-nums">{money(totalValue)}</Tf><Tf colSpan={isNew ? 3 : 4} /></tr></tfoot>
             </Table>
           )}
-          <FormGrid className="border-t border-stroke-soft-200 px-3 pb-2 pt-4 mt-2">
-            <Field label="Remarks" wide><TextInput value={form.remarks} disabled={!editable} onChange={(v) => set({ remarks: v })} /></Field>
-          </FormGrid>
         </Card>
       </div>
       {reopening && (
@@ -296,5 +326,52 @@ export function ReceiptEditor() {
       )}
       {cancelling && <ReasonDialog title="Cancel this receipt?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
+  )
+}
+
+/** A saved receipt that isn't being changed: the facts at a glance instead of a grid of greyed-out boxes. */
+function ReceiptSummary({ r, lines, totalValue }: { r: JobWorkReceipt; lines: ReceiptLine[]; totalValue: number }) {
+  const sum = (f: (l: ReceiptLine) => string | number | null | undefined) => lines.reduce((s, l) => s + Number(f(l) || 0), 0)
+  const received = sum((l) => l.received_qty)
+  const rejected = sum((l) => l.rejected_qty)
+  const rework = lines.filter((l) => l.receive_type === 'R').length
+  const more: [string, string][] = ([
+    ['RRGR', [r.rrgr_no, date(r.rrgr_date)].filter(Boolean).join(' · ')],
+    ['Road permit no.', r.road_permit_no],
+    ['Total cases', r.total_cases ? String(r.total_cases) : ''],
+    ['Rel. no.', r.rel_no],
+    ['Transporter', r.transporter],
+    ['Vehicle no.', r.vehicle_no],
+    ['Job work type', r.job_work_type === 'C' ? 'Capital job work' : r.job_work_type === 'N' ? 'Normal job work' : ''],
+    ['Job work (process)', r.job_work],
+  ] as [string, string | null | undefined][]).filter((x): x is [string, string] => Boolean(x[1]))
+  return (
+    <>
+      <ProcessChain kind="jw_receipt" id={r.id} />
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <StatCard icon={RiBuilding2Line} label="Supplier (principal)" value={<span className="text-label-lg">{r.party_name}</span>} sub={r.party_code} />
+        <StatCard icon={RiFileTextLine} tone="feature" label="Party challan" value={<span className="text-label-lg">{r.challan_no || '—'}</span>}
+          sub={[date(r.challan_date), r.f57_no && `F57 ${r.f57_no}${r.f57_date && r.f57_date !== r.challan_date ? ` (${date(r.f57_date)})` : ''}`].filter(Boolean).join(' · ')} />
+        <StatCard icon={RiCalendarLine} tone="information" label="Receipt date" value={<span className="text-label-lg">{date(r.date)}</span>} sub={r.remarks || 'No remarks'} />
+      </div>
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+        <StatCard icon={RiStackLine} label="Items" value={lines.length} sub={rework ? `${rework} on rework` : 'All normal'} />
+        <StatCard icon={RiCheckboxCircleLine} tone="success" label="Accepted qty" value={qty(String(received - rejected))} sub={`of ${qty(String(received))} received`} />
+        <StatCard icon={RiCloseLine} tone={rejected ? 'error' : 'primary'} label="Rejected qty" value={qty(String(rejected))} sub={rejected ? 'Kept out of stock' : 'Nothing rejected'} />
+        <StatCard icon={RiMoneyRupeeCircleLine} tone="warning" label="Value" value={money(totalValue)} sub="Job work value of the parts" />
+      </div>
+      {more.length > 0 && (
+        <Card title="Receipt details" icon={RiFileList3Line}>
+          <dl className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 xl:grid-cols-4">
+            {more.map(([k, v]) => (
+              <div key={k} className={k === 'Remarks' ? 'sm:col-span-2 xl:col-span-4' : undefined}>
+                <dt className="text-label-xs uppercase tracking-wide text-text-soft-400">{k}</dt>
+                <dd className="m-0 mt-1 break-words text-paragraph-sm text-text-strong-950">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      )}
+    </>
   )
 }

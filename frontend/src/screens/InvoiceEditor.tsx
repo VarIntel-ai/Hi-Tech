@@ -25,6 +25,7 @@ import {
   StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
+import { ProcessChain } from '../components/ProcessChain'
 import { SeriesSelect, seriesForDate } from '../series'
 
 export const INVOICE_TYPES = [
@@ -430,6 +431,8 @@ export function InvoiceEditor() {
         cancelled={status === 'X' ? invoice.data ?? null : null} />
 
       {shownStage === 'bill' && <div className="flex flex-col gap-6">
+        {/* Job work: the customer's order, challans and material receipts these parts came in on. */}
+        {!isNew && form.job_work && invoice.data && <ProcessChain kind="invoice" id={invoice.data.id} />}
         {/* Posted or cancelled: the bill reads as a summary first; "Full form" shows the entry form as posted. */}
         {status !== 'D' && !fullForm && invoice.data ? (
           <BillDetail invoice={invoice.data} onShowForm={() => setFullForm(true)}

@@ -155,6 +155,35 @@ class GateLineRegisterTests(GateFlowTests):
         self.assertIn("belongs to another party", str(res.data))
         self.assertNotIn(pl.order.number, str(res.data))
 
+    def test_purchase_chain_shows_the_po_the_receipt_was_booked_against(self):
+        from apps.masters.models import Location
+        from apps.purchase.models import MaterialReceipt, MaterialReceiptLine
+        pl = self._po(qty="100")
+        res = self.client.post("/api/gate/entries/", {
+            "series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "PUR", "party": self.party.pk,
+            "challan_no": "FREE1", "challan_date": "2026-06-14", "invoice_value": "1", "delivery_mode": "HAND",
+            "delivery_person": "Ramesh", "contact_no": "9800000000", "lines": [{"item": self.plate.pk, "challan_qty": "10"}]}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        gid = res.data["id"]
+        chain = self.client.get(f"/api/gate/process-chain/?kind=gate_entry&id={gid}").data
+        self.assertEqual(chain["steps"][0]["docs"], [])  # the gate line names no PO
+        mr = MaterialReceipt.objects.create(company=self.company, financial_year=pl.order.financial_year, series=pl.order.series,
+                                            number="MR-T1", date=pl.order.date.replace(day=15), party=self.party, gate_entry_id=gid)
+        MaterialReceiptLine.objects.create(receipt=mr, line_no=1, po_line=pl, item=self.plate, received_qty=10,
+                                           location=Location.objects.filter(company=self.company).first())
+        chain = self.client.get(f"/api/gate/process-chain/?kind=purchase_receipt&id={mr.pk}").data
+        self.assertEqual(chain["flow"], "purchase")
+        self.assertEqual([d["id"] for d in chain["steps"][0]["docs"]], [pl.order_id])
+        self.assertTrue(chain["steps"][2]["docs"][0]["current"])
+
+    def test_chain_is_empty_for_entries_outside_the_two_flows(self):
+        from apps.gate.models import GateEntry
+        res = self.client.post("/api/gate/entries/", self._gate_body_one(self.order_lines[self.plate.pk], "5", "RET1"), format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(self.client.get(f"/api/gate/process-chain/?kind=gate_entry&id={res.data['id']}").data["flow"], "job_work")
+        GateEntry.objects.filter(pk=res.data["id"]).update(entry_type=GateEntry.EntryType.RETURNABLE)
+        self.assertEqual(self.client.get(f"/api/gate/process-chain/?kind=gate_entry&id={res.data['id']}").data, {"flow": None, "steps": []})
+
     def test_closed_customer_order_cannot_be_picked_but_job_work_has_no_qty_limit(self):
         ol = self.order_lines[self.plate.pk]
         res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "999999")}, format="json")

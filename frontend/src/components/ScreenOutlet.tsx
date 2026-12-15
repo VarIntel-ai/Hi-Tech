@@ -16,7 +16,8 @@ export function ScreenOutlet() {
   const hit = findMenuItem(location.pathname)
   useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
-  return <ScreenErrorBoundary resetKey={location.key}>{outlet}</ScreenErrorBoundary>
+  // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.
+  return <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
 }
 
 /** If one screen fails, show the reason there instead of blanking the whole app. */

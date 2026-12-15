@@ -80,6 +80,7 @@ class BrandingTests(TestCase):
             admin.put(URL, {"logo": SimpleUploadedFile("b.png", png())}, format="multipart")
         second = Branding.get().logo.name
         self.assertNotEqual(first, second)
+        self.assertNotEqual(self.client_for().get(URL).data["logo"].split("v=")[1], first.rsplit("/", 1)[-1])
         self.assertFalse(storage.exists(first))
         self.assertTrue(storage.exists(second))
         with self.captureOnCommitCallbacks(execute=True):

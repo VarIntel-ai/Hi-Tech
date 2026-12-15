@@ -1,6 +1,8 @@
 """The group's name and logo (top left of every screen). Anyone may read them, the sign-in page included: a logo is
 not secret. Changing them needs the right to change company settings."""
 
+from urllib.parse import quote
+
 from django.db import transaction
 from django.http import FileResponse, Http404
 from rest_framework import permissions
@@ -31,7 +33,8 @@ def _sniff(head):
 
 
 def _data(b):
-    v = int(b.updated_at.timestamp()) if b.pk and b.updated_at else 0
+    # The address changes with every new picture (the stored file name is unique), so browsers never keep an old one.
+    v = quote(b.logo.name.rsplit("/", 1)[-1]) if b.logo else ""
     return {"name": b.name, "logo": f"/api/branding/logo/?v={v}" if b.logo else None}
 
 

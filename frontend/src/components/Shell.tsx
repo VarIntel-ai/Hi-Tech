@@ -110,7 +110,6 @@ export function Shell() {
           className="flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
           <RiApps2Line className="size-5" />
         </NavLink>
-        <UserMenu />
       </header>
 
       {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
@@ -133,6 +132,10 @@ export function Shell() {
         {collapsed
           ? <><div className="hidden min-h-0 flex-1 lg:flex"><Rail onPick={(m) => { setPicked(m); setCollapsed(false) }} /></div><div className="flex min-h-0 flex-1 flex-col lg:hidden"><Navigation picked={picked} onPick={setPicked} /></div></>
           : <Navigation picked={picked} onPick={setPicked} />}
+        {/* who is signed in: at the foot of the menu, under a line */}
+        <div className={cn('shrink-0 border-t border-stroke-soft-200 p-2', collapsed && 'lg:flex lg:justify-center lg:px-0')}>
+          <UserMenu compact={collapsed} />
+        </div>
       </aside>
 
       {/* the screen: one card on the same surface as the header and menu */}
@@ -376,12 +379,12 @@ function CompanySwitcher() {
           <div className="flex items-center gap-2 px-2 pb-1 pt-1.5">
             <p className="flex-1 text-paragraph-xs text-text-sub-600">
               {!draft.length ? 'Tick at least one unit.'
-                : draft.length > 1 ? `Lists, reports and home add these up together, each row marked with its unit. New entries ask which unit; books of account and GST returns stay one unit (${company && draft.includes(company.id) ? company.code : 'the first ticked'}).`
-                : 'Screens show this unit.'}
+                : draft.length > 1 ? `Lists, reports and home will show ${draft.length === companies.length ? 'all units' : `these ${draft.length} units`} together. Account books and GST returns stay in ${company && draft.includes(company.id) ? company.code : 'one unit'}.`
+                : 'Every screen will show this unit only.'}
             </p>
             <button type="button" disabled={!draft.length} onClick={apply}
-              className="rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white transition hover:bg-primary-darker disabled:opacity-40">
-              Show
+              className="shrink-0 rounded-lg bg-primary-base px-3 py-1.5 text-label-sm text-static-white transition hover:bg-primary-darker disabled:opacity-40">
+              Apply
             </button>
           </div>
         </Dropdown.Content>
@@ -399,7 +402,7 @@ function Tick({ on, partly }: { on: boolean; partly?: boolean }) {
   )
 }
 
-function UserMenu() {
+function UserMenu({ compact = false }: { compact?: boolean }) {
   const { user, logout, can } = useSession()
   const { mode, setMode } = useTheme()
   const navigate = useNavigate()
@@ -421,11 +424,17 @@ function UserMenu() {
     )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
-        <button type="button" title={name} aria-label={`Your profile: ${name}`} className="shrink-0 rounded-full transition hover:opacity-90">
-          <div className="side-avatar">{initials(name || '?')}</div>
+        <button type="button" title={name} aria-label={`Your profile: ${name}`}
+          className={cn('flex min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50', compact ? 'lg:w-auto' : 'w-full')}>
+          <div className="side-avatar shrink-0">{initials(name || '?')}</div>
+          <span className={cn('min-w-0 flex-1', compact && 'lg:hidden')}>
+            <span className="block truncate text-label-sm text-text-strong-950">{name}</span>
+            <span className="block truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</span>
+          </span>
+          <RiExpandUpDownLine className={cn('size-4 shrink-0 text-text-soft-400', compact && 'lg:hidden')} />
         </button>
       </Dropdown.Trigger>
-      <Dropdown.Content align="end" className="w-[260px]">
+      <Dropdown.Content side="top" align="start" className="w-[260px]">
         <div className="px-2 pb-2 pt-1">
           <div className="truncate text-label-sm text-text-strong-950">{name}</div>
           <div className="truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</div>

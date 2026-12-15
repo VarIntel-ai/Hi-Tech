@@ -17,6 +17,7 @@ import {
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [
   { value: 'D', label: 'Draft' },
@@ -117,9 +118,7 @@ export function PurchaseBillEditor() {
   })
 
   useEffect(() => { if (bill.data) setForm({ ...bill.data }) }, [bill.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<PurchaseBillLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
@@ -251,8 +250,7 @@ export function PurchaseBillEditor() {
             <Card title="Voucher" icon={RiFileTextLine} description="The voucher number is given when the bill is posted">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fieldError(err, 'series')}>
-                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
                 </Field>
                 <Field label="Voucher no."><TextInput readOnly value={form.number || '(on posting)'} /></Field>
                 <Field label="Voucher date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

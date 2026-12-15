@@ -19,6 +19,7 @@ import { useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Requirement, Shift, WorkOrder, WorkOrderLine } from './types'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }]
 const TYPES = [{ value: 'IN', label: 'In-house' }, { value: 'JW', label: 'Job work' }]
@@ -91,9 +92,7 @@ export function WorkOrderEditor() {
   const machines = useProdList<Machine>('/production/machines/')
   const shifts = useProdList<Shift>('/production/shifts/')
   useEffect(() => { if (wo.data) setForm({ ...wo.data }) }, [wo.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   const status = wo.data?.status ?? 'D'
   const editable = status === 'D' && can(isNew ? 'production.add_workorder' : 'production.change_workorder')
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
@@ -144,7 +143,7 @@ export function WorkOrderEditor() {
         <Card title="Work order">
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
             </Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Type"><Select value={form.wo_type ?? 'IN'} onChange={(v) => set({ wo_type: v as 'IN' | 'JW' })} options={TYPES} /></Field>

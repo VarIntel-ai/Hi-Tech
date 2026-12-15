@@ -18,6 +18,7 @@ import {
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { LINE_TYPES, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting approval' },
@@ -166,9 +167,7 @@ export function PurchaseOrderEditor() {
   const party = useParty(form.party)
 
   useEffect(() => { if (order.data) setForm({ ...order.data }) }, [order.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const status = order.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('purchase.add_purchaseorder') : can('purchase.change_purchaseorder'))
@@ -293,8 +292,7 @@ export function PurchaseOrderEditor() {
             <Card title="Order details" icon={RiFileTextLine} description="Series, number, type and validity">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fieldError(err, 'series')}>
-                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
                 </Field>
                 <Field label="Order no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
                 <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

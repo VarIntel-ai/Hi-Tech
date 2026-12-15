@@ -9,6 +9,7 @@ import {
 } from '../../components/ui'
 import { qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 interface PlanRow {
   item: number; item_code: string; item_name: string; uom: string; parties: { id: number; name: string }[]
@@ -165,7 +166,8 @@ function MakeDialog({ rows, plan, busy, error, onClose, onSubmit }: {
   const series = useSeries('WO')
   const [pick, setPick] = useState<number | null>(null)
   const [when, setWhen] = useState(today())
-  const chosen = pick ?? series.data?.find((s) => s.is_default)?.id ?? series.data?.[0]?.id ?? null
+  const seriesList = useDocSeries(series.data, when, pick, true, setPick)
+  const chosen = pick
   const shared = rows.filter((r) => r.is_jobwork && r.parties.length > 1)
   return (
     <Modal title="Make draft work orders" icon={RiHammerLine} onClose={onClose}
@@ -176,8 +178,7 @@ function MakeDialog({ rows, plan, busy, error, onClose, onSubmit }: {
       </>}>
       <div className="flex flex-col gap-3">
         <ErrorBanner error={error} />
-        <InlineField label="Series"><Select className="w-64" value={chosen ?? ''} onChange={(v) => setPick(Number(v))}
-          options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} /></InlineField>
+        <InlineField label="Series"><SeriesSelect className="w-72" list={seriesList} value={chosen} onChange={setPick} /></InlineField>
         <InlineField label="Date"><TextInput type="date" className="w-44" value={when} onChange={setWhen} /></InlineField>
         <ul className="text-paragraph-sm text-text-sub-600">
           {rows.map((r) => <li key={r.item}>{r.item_code}: <span className="font-medium text-text-strong-950">{qty(plan[r.item])}</span> at {r.bom_location}</li>)}

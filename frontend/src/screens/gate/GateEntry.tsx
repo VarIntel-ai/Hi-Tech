@@ -410,7 +410,7 @@ export function GateEntryEditor() {
         <CopiesDialog canEdit pending={pendingCopies} onPending={setPendingCopies} onClose={() => setCopiesOpen(false)} />
       )}
       {copiesOpen && g && (
-        <CopiesDialog entry={g.id} entryNumber={g.number} canEdit={status !== 'X' && can('gate.change_gateentry')} onClose={() => setCopiesOpen(false)} />
+        <CopiesDialog entry={g.id} entryNumber={g.number} legacy={g.has_legacy_bill_copy} canEdit={status !== 'X' && can('gate.change_gateentry')} onClose={() => setCopiesOpen(false)} />
       )}
       {cancelling && <ReasonDialog title="Cancel this gate entry?" busy={cancel.isPending} onClose={() => setCancelling(false)} onSubmit={(r) => cancel.mutate(r)} />}
     </div>

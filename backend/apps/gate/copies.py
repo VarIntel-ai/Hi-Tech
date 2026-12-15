@@ -12,7 +12,7 @@ DELETE /gate/copies/<id>/         delete (a copy taken off an entry is deleted; 
 import hashlib
 import mimetypes
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -46,8 +46,10 @@ def _row(c):
 
 
 def _open_entry(company, raw):
+    """The gate entry, row-locked (callers are inside a transaction), refused if cancelled. Same lock as cancelling it,
+    and always taken before the copy's own row, so adding or deleting a copy cannot cross a cancellation."""
     try:
-        entry = GateEntry.objects.get(company=company, pk=int(raw))
+        entry = GateEntry.objects.select_for_update().get(company=company, pk=int(raw))
     except (TypeError, ValueError, GateEntry.DoesNotExist):
         raise ValidationError({"entry": "No such gate entry."})
     if entry.status == GateEntry.Status.CANCELLED:
@@ -75,7 +77,10 @@ def copies(request):
         return Response([_row(c) for c in qs])
 
     require_perm(request, "gate.change_gateentry")
-    entry = _open_entry(company, request.data["entry"]) if request.data.get("entry") else None
+    entry_id = request.data.get("entry") or None
+    if entry_id:
+        with transaction.atomic():
+            _open_entry(company, entry_id)  # refuse a cancelled or unknown entry before reading any file
     files = request.FILES.getlist("files") or request.FILES.getlist("file")
     if not files:
         raise ValidationError({"files": "Choose a file."})
@@ -94,11 +99,22 @@ def copies(request):
         if held:
             refused.append({"name": f.name, "reason": f"This file is already in the system, {_where(held)}."}); continue
         f.seek(0)
-        with transaction.atomic():
-            c = GateCopy(company=company, entry=entry, name=f.name[:200], size=f.size, sha256=sha, uploaded_by=request.user,
-                         attached_at=timezone.now() if entry else None)
-            c.file.save(f"{company.code}-{sha[:16]}{ext}", f, save=False)
-            c.save()
+        stored = None
+        try:
+            with transaction.atomic():
+                entry = _open_entry(company, entry_id) if entry_id else None
+                c = GateCopy(company=company, entry=entry, name=f.name[:200], size=f.size, sha256=sha, uploaded_by=request.user,
+                             attached_at=timezone.now() if entry else None)
+                c.file.save(f"{company.code}-{sha[:16]}{ext}", f, save=False)
+                stored = c.file.name
+                c.save()
+        except IntegrityError:
+            # another upload of the same file won the race: remove the file this one stored, refuse like any duplicate
+            if stored:
+                GateCopy._meta.get_field("file").storage.delete(stored)
+            held = GateCopy.objects.filter(company=company, sha256=sha).select_related("entry").first()
+            refused.append({"name": f.name, "reason": f"This file is already in the system, {_where(held) if held else 'just uploaded by someone else'}."})
+            continue
         if entry:
             audit.record("UPDATE", entry, request=request, changes={"copy_added": c.name})
         added.append(_row(GateCopy.objects.select_related("entry", "uploaded_by").get(pk=c.pk)))
@@ -117,8 +133,8 @@ def copy_file(request, pk):
 def attach(request, pk):
     require_perm(request, "gate.change_gateentry")
     company = get_company(request)
-    entry = _open_entry(company, request.data.get("entry"))
     with transaction.atomic():
+        entry = _open_entry(company, request.data.get("entry"))
         c = get_object_or_404(GateCopy.objects.select_for_update(), company=company, pk=pk)
         if c.entry_id:
             raise ValidationError({"detail": f"This photo is already {_where(c)}."})
@@ -131,11 +147,17 @@ def attach(request, pk):
 @api_view(["DELETE"])
 def delete(request, pk):
     require_perm(request, "gate.change_gateentry")
-    c = get_object_or_404(GateCopy.objects.select_related("entry"), company=get_company(request), pk=pk)
-    if c.entry_id and c.entry.status == GateEntry.Status.CANCELLED:
-        raise ValidationError({"detail": "The gate entry is cancelled; its copies are kept as they were."})
-    if c.entry_id:
-        audit.record("UPDATE", c.entry, request=request, changes={"copy_removed": c.name})
-    c.file.delete(save=False)
-    c.delete()
+    company = get_company(request)
+    with transaction.atomic():
+        c = get_object_or_404(GateCopy.objects.select_related("entry"), company=company, pk=pk)
+        if c.entry_id:
+            # lock the entry first (same order as attach and cancel), then re-read the copy under that lock
+            entry = GateEntry.objects.select_for_update().get(pk=c.entry_id)
+            if entry.status == GateEntry.Status.CANCELLED:
+                raise ValidationError({"detail": "The gate entry is cancelled; its copies are kept as they were."})
+            audit.record("UPDATE", entry, request=request, changes={"copy_removed": c.name})
+        c = get_object_or_404(GateCopy.objects.select_for_update(), company=company, pk=pk)
+        name = c.file.name
+        c.delete()
+        transaction.on_commit(lambda: GateCopy._meta.get_field("file").storage.delete(name))
     return Response(status=204)

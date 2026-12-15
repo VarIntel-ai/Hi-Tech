@@ -1,7 +1,7 @@
 /** Upload challan photos from a phone, straight into the photo tray (S3002P).
  *  Made for the gate: one big button opens the camera; each photo uploads as soon as it is taken. The same photo is
  *  refused if it is already in the system. At the desk the photos are then attached to gate entries from the tray. */
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { RiCameraLine, RiCheckboxCircleFill, RiCloseCircleFill, RiImageAddLine, RiInboxArchiveLine, RiLoader4Line } from '@remixicon/react'
 import { useRef, useState } from 'react'
 import { ApiError, storage } from '../../api/client'
@@ -17,26 +17,28 @@ export function UploadPhotos() {
   const [sent, setSent] = useState<Sent[]>([])
   const tray = useCopies()
 
-  const upload = useMutation({
-    mutationFn: async (file: File) => {
+  // one request per photo, each tracked on its own row (a single shared mutation would keep only the last one's callbacks)
+  const sendOne = async (file: File, key: string) => {
+    try {
       const data = new FormData()
       data.append('files', file)
       const res = await fetch('/api/gate/copies/', {
         method: 'POST', body: data, headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
       })
       if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))
-      return (await res.json()) as { added: GateCopy[]; refused: { name: string; reason: string }[] }
-    },
-  })
+      const r = (await res.json()) as { added: GateCopy[]; refused: { name: string; reason: string }[] }
+      setSent((s) => s.map((x) => (x.key !== key ? x : r.refused.length ? { ...x, state: 'refused', reason: r.refused[0]!.reason } : { ...x, state: 'done' })))
+    } catch (e) {
+      setSent((s) => s.map((x) => (x.key === key ? { ...x, state: 'refused', reason: e instanceof Error ? e.message : 'Upload failed' } : x)))
+    } finally {
+      void qc.invalidateQueries({ queryKey: ['/gate/copies'] })
+    }
+  }
   const send = (list: FileList | null) => {
     for (const file of [...(list ?? [])]) {
       const key = `${file.name}-${file.size}-${Date.now()}-${Math.random()}`
       setSent((s) => [{ key, name: file.name, preview: URL.createObjectURL(file), state: 'sending', at: new Date() }, ...s])
-      upload.mutate(file, {
-        onSuccess: (r) => setSent((s) => s.map((x) => (x.key !== key ? x : r.refused.length ? { ...x, state: 'refused', reason: r.refused[0]!.reason } : { ...x, state: 'done' }))),
-        onError: (e) => setSent((s) => s.map((x) => (x.key === key ? { ...x, state: 'refused', reason: e instanceof Error ? e.message : 'Upload failed' } : x))),
-        onSettled: () => void qc.invalidateQueries({ queryKey: ['/gate/copies'] }),
-      })
+      void sendOne(file, key)
     }
   }
   const done = sent.filter((s) => s.state === 'done').length

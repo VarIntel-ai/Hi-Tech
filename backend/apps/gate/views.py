@@ -5,7 +5,6 @@ from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
 from django.utils.dateparse import parse_date
 from rest_framework.decorators import action, api_view
-from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from apps.core import audit
@@ -60,7 +59,7 @@ class GateEntryViewSet(CompanyScopedViewSet):
         entry = services.cancel_gate_entry(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=entry.pk)).data)
 
-    @action(detail=True, methods=["get", "post"], url_path="bill-copy", parser_classes=[MultiPartParser])
+    @action(detail=True, methods=["get", "post"], url_path="bill-copy")
     def bill_copy(self, request, pk=None):
         entry = self.get_object()
         if request.method == "GET":
@@ -68,20 +67,9 @@ class GateEntryViewSet(CompanyScopedViewSet):
                 raise Http404("No bill copy attached.")
             content_type = mimetypes.guess_type(entry.bill_copy.name)[0] or "application/octet-stream"
             return FileResponse(entry.bill_copy.open("rb"), content_type=content_type)
-        require_perm(request, "gate.change_gateentry")
-        upload = request.FILES.get("file")
-        if upload is None:
-            raise ValidationError({"file": "Choose a file."})
-        ext = ("." + upload.name.rsplit(".", 1)[-1].lower()) if "." in upload.name else ""
-        if ext not in ALLOWED_UPLOADS:
-            raise ValidationError({"file": "Upload a PDF, JPG or PNG."})
-        if upload.size > MAX_UPLOAD:
-            raise ValidationError({"file": "The file is larger than 10 MB."})
-        if entry.bill_copy:
-            entry.bill_copy.delete(save=False)
-        entry.bill_copy.save(f"{entry.company.code}-{entry.number.replace('/', '-')}{ext}", upload)
-        audit.record("UPDATE", entry, request=request, changes={"bill_copy": upload.name})
-        return Response({"has_bill_copy": True})
+        # Uploads now go through /gate/copies/. This field only keeps an older bill copy that could not become a copy
+        # (the same file was already on another entry), so it is read-only.
+        raise ValidationError({"detail": "Attach copies from the entry's Copies window."})
 
 
 class ReceiptFilter(django_filters.FilterSet):

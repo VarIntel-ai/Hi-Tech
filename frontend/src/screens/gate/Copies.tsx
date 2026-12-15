@@ -102,8 +102,10 @@ function groupByDay(list: GateCopy[], order: 'new' | 'old') {
 }
 
 /** The window. With an entry: its copies, upload straight onto it, and the tray to pick from. Without: the tray only. */
-export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, onPending }: {
+export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, onPending, legacy }: {
   entry?: number; entryNumber?: string; canEdit: boolean; onClose: () => void
+  /** The entry still has an older bill copy that could not become a copy (same file as another entry's): view only. */
+  legacy?: boolean
   /** A gate entry not saved yet: the photos ticked here are handed back, and attached once it is saved. */
   pending?: number[]; onPending?: (ids: number[]) => void
 }) {
@@ -190,9 +192,16 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
         {entry && (
           <section>
             <h3 className="copy-h">On this entry <span>{mine.data?.length ?? 0}</span></h3>
+            {legacy && (
+              <p className="copy-legacy">
+                <RiFilePdf2Line className="size-4 shrink-0" />
+                <span className="flex-1">An older bill copy is kept on this entry (view only).</span>
+                <Button size="xsmall" onClick={() => void openFile(`/gate/entries/${entry}/bill-copy/`)}>View</Button>
+              </p>
+            )}
             {mine.data?.length
               ? <div className="copy-grid">{mine.data.map((c) => <CopyBox key={c.id} copy={c} action={canEdit && removeBtn(c, 'Delete this copy')} />)}</div>
-              : <p className="copy-empty">{mine.isLoading ? 'Loading…' : 'No copy attached yet.'}</p>}
+              : !legacy && <p className="copy-empty">{mine.isLoading ? 'Loading…' : 'No copy attached yet.'}</p>}
           </section>
         )}
 

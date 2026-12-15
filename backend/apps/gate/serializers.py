@@ -67,6 +67,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
     series_code = serializers.CharField(source="series.code", read_only=True)
     total_challan_qty = serializers.SerializerMethodField()
     has_bill_copy = serializers.SerializerMethodField()
+    has_legacy_bill_copy = serializers.SerializerMethodField()
     receipt = serializers.SerializerMethodField()
 
     class Meta:
@@ -76,7 +77,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
             "party_code", "party_name", "shipping_at", "bill_no", "bill_date", "challan_no", "challan_date",
             "invoice_value", "delivery_mode", "transporter_name", "vehicle_no", "lr_no", "delivery_person",
             "contact_no", "eway_bill_no", "eway_bill_date", "pdir_received", "packets", "package_type", "remarks",
-            "status", "status_display", "cancel_reason", "total_challan_qty", "has_bill_copy", "receipt", "lines",
+            "status", "status_display", "cancel_reason", "total_challan_qty", "has_bill_copy", "has_legacy_bill_copy", "receipt", "lines",
             "created_at",
         ]
         read_only_fields = ["number", "status", "cancel_reason"]
@@ -87,6 +88,10 @@ class GateEntrySerializer(CompanyScopedSerializer):
 
     def get_has_bill_copy(self, obj):
         return bool(obj.bill_copy) or obj.copies.exists()
+
+    def get_has_legacy_bill_copy(self, obj):
+        """An older bill copy kept read-only on the entry (see gate migration 0005)."""
+        return bool(obj.bill_copy)
 
     def get_receipt(self, obj):
         r = next((r for r in obj.receipts.all() if r.status != JobWorkReceipt.Status.CANCELLED), None)

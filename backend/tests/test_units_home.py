@@ -63,6 +63,16 @@ class UnitsHomeTests(TestCase):
         self.assertEqual(both["units"], ["HT1", "HT2"])
         self.assertEqual(set(both) - {"units"}, set(one))  # the same shape, plus the list of units
 
+    def test_billing_desk_rows_say_their_unit(self):
+        self.bill(self.ht1, "100.00", "U-B1")
+        self.bill(self.ht2, "200.00", "U-B2")
+        recent = self.home(self.ht1, self.ht2)["billing"]["recent"]
+        units = {r["number"]: (r["_unit"], r["_unit_code"]) for r in recent}
+        self.assertEqual(units["U-B1"], (self.ht1.pk, "HT1"))
+        self.assertEqual(units["U-B2"], (self.ht2.pk, "HT2"))
+        for row in self.home()["billing"]["recent"]:  # one unit: no labels
+            self.assertNotIn("_unit", row)
+
     def test_only_the_working_unit_ticked_reads_only_it(self):
         self.bill(self.ht2, "250.00", "U-3")
         self.assertEqual(self.home(self.ht1)["sales"], self.home()["sales"])

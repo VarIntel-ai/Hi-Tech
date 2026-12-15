@@ -737,21 +737,29 @@ def _billing(companies, today, user, has):
     totals = invoices.aggregate(v=Sum("grand_total", filter=in_month), n=Count("id", filter=in_month),
                                 mine=Count("id", filter=mine_today), drafts=Count("id", filter=Q(status=DocStatus.DRAFT)))
 
+    # Several units read: each row says its unit (the badge next to it on the billing desk).
+    codes = {c.pk: c.code for c in companies} if len(companies) > 1 else {}
+
+    def tag(row, company_id):
+        if codes:
+            row["_unit"], row["_unit_code"] = company_id, codes.get(company_id)
+        return row
+
     def bill(inv):
         e = getattr(inv, "einvoice", None)
-        return {"id": inv.pk, "number": inv.number, "date": inv.date.isoformat(), "party": inv.bill_name or inv.party.name,
+        return tag({"id": inv.pk, "number": inv.number, "date": inv.date.isoformat(), "party": inv.bill_name or inv.party.name,
                 "value": _s(inv.grand_total), "job_work": inv.job_work,
-                "einvoice": e.status if e else None, "ewb": bool(e and e.ewb_no and not e.ewb_cancelled_at) or inv.has_ewb}
+                "einvoice": e.status if e else None, "ewb": bool(e and e.ewb_no and not e.ewb_cancelled_at) or inv.has_ewb}, inv.company_id)
 
     live_ewb = EwayBill.objects.filter(status=EwayBill.Status.GENERATED, cancelled_at__isnull=True, invoice_id=OuterRef("pk"))
     recent = (posted.select_related("party", "einvoice").annotate(has_ewb=Exists(live_ewb))
               .order_by("-posted_at", "-id")[:BILLING_ROWS])
     drafts_qs = invoices.filter(status=DocStatus.DRAFT).select_related("party").order_by("-updated_at")
-    drafts = [{"id": i.pk, "date": i.date.isoformat(), "party": i.bill_name or i.party.name, "value": _s(i.grand_total),
-               "updated_at": i.updated_at.isoformat()} for i in drafts_qs[:BILLING_ROWS]]
+    drafts = [tag({"id": i.pk, "date": i.date.isoformat(), "party": i.bill_name or i.party.name, "value": _s(i.grand_total),
+                   "updated_at": i.updated_at.isoformat()}, i.company_id) for i in drafts_qs[:BILLING_ROWS]]
 
     packed = (_packing_lines(companies).order_by()
-              .values("packing_list_id", "packing_list__number", "packing_list__date", "packing_list__party__name")
+              .values("packing_list_id", "packing_list__number", "packing_list__date", "packing_list__party__name", "packing_list__company_id")
               .annotate(lines=Count("id"), qty=Sum("qty")).order_by("packing_list__date", "packing_list_id"))
     packed = list(packed)
 
@@ -763,8 +771,9 @@ def _billing(companies, today, user, has):
                    "count": by_day.get(start + timedelta(days=i), (ZERO, 0))[1]} for i in range(BILLING_DAYS)],
         "drafts": {"count": totals["drafts"], "rows": drafts},
         "packed": {"count": len(packed), "customers": len({p["packing_list__party__name"] for p in packed}),
-                   "rows": [{"id": p["packing_list_id"], "number": p["packing_list__number"], "date": p["packing_list__date"].isoformat(),
-                             "party": p["packing_list__party__name"], "lines": p["lines"], "qty": _s(p["qty"] or ZERO)} for p in packed[:BILLING_ROWS]]},
+                   "rows": [tag({"id": p["packing_list_id"], "number": p["packing_list__number"], "date": p["packing_list__date"].isoformat(),
+                                 "party": p["packing_list__party__name"], "lines": p["lines"], "qty": _s(p["qty"] or ZERO)},
+                                p["packing_list__company_id"]) for p in packed[:BILLING_ROWS]]},
         "recent": [bill(i) for i in recent],
     }
     if has("gst.view_einvoice"):

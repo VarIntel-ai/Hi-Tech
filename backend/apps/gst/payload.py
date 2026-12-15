@@ -130,6 +130,11 @@ def build(doc):
         },
     }
 
+    # Rule 53(1A): a credit or debit note names the invoice it corrects (number and date) as the preceding document.
+    original = getattr(doc, "against_invoice", None)
+    if original is not None and original.number:
+        payload["RefDtls"] = {"PrecDocDtls": [{"InvNo": original.number[:16], "InvDt": original.date.strftime("%d/%m/%Y")}]}
+
     ship_to = getattr(doc, "ship_to", None)
     if ship_to is not None:
         payload["ShipDtls"] = {

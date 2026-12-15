@@ -1,8 +1,9 @@
+import { EInvoiceNew } from './screens/EInvoiceNew'
 import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useSession } from './auth/session'
 import { Card, Loading } from './components/ui'
 import { Shell } from './components/Shell'
-import { EInvoiceQueue } from './screens/EInvoiceQueue'
+import { EInvoiceDetail, EInvoiceQueue } from './screens/EInvoiceQueue'
 import { EwayBillEditor, EwayBillList } from './screens/EwayBills'
 import { GateEntryEditor, GateEntryList } from './screens/gate/GateEntry'
 import { PendingChallans } from './screens/gate/PendingChallans'
@@ -153,6 +154,8 @@ export default function App() {
         <Route path="accounts/profit-loss" element={<ProfitLoss />} />
         <Route path="accounts/balance-sheet" element={<BalanceSheet />} />
         <Route path="gst/einvoices" element={<EInvoiceQueue />} />
+        <Route path="gst/einvoices/new" element={<EInvoiceNew />} />
+        <Route path="gst/einvoices/:id" element={<EInvoiceDetail />} />
         <Route path="gst/eway-bills" element={<EwayBillList />} />
         <Route path="purchase/suppliers" element={<SupplierList />} />
         <Route path="purchase/suppliers/:id" element={<SupplierEditor />} />

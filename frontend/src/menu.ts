@@ -5,7 +5,7 @@
  * users can type them in the menu search. Modules with no screens yet are hidden.
  */
 import {
-  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiPercentLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine,
+  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine,
 } from '@remixicon/react'
 
 export interface MenuItem {
@@ -209,7 +209,9 @@ export const MODULES: MenuModule[] = [
       {
         label: 'Billing',
         items: [
-          { code: 'S5052', label: 'Sale Bill Entry (GST)', path: '/sales/invoices', icon: RiReceiptLine, perm: 'sales.view_salesinvoice' },
+          { code: 'S5052', label: 'Sale Bill Entry', path: '/sales/invoices', icon: RiReceiptLine, perm: 'sales.view_salesinvoice' },
+          { code: 'EWB', label: 'E-Way Bill', path: '/gst/eway-bills', icon: RiTruckLine, perm: 'gst.view_ewaybill' },
+          { code: 'S5052E', label: 'E-Invoice', path: '/gst/einvoices', icon: RiQrCodeLine, perm: 'gst.view_einvoice' },
         ],
       },
     ],
@@ -218,6 +220,12 @@ export const MODULES: MenuModule[] = [
     label: 'Financial Accounting',
     icon: RiCoinsLine,
     sections: [
+      {
+        label: 'GST',
+        items: [
+          { code: 'S6039', label: 'GSTR-1', path: '/reports/gstr1', icon: RiGovernmentLine, perm: 'sales.view_salesinvoice' },
+        ],
+      },
       {
         label: 'Vouchers',
         items: [
@@ -250,25 +258,6 @@ export const MODULES: MenuModule[] = [
           { code: 'S7036', label: 'Trial Balance', path: '/accounts/trial-balance', icon: RiScales2Line, perm: 'accounts.view_voucher' },
           { code: 'S7016', label: 'Profit & Loss', path: '/accounts/profit-loss', icon: RiFundsLine, perm: 'accounts.view_voucher' },
           { code: 'S7015', label: 'Balance Sheet', path: '/accounts/balance-sheet', icon: RiScales2Line, perm: 'accounts.view_voucher' },
-        ],
-      },
-    ],
-  },
-  {
-    label: 'GST and Taxation',
-    icon: RiPercentLine,
-    sections: [
-      {
-        label: 'E-Invoice & E-Way Bill',
-        items: [
-          { code: 'S5052E', label: 'E-Invoice & E-Way Bill', path: '/gst/einvoices', icon: RiQrCodeLine, perm: 'gst.view_einvoice' },
-          { code: 'EWB', label: 'E-Way Bill (without IRN)', path: '/gst/eway-bills', icon: RiTruckLine, perm: 'gst.view_ewaybill' },
-        ],
-      },
-      {
-        label: 'Returns',
-        items: [
-          { code: 'S6039', label: 'GSTR-1', path: '/reports/gstr1', icon: RiGovernmentLine, perm: 'sales.view_salesinvoice' },
         ],
       },
     ],

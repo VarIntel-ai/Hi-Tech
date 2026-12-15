@@ -24,6 +24,25 @@ LINE_COMPUTED = [
 ]
 
 
+
+def stage_of(obj):
+    """How far a posted bill or note has got: for the e-way bill (invoices only) and the IRN,
+    "done", "waiting" or "none" (not needed). Drafts and cancelled documents have no stage."""
+    if not obj.pk or obj.status != "P":
+        return None
+    from apps.sales import services
+
+    notes = not hasattr(obj, "eway_bills")
+    if not hasattr(obj, "irn_needed"):
+        obj = services.with_stage(type(obj).objects.filter(pk=obj.pk), notes=notes).get()
+
+    def one(need, done):
+        return "done" if done else "waiting" if need else "none"
+    out = {"irn": one(obj.irn_needed, obj.irn_done)}
+    if not notes:
+        out["ewb"] = one(obj.ewb_needed, obj.ewb_done)
+    return out
+
 class EInvoiceBriefSerializer(serializers.ModelSerializer):
     class Meta:
         model = EInvoice
@@ -191,6 +210,20 @@ class TaxDocumentSerializer(CompanyScopedSerializer):
             # "Auto": the kind of invoice follows the customer's registration.
             party = attrs.get("party") or (self.instance and self.instance.party)
             attrs["invoice_type"] = services.default_invoice_type(party)
+        if self.instance is not None and getattr(self.instance, "number", ""):
+            # A bill opened again for correction keeps its number, and the number belongs to one series, one
+            # financial year and one GSTIN: none of those may change, or the run of numbers breaks.
+            from apps.core.models import FinancialYear
+            from apps.core.seller import seller_for
+
+            inst = self.instance
+            keep = f"{inst.number} keeps its number, so"
+            if "series" in attrs and attrs["series"].code != inst.series.code:
+                raise serializers.ValidationError({"series": f"{keep} its series can't change."})
+            if "date" in attrs and FinancialYear.for_date(inst.company, attrs["date"]).pk != inst.financial_year_id:
+                raise serializers.ValidationError({"date": f"{keep} its date must stay in {inst.financial_year.name}."})
+            if "location" in attrs and inst.seller_gstin and seller_for(inst.company, attrs["location"]).gstin != inst.seller_gstin:
+                raise serializers.ValidationError({"location": f"{keep} it must stay under GSTIN {inst.seller_gstin}: choose a store of that plant."})
         series = attrs.get("series") or (self.instance and self.instance.series)
         if series and series.doc_type != self.get_doc_type(attrs):
             raise serializers.ValidationError({"series": f"Choose a {DocType(self.get_doc_type(attrs)).label.lower()} series."})
@@ -253,6 +286,9 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     job_work_short = serializers.SerializerMethodField()
     irn_info = serializers.SerializerMethodField()
     ewb_numbers = serializers.SerializerMethodField()
+    stage = serializers.SerializerMethodField()
+    cancel_info = serializers.SerializerMethodField()
+    edit_info = serializers.SerializerMethodField()
     place_of_supply_auto = serializers.SerializerMethodField()
     line_model = SalesInvoiceLine
     parent_field = "invoice"
@@ -270,7 +306,7 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
-            "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "einvoice", "lines",
+            "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
         read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
 
@@ -309,6 +345,9 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
         view = self.context.get("view")
         return getattr(view, "action", None) == "list"
 
+    def get_stage(self, obj):
+        return stage_of(obj)
+
     def get_ewb_numbers(self, obj):
         """Live e-way bill numbers of this bill: the one made with the IRN and any made without it."""
         if not obj.pk:
@@ -316,10 +355,25 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
         einv = getattr(obj, "einvoice", None) if hasattr(obj, "einvoice") else None
         # id None = made with the IRN (shown on the bill's IRN page); else the stand-alone e-way bill's own page.
         nos = [{"no": einv.ewb_no, "id": None, "date": einv.ewb_date, "valid_until": einv.ewb_valid_until,
-                "vehicle_no": einv.ewb_vehicle_no}] if einv is not None and einv.ewb_no and einv.ewb_active else []
-        nos += [{"no": e.ewb_no, "id": e.pk, "date": e.ewb_date, "valid_until": e.valid_until, "vehicle_no": e.vehicle_no}
+                "vehicle_no": einv.ewb_vehicle_no, "value": obj.grand_total}] if einv is not None and einv.ewb_no and einv.ewb_active else []
+        nos += [{"no": e.ewb_no, "id": e.pk, "date": e.ewb_date, "valid_until": e.valid_until, "vehicle_no": e.vehicle_no,
+                 "value": e.total_inv_value}
                 for e in obj.eway_bills.all() if e.ewb_no and e.status == "GENERATED"]
         return nos
+
+    def get_edit_info(self, obj):
+        if not obj.pk or self._listing():
+            return None
+        from apps.sales import services
+
+        return services.edit_preview(obj)
+
+    def get_cancel_info(self, obj):
+        if not obj.pk or self._listing():
+            return None
+        from apps.sales import services
+
+        return services.cancel_preview(obj)
 
     def get_irn_info(self, obj):
         if not obj.pk or self._listing():
@@ -397,6 +451,11 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
 
 class SalesNoteSerializer(TaxDocumentSerializer):
     lines = NoteLineSerializer(many=True)
+    stage = serializers.SerializerMethodField()
+
+    def get_stage(self, obj):
+        return stage_of(obj)
+
     note_type_display = serializers.CharField(source="get_note_type_display", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
     against_invoice_number = serializers.CharField(source="against_invoice.number", read_only=True, default="")
@@ -411,7 +470,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
             "against_invoice", "against_invoice_number", "reason", "reason_display", "location", "remarks",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
-            "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "lines",
+            "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]
         read_only_fields = DOC_READ_ONLY
 

@@ -126,6 +126,19 @@ class CreditNoteLimitTests(_Api):
         self.assertIn("exceed", str(res.data))
         self.assertEqual(self._note("RATE", [{"item": self.bracket.pk, "qty": "10", "rate": "130"}]).status_code, 200)
 
+    def test_the_note_irn_names_the_original_invoice(self):
+        from apps.gst import payload
+        from apps.sales.models import SalesNote
+
+        res = self._note("REJ", [{"item": self.bracket.pk, "qty": "2", "rate": "145"}])
+        self.assertEqual(res.status_code, 200, res.data)
+        body = payload.build(SalesNote.objects.get(pk=res.data["id"]))
+        self.assertEqual(body["RefDtls"]["PrecDocDtls"], [{"InvNo": self.inv["number"], "InvDt": "15/06/2026"}])
+        # An invoice itself has no preceding document.
+        from apps.sales.models import SalesInvoice
+
+        self.assertNotIn("RefDtls", payload.build(SalesInvoice.objects.get(pk=self.inv["id"])))
+
 
 @override_settings(MEDIA_ROOT="/tmp/erp-test-media")
 class JobWorkCreditNoteTests(test_jobwork_invoice.JobWorkInvoiceTests):

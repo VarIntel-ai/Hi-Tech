@@ -103,6 +103,36 @@ class GateEntrySerializer(CompanyScopedSerializer):
         r = next((r for r in obj.receipts.all() if r.status != JobWorkReceipt.Status.CANCELLED), None)
         return {"id": r.pk, "number": r.number, "status": r.status} if r else None
 
+    def _order_rules(self, attrs, lines):
+        """The legacy gate screen's order rules (ppGetPOvsGE and its save check), for every company.
+
+        Customer order lines (job work): the order must still be open (CMC: authorised, line not closed); no date or
+        quantity limit, as in CMC's F4 mode. Purchase-order lines: the PO is authorised and not closed, dated on or
+        before the gate entry, still valid on that date, and the challan qty is not above the PO balance (PO qty less
+        what other gate entries brought against the line); an open line (qty 0) has no limit.
+        """
+        from apps.purchase.models import PurchaseOrder
+        from apps.sales.models import CustomerOrder
+
+        when = attrs.get("entry_at") or (self.instance and self.instance.entry_at)
+        day = timezone.localtime(when).date() if when else timezone.localdate()
+        per_po_line = {}
+        for line in lines:
+            ol, pl = line.get("order_line"), line.get("po_line")
+            if ol is not None and ol.order.status != CustomerOrder.Status.OPEN:
+                raise serializers.ValidationError({"lines": f"Order {ol.order.number} is closed: its lines can't be picked."})
+            if pl is None:
+                continue
+            po = pl.order
+            if po.status != PurchaseOrder.Status.AUTHORISED:
+                raise serializers.ValidationError({"lines": f"PO {po.number} is not authorised, or is closed."})
+            if po.date > day:
+                raise serializers.ValidationError({"lines": f"PO {po.number} is dated {po.date:%d-%m-%Y}, after this gate entry ({day:%d-%m-%Y})."})
+            if po.valid_upto and po.valid_upto < day:
+                raise serializers.ValidationError({"lines": f"PO {po.number} was valid up to {po.valid_upto:%d-%m-%Y}."})
+            per_po_line[pl] = per_po_line.get(pl, Decimal(0)) + line["challan_qty"]
+        _check_po_balances(per_po_line, self.instance)
+
     def validate(self, attrs):
         if self.instance is not None and self.instance.status != GateEntry.Status.OPEN:
             raise serializers.ValidationError("Only gate entries awaiting receipt can be changed.")
@@ -130,6 +160,13 @@ class GateEntrySerializer(CompanyScopedSerializer):
             uom = line.get("alt_uom")
             if uom is not None and uom.company_id != company.pk:
                 raise serializers.ValidationError({"lines": "A unit belongs to another company."})
+        # Only after the lines are known to be this company's and party's, so a refusal never shows another's order.
+        if lines is None and self.instance is not None:
+            # A header-only change (the date, say) is checked against the lines already on the entry.
+            self._order_rules(attrs, [{"order_line": l.order_line, "po_line": l.po_line, "challan_qty": l.challan_qty}
+                                      for l in self.instance.lines.select_related("order_line__order", "po_line__order")])
+        else:
+            self._order_rules(attrs, lines or [])
         consignee = attrs.get("consignee")
         if consignee is not None and consignee.company_id != company.pk:
             raise serializers.ValidationError({"consignee": "This party belongs to another company."})
@@ -201,6 +238,7 @@ class GateEntrySerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         validated.setdefault("entry_at", timezone.now())
         _allocate(validated, DocType.GATE_ENTRY, timezone.localtime(validated["entry_at"]).date())
+        _lock_po_balances(lines, None)
         entry = GateEntry.objects.create(**validated)
         _save_lines(entry, lines)
         return entry
@@ -213,9 +251,38 @@ class GateEntrySerializer(CompanyScopedSerializer):
             setattr(instance, key, value)
         instance.save()
         if lines is not None:
+            _lock_po_balances(lines, instance)
             instance.lines.all().delete()
             _save_lines(instance, lines)
         return instance
+
+
+def _check_po_balances(per_po_line, instance):
+    """Challan qty per PO line not above its balance: PO qty less what other (not cancelled) gate entries brought."""
+    for pl, qty in per_po_line.items():
+        if pl.is_open_ended:
+            continue
+        others = pl.gate_lines.exclude(gate_entry__status=GateEntry.Status.CANCELLED)
+        if instance is not None:
+            others = others.exclude(gate_entry=instance)
+        balance = pl.qty - sum((l.challan_qty for l in others), Decimal(0))
+        if qty > balance:
+            raise serializers.ValidationError({"lines": f"{pl.item.code}: Challan Qty. may not be greater than {balance.normalize():f} (balance on PO {pl.order.number})."})
+
+
+def _lock_po_balances(lines, instance):
+    """Inside the save's transaction: lock the PO lines (in id order) and check the balance again, so two gate
+    entries saved at the same moment cannot both take the last of a PO line."""
+    from apps.purchase.models import PurchaseOrderLine
+
+    per_po_line = {}
+    for line in lines:
+        if line.get("po_line") is not None:
+            per_po_line[line["po_line"].pk] = per_po_line.get(line["po_line"].pk, Decimal(0)) + line["challan_qty"]
+    if not per_po_line:
+        return
+    locked = {pl.pk: pl for pl in PurchaseOrderLine.objects.select_for_update().filter(pk__in=per_po_line).order_by("pk")}
+    _check_po_balances({locked[pk]: qty for pk, qty in per_po_line.items()}, instance)
 
 
 def _save_lines(entry, lines):

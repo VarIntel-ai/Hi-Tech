@@ -65,3 +65,108 @@ class GateLineRegisterTests(GateFlowTests):
         self.assertEqual(res.data["lines"][0]["value"], "1.00")
         self.assertEqual(res.data["lines"][0]["rate"], "0.0000")
         self.assertEqual(res.data["lines"][1]["value"], "290880.00")
+
+    # ---- the legacy gate screen's order rules (ppGetPOvsGE and its save check)
+
+    def _po(self, qty="100", date="2026-06-01", valid_upto=None, status="A"):
+        from datetime import date as d
+        from apps.core.models import FinancialYear, NumberSeries
+        from apps.purchase.models import PurchaseOrder, PurchaseOrderLine
+        when = d.fromisoformat(date)
+        fy = FinancialYear.objects.filter(company=self.company, start_date__lte=when, end_date__gte=when).first()
+        po = PurchaseOrder.objects.create(company=self.company, financial_year=fy, series=NumberSeries.objects.filter(company=self.company, doc_type="PO").first(),
+                                          number=f"T-{PurchaseOrder.objects.count() + 1}", date=when, party=self.party, status=status,
+                                          valid_upto=d.fromisoformat(valid_upto) if valid_upto else None)
+        return PurchaseOrderLine.objects.create(order=po, line_no=1, item=self.plate, qty=qty, rate=5)
+
+    def _purchase_entry(self, pl, qty, at="2026-06-15T12:56:00+05:30"):
+        return self.client.post("/api/gate/entries/", {
+            "series": self.ge_series.pk, "entry_at": at, "entry_type": "PUR", "party": self.party.pk, "challan_no": f"P{qty}{pl.pk}{at[:10]}",
+            "challan_date": "2026-06-14", "invoice_value": "1", "delivery_mode": "HAND", "delivery_person": "Ramesh", "contact_no": "9800000000",
+            "lines": [{"item": self.plate.pk, "po_line": pl.pk, "challan_qty": qty}]}, format="json")
+
+    def test_po_after_the_gate_date_or_expired_is_refused(self):
+        res = self._purchase_entry(self._po(date="2026-06-20"), "10")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("after this gate entry", str(res.data))
+        res = self._purchase_entry(self._po(valid_upto="2026-06-10"), "10")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("was valid up to 10-06-2026", str(res.data))
+        res = self._purchase_entry(self._po(status="D"), "10")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("not authorised", str(res.data))
+
+    def test_challan_qty_not_above_po_balance(self):
+        pl = self._po(qty="100")
+        self.assertEqual(self._purchase_entry(pl, "60").status_code, 201)
+        res = self._purchase_entry(pl, "50", at="2026-06-16T10:00:00+05:30")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Challan Qty. may not be greater than 40", str(res.data))
+        self.assertEqual(self._purchase_entry(pl, "40", at="2026-06-16T10:00:00+05:30").status_code, 201)
+        # An open line (qty 0) has no limit.
+        self.assertEqual(self._purchase_entry(self._po(qty="0"), "5000").status_code, 201)
+
+    def test_date_only_change_is_checked_against_the_lines_on_the_entry(self):
+        res = self._purchase_entry(self._po(date="2026-06-10"), "10")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.patch(f"/api/gate/entries/{res.data['id']}/", {"entry_at": "2026-06-05T10:00:00+05:30"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("after this gate entry", str(res.data))
+
+    def test_balance_is_checked_again_when_saving(self):
+        """Two entries validated at the same moment: the second to save finds the balance gone (locked re-check)."""
+        from apps.gate.serializers import GateEntrySerializer
+        from rest_framework.exceptions import ValidationError
+        pl = self._po(qty="100")
+        body = {"series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "PUR", "party": self.party.pk,
+                "challan_no": "LOCK1", "challan_date": "2026-06-14", "invoice_value": "1", "delivery_mode": "HAND",
+                "delivery_person": "Ramesh", "contact_no": "9800000000", "lines": [{"item": self.plate.pk, "po_line": pl.pk, "challan_qty": "80"}]}
+        ser = GateEntrySerializer(data=body, context={"company": self.company, "request": None})
+        self.assertTrue(ser.is_valid(), ser.errors)
+        self.assertEqual(self._purchase_entry(pl, "60").status_code, 201)  # saved in between
+        with self.assertRaises(ValidationError):
+            ser.save(company=self.company, created_by=None)
+
+    def test_gate_lists_invoiced_out_lines_of_open_orders(self):
+        ol = self.order_lines[self.plate.pk]
+        ol.qty = 10
+        ol.save()
+        from unittest import mock
+        with mock.patch.object(type(ol), "invoiced_qty", return_value=10):
+            plain = self.client.get(f"/api/sales/orders/pending-lines/?party={self.party.pk}").data
+            gate = self.client.get(f"/api/sales/orders/pending-lines/?party={self.party.pk}&all=1").data
+        self.assertNotIn(ol.pk, [r["order_line"] for r in plain])
+        self.assertIn(ol.pk, [r["order_line"] for r in gate])
+
+    def test_another_partys_po_is_refused_without_showing_its_details(self):
+        from apps.masters.models import Party
+        pl = self._po(date="2026-06-20")  # would also break the date rule
+        other = Party.objects.get(pk=self.party.pk)
+        other.pk, other.code, other.name = None, "OTHER1", "Other party"
+        other.ledger = None
+        for f in ("gstin", "pan"):
+            if hasattr(other, f):
+                setattr(other, f, "")
+        other.save()
+        pl.order.party = other
+        pl.order.save()
+        res = self._purchase_entry(pl, "10")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("belongs to another party", str(res.data))
+        self.assertNotIn(pl.order.number, str(res.data))
+
+    def test_closed_customer_order_cannot_be_picked_but_job_work_has_no_qty_limit(self):
+        ol = self.order_lines[self.plate.pk]
+        res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "999999")}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)  # CMC's F4 mode: no balance limit on job work
+        ol.order.status = "C"
+        ol.order.save()
+        res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "5", "X2")}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("is closed", str(res.data))
+
+    def _gate_body_one(self, ol, qty, ch="X1"):
+        return {"series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "JOB", "party": self.party.pk,
+                "challan_no": ch, "challan_date": "2026-06-14", "invoice_value": "1", "delivery_mode": "HAND",
+                "delivery_person": "Ramesh", "contact_no": "9800000000",
+                "lines": [{"item": self.plate.pk, "order_line": ol.pk, "challan_qty": qty}]}

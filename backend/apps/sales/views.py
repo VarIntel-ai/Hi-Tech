@@ -138,6 +138,9 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         """
         # One unit only: picks order lines into an invoice or gate entry of the working unit.
         party = request.query_params.get("party")
+        # The gate entry (?all=1) lists every line of an open order, invoiced out or not, as the legacy job-work
+        # gate screen does: parts keep coming against an order until it is closed.
+        every = request.query_params.get("all") == "1"
         lines = CustomerOrderLine.objects.filter(
             order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
         ).select_related("order", "item")
@@ -147,7 +150,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         for line in lines.order_by("order__date", "line_no"):
             open_ended = line.is_open_ended
             balance = Decimal(0) if open_ended else line.qty - line.invoiced_qty()
-            if open_ended or balance > 0:
+            if open_ended or balance > 0 or every:
                 rows.append({
                     "order_line": line.pk, "order": line.order_id, "order_number": line.order.number,
                     "order_date": line.order.date, "customer_po_no": line.order.customer_po_no,

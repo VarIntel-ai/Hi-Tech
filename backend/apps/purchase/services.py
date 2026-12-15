@@ -244,8 +244,9 @@ def cancel_order(order, *, reason, user=None, request=None):
     return order
 
 
-def pending_po_lines(company, *, party=None):
-    """Authorised order lines with a balance to receive (legacy F6 'Pending P.O' help)."""
+def pending_po_lines(company, *, party=None, on=None):
+    """Authorised order lines with a balance to receive (legacy F6 'Pending P.O' help). With `on` (the gate entry's
+    date), only orders dated on or before it and still valid then, as the legacy gate screen lists them."""
     lines = (
         PurchaseOrderLine.objects.filter(order__company=company, order__status=PurchaseOrder.Status.AUTHORISED)
         .exclude(line_type=PurchaseOrderLine.LineType.SERVICE)
@@ -254,6 +255,8 @@ def pending_po_lines(company, *, party=None):
     )
     if party:
         lines = lines.filter(order__party_id=party)
+    if on:
+        lines = lines.filter(order__date__lte=on).exclude(order__valid_upto__lt=on)
     rows = []
     for line in lines:
         open_ended = line.is_open_ended

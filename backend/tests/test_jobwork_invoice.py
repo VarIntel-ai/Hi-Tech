@@ -105,3 +105,23 @@ class JobWorkInvoiceTests(test_gate.GateFlowTests):
         self.assertNotIn("EwbDtls", payload.build(inv))
         Hsn.objects.filter(pk=hsn.pk).update(is_service=False)
         self.assertIn("EwbDtls", payload.build(SalesInvoice.objects.get(pk=inv.pk)))
+
+    def test_process_chain_from_any_document(self):
+        r1, r2 = self._two_challans()
+        inv = self._invoice("900")
+        self.client.post(f"/api/sales/invoices/{inv['id']}/post/")
+        chain = lambda kind, pk: self.client.get(f"/api/gate/process-chain/?kind={kind}&id={pk}").data  # noqa: E731
+        c = chain("jw_receipt", r1["id"])
+        self.assertEqual(c["flow"], "job_work")
+        self.assertEqual([s["label"] for s in c["steps"]], ["Customer order", "Gate entry (party challan)", "Material receipt (job work)", "Sale invoice (parts sent back)"])
+        self.assertEqual([x["id"] for x in c["steps"][2]["docs"]], [r1["id"]])
+        self.assertTrue(c["steps"][2]["docs"][0]["current"])
+        self.assertEqual([x["id"] for x in c["steps"][3]["docs"]], [inv["id"]])
+        # From the invoice: both challans it returned parts of
+        c = chain("invoice", inv["id"])
+        self.assertEqual(len(c["steps"][1]["docs"]), 2)
+        self.assertTrue(c["steps"][3]["docs"][0]["current"])
+        # A cancelled invoice drops out
+        self.client.post(f"/api/sales/invoices/{inv['id']}/cancel/", {"reason": "Wrong qty"}, format="json")
+        self.assertEqual(chain("jw_receipt", r1["id"])["steps"][3]["docs"], [])
+        self.assertEqual(self.client.get("/api/gate/process-chain/?kind=nope&id=1").status_code, 400)

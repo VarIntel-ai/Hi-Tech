@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiEditLine, RiFileList3Line, RiInboxArchiveLine, RiSaveLine,
+  RiBuilding2Line, RiFileTextLine, RiStackLine, RiCheckboxCircleLine, RiCloseLine, RiMoneyRupeeCircleLine,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -10,11 +11,12 @@ import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
   Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, InlineField, Loading, Modal, Notice, PageHeader,
-  ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
+  ReasonDialog, Select, StatCard, StatusBadge, Table, Td, Tf, Th, TextInput, Tr,
 } from '../../components/ui'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
+import { ProcessChain } from '../../components/ProcessChain'
 
 const RECEIPT_STATUSES = [{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]
 
@@ -184,7 +186,7 @@ export function ReceiptEditor() {
   return (
     <div>
       <PageHeader
-        title={isNew ? 'New material receipt (job work)' : `Material receipt ${r?.number}`}
+        title={isNew ? 'New material receipt (job work)' : `Material receipt (job work) ${r?.number}`}
         code="S3013"
         icon={RiInboxArchiveLine}
         badge={!isNew ? <StatusBadge status={status} label={r?.status_display} /> : undefined}
@@ -209,7 +211,8 @@ export function ReceiptEditor() {
       {status === 'X' && <Notice tone="warning">Cancelled: {r?.cancel_reason}</Notice>}
 
       <div className="flex flex-col gap-6">
-        <Card title="Receipt details" icon={RiFileList3Line}>
+        {!editable && r && <ReceiptSummary r={r} lines={form.lines} totalValue={totalValue} />}
+        {editable && <Card title="Receipt details" icon={RiFileList3Line}>
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
               <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
@@ -238,7 +241,7 @@ export function ReceiptEditor() {
               options={[{ value: 'N', label: 'Normal job work' }, { value: 'C', label: 'Capital job work' }]} /></Field>
             <Field label="Job work (process)"><TextInput value={form.job_work} placeholder="e.g. Anodizing" onChange={(v) => set({ job_work: v })} /></Field>
           </FormGrid>
-        </Card>
+        </Card>}
 
         <Card title="Items" icon={RiInboxArchiveLine} bodyClassName="p-2">
           {fieldError(err, 'lines') && <p className="px-3 pt-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
@@ -279,9 +282,11 @@ export function ReceiptEditor() {
               <tfoot><tr><Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Total value</Tf><Tf align="right" className="tabular-nums">{money(totalValue)}</Tf><Tf colSpan={isNew ? 3 : 4} /></tr></tfoot>
             </Table>
           )}
-          <FormGrid className="border-t border-stroke-soft-200 px-3 pb-2 pt-4 mt-2">
-            <Field label="Remarks" wide><TextInput value={form.remarks} disabled={!editable} onChange={(v) => set({ remarks: v })} /></Field>
-          </FormGrid>
+          {editable && (
+            <FormGrid className="border-t border-stroke-soft-200 px-3 pb-2 pt-4 mt-2">
+              <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
+            </FormGrid>
+          )}
         </Card>
       </div>
       {reopening && (
@@ -298,5 +303,53 @@ export function ReceiptEditor() {
       )}
       {cancelling && <ReasonDialog title="Cancel this receipt?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
+  )
+}
+
+/** A saved receipt that isn't being changed: the facts at a glance instead of a grid of greyed-out boxes. */
+function ReceiptSummary({ r, lines, totalValue }: { r: JobWorkReceipt; lines: ReceiptLine[]; totalValue: number }) {
+  const sum = (f: (l: ReceiptLine) => string | number | null | undefined) => lines.reduce((s, l) => s + Number(f(l) || 0), 0)
+  const received = sum((l) => l.received_qty)
+  const rejected = sum((l) => l.rejected_qty)
+  const rework = lines.filter((l) => l.receive_type === 'R').length
+  const more: [string, string][] = ([
+    ['Receipt date', date(r.date)],
+    ['RRGR', [r.rrgr_no, date(r.rrgr_date)].filter(Boolean).join(' · ')],
+    ['Road permit no.', r.road_permit_no],
+    ['Total cases', r.total_cases ? String(r.total_cases) : ''],
+    ['Rel. no.', r.rel_no],
+    ['Transporter', r.transporter],
+    ['Vehicle no.', r.vehicle_no],
+    ['Job work type', r.job_work_type === 'C' ? 'Capital job work' : r.job_work_type === 'N' ? 'Normal job work' : ''],
+    ['Job work (process)', r.job_work],
+    ['Remarks', r.remarks],
+  ] as [string, string | null | undefined][]).filter((x): x is [string, string] => Boolean(x[1]))
+  return (
+    <>
+      <ProcessChain kind="jw_receipt" id={r.id} />
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <StatCard icon={RiBuilding2Line} label="Supplier (principal)" value={<span className="text-label-lg">{r.party_name}</span>} sub={r.party_code} />
+        <StatCard icon={RiFileTextLine} tone="feature" label="Party challan" value={<span className="text-label-lg">{r.challan_no || '—'}</span>} sub={date(r.challan_date)} />
+        <StatCard icon={RiFileList3Line} tone="feature" label="F57 (ITC-04)" value={<span className="text-label-lg">{r.f57_no || '—'}</span>} sub={date(r.f57_date)} />
+      </div>
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+        <StatCard icon={RiStackLine} label="Items" value={lines.length} sub={rework ? `${rework} on rework` : 'All normal'} />
+        <StatCard icon={RiCheckboxCircleLine} tone="success" label="Accepted qty" value={qty(String(received - rejected))} sub={`of ${qty(String(received))} received`} />
+        <StatCard icon={RiCloseLine} tone={rejected ? 'error' : 'primary'} label="Rejected qty" value={qty(String(rejected))} sub={rejected ? 'Kept out of stock' : 'Nothing rejected'} />
+        <StatCard icon={RiMoneyRupeeCircleLine} tone="warning" label="Value" value={money(totalValue)} sub="Job work value of the parts" />
+      </div>
+      {more.length > 0 && (
+        <Card title="Receipt details" icon={RiFileList3Line}>
+          <dl className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 xl:grid-cols-4">
+            {more.map(([k, v]) => (
+              <div key={k} className={k === 'Remarks' ? 'sm:col-span-2 xl:col-span-4' : undefined}>
+                <dt className="text-label-xs uppercase tracking-wide text-text-soft-400">{k}</dt>
+                <dd className="m-0 mt-1 break-words text-paragraph-sm text-text-strong-950">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      )}
+    </>
   )
 }

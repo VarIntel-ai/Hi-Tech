@@ -18,6 +18,7 @@ import { CopiesDialog, useCopies } from './Copies'
 import { NewItemDialog } from './NewItemDialog'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { UnitTag } from '../../components/UnitTag'
+import { ProcessChain } from '../../components/ProcessChain'
 import { cn } from '../../alignui/utils/cn'
 
 export const ENTRY_TYPES: { value: GateEntryType; label: string }[] = [
@@ -414,7 +415,7 @@ export function GateEntryEditor() {
       >
         <ButtonLink icon={RiArrowLeftLine} to="/gate/entries">List</ButtonLink>
         {!isNew && status === 'O' && !g?.receipt && can('gate.cancel_gateentry') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel entry</Button>}
-        {g?.receipt && <ButtonLink icon={RiFileList3Line} to={`/gate/receipts/${g.receipt.id}`}>Receipt {g.receipt.number}</ButtonLink>}
+        {g?.receipt && <ButtonLink icon={RiFileList3Line} to={`/gate/receipts/${g.receipt.id}`}>Material receipt (job work) {g.receipt.number}</ButtonLink>}
         {!isNew && g?.entry_type === 'JOB' && status === 'O' && !g.receipt && can('gate.add_jobworkreceipt') && (
           <ButtonLink tone="primary" icon={RiInboxArchiveLine} to={fromThisUnit(`/gate/receipts/new?gate_entry=${id}`)}>Make material receipt</ButtonLink>
         )}
@@ -427,6 +428,7 @@ export function GateEntryEditor() {
       {status === 'X' && <Notice tone="warning">Cancelled: {g?.cancel_reason}</Notice>}
 
       <div className="flex flex-col gap-6">
+        {!isNew && g && <ProcessChain kind="gate_entry" id={g.id} />}
         {!isNew && !editable && g ? (
           <GateEntryView g={g} partyInfo={party.data} copiesButton={<Button size="xsmall" icon={RiAttachment2} onClick={() => setCopiesOpen(true)}>{copies.data?.length ? `Copies (${copies.data.length})` : 'Attach copy'}</Button>} />
         ) : (<>

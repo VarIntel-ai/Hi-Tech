@@ -13,6 +13,7 @@ urlpatterns = [
     path("copies/<int:pk>/file/", copies.copy_file),
     path("copies/<int:pk>/attach/", copies.attach),
     path("pending-challans/", views.pending_challans),
+    path("process-chain/", views.process_chain),
     path("job-work-register/", views.job_work_register),
     path("job-work-stock-register/", views.job_work_stock_register),
     *router.urls,

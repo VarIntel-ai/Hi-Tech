@@ -17,6 +17,7 @@ import {
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
+import { ProcessChain } from '../../components/ProcessChain'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting authorisation' },
@@ -192,6 +193,7 @@ export function MaterialReceiptEditor() {
       {notice && !err && <Notice tone="success">{notice}</Notice>}
 
       <div className="flex flex-col gap-6">
+        {!isNew && r?.gate_entry && <ProcessChain kind="purchase_receipt" id={r.id} />}
         <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
           <div className="grid items-start gap-6 lg:grid-cols-2">
             <Card title="Supplier" icon={RiUser3Line} description="Pick the gate entry if the vehicle was logged at the gate">

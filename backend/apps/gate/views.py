@@ -294,6 +294,22 @@ class JobWorkReceiptViewSet(CompanyScopedViewSet):
 
 
 @api_view(["GET"])
+def process_chain(request):
+    """?kind=gate_entry|jw_receipt|purchase_receipt|invoice&id=N: the documents before and after it in its flow."""
+    from .chain import KINDS, process_chain as build
+
+    kind = request.query_params.get("kind", "")
+    try:
+        pk = int(request.query_params.get("id", ""))
+    except ValueError:
+        pk = None
+    if kind not in KINDS or pk is None:
+        raise ValidationError({"kind": f"Give kind ({', '.join(KINDS)}) and id."})
+    require_perm(request, "gate.view_gateentry")
+    return Response(build(get_companies(request), kind, pk))
+
+
+@api_view(["GET"])
 def pending_challans(request):
     require_perm(request, "gate.view_jobworkreceipt")
     p = request.query_params

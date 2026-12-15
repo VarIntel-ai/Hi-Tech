@@ -75,6 +75,9 @@ class GateEntry(models.Model):
     package_type = models.CharField(max_length=3, choices=PackageType.choices, blank=True)
     remarks = models.CharField(max_length=300, blank=True)
     bill_copy = models.FileField(upload_to="gate/bill-copies/%Y/%m/", blank=True)
+    # Content fingerprint of an older bill copy kept on this entry because the same file is a GateCopy elsewhere
+    # (gate migration 0005). Uploads check it too, so that file can never be held twice.
+    bill_copy_sha256 = models.CharField(max_length=64, blank=True, db_index=True)
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     cancel_reason = models.CharField(max_length=200, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")

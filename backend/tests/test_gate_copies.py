@@ -105,3 +105,43 @@ class GateCopyTests(GateFlowTests):
         self.assertIn("already", r.data["refused"][0]["reason"])
         storage = GateCopy._meta.get_field("file").storage
         self.assertFalse(storage.exists(stored[0]))
+
+    def test_older_bill_copy_still_blocks_reupload_after_its_twin_is_deleted(self):
+        import importlib
+
+        from django.apps import apps as live_apps
+        from django.core.files.base import ContentFile
+
+        forwards = importlib.import_module("apps.gate.migrations.0005_move_bill_copies").forwards
+        e1, e2 = self._gate_entry(), self._gate_entry(challan_no="2149")
+        content = PNG + b"twin"
+        for pk, name in ((e1["id"], "t1.png"), (e2["id"], "t2.png")):
+            GateEntry.objects.get(pk=pk).bill_copy.save(name, ContentFile(content))
+        forwards(live_apps, None)
+        copy = GateCopy.objects.get()
+        self.assertEqual(self.client.delete(f"/api/gate/copies/{copy.pk}/").status_code, 204)
+        r = self._up(SimpleUploadedFile("again.png", content, content_type="image/png"))
+        self.assertEqual(r.data["added"], [])
+        self.assertIn("older bill copy of gate entry", r.data["refused"][0]["reason"])
+
+    def test_delete_refused_if_photo_was_attached_meanwhile(self):
+        from unittest import mock
+
+        from apps.gate import copies as views
+
+        e = self._gate_entry()
+        cid = self._up(png("m.png", b"m")).data["added"][0]["id"]
+        real = views.get_object_or_404
+        calls = []
+
+        def interleave(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:  # between the first read (tray) and the lock, someone attaches it
+                GateCopy.objects.filter(pk=cid).update(entry_id=e["id"])
+            return real(*a, **k)
+
+        with mock.patch.object(views, "get_object_or_404", interleave):
+            r = self.client.delete(f"/api/gate/copies/{cid}/")
+        self.assertEqual(r.status_code, 400)
+        # refused and nothing deleted (the simulated attach ran inside the refused transaction, so it rolled back too)
+        self.assertTrue(GateCopy.objects.filter(pk=cid).exists())

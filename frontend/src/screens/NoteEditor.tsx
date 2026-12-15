@@ -25,7 +25,15 @@ const REASONS = [
 ]
 
 /** Debit and credit notes against sales (legacy S7055 DC_GST). */
+/** A new credit note and a new debit note (?type=DN) are separate editors, so switching between the two shortcuts while one
+ *  is open starts the right kind of note instead of keeping the first one's form. */
 export function NoteEditor() {
+  const { id } = useParams()
+  const [params] = useSearchParams()
+  return <NoteForm key={`${id}:${id === 'new' ? (params.get('type') ?? '') : ''}`} />
+}
+
+function NoteForm() {
   const { id } = useParams()
   const isNew = id === 'new'
   const navigate = useNavigate()

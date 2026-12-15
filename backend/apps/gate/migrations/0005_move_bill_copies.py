@@ -26,7 +26,10 @@ def forwards(apps, schema_editor):
             continue
         sha = digest.hexdigest()
         if GateCopy.objects.filter(company_id=entry.company_id, sha256=sha).exists():
-            continue  # a duplicate of an earlier entry's file: stays as this entry's read-only older bill copy
+            # a duplicate of an earlier entry's file: stays as this entry's read-only older bill copy, with its fingerprint
+            # kept so the duplicate check still sees it even if the other entry's copy is deleted later
+            GateEntry.objects.filter(pk=entry.pk).update(bill_copy_sha256=sha)
+            continue
         GateCopy.objects.create(
             company_id=entry.company_id, entry=entry, file=entry.bill_copy.name, name=entry.bill_copy.name.rsplit("/", 1)[-1][:200],
             size=size, sha256=sha, uploaded_by_id=entry.created_by_id, attached_at=entry.updated_at,

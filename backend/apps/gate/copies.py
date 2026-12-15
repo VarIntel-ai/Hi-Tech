@@ -98,6 +98,9 @@ def copies(request):
         held = GateCopy.objects.filter(company=company, sha256=sha).select_related("entry").first()
         if held:
             refused.append({"name": f.name, "reason": f"This file is already in the system, {_where(held)}."}); continue
+        older = GateEntry.objects.filter(company=company, bill_copy_sha256=sha).exclude(bill_copy="").first()
+        if older:
+            refused.append({"name": f.name, "reason": f"This file is already in the system, as the older bill copy of gate entry {older.number}."}); continue
         f.seek(0)
         stored = None
         try:
@@ -156,7 +159,11 @@ def delete(request, pk):
             if entry.status == GateEntry.Status.CANCELLED:
                 raise ValidationError({"detail": "The gate entry is cancelled; its copies are kept as they were."})
             audit.record("UPDATE", entry, request=request, changes={"copy_removed": c.name})
+        first_entry = c.entry_id
         c = get_object_or_404(GateCopy.objects.select_for_update(), company=company, pk=pk)
+        if c.entry_id != first_entry:
+            # attached (or moved) by someone else between the first read and the lock: its entry was not locked above
+            raise ValidationError({"detail": "This photo was just attached to a gate entry by someone else. Open it again and retry."})
         name = c.file.name
         c.delete()
         transaction.on_commit(lambda: GateCopy._meta.get_field("file").storage.delete(name))

@@ -128,7 +128,10 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
         # One unit only: picks order lines into a material receipt of the working unit.
-        on = parse_date(request.query_params.get("on") or "")
+        try:
+            on = parse_date(request.query_params.get("on") or "")
+        except ValueError:  # well formed but not a real day (2026-02-31)
+            raise ValidationError({"on": "Not a valid date."})
         return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None, on=on))
 
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser])

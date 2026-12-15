@@ -38,3 +38,7 @@ class OpenPurchaseLineTests(PurchaseFlowTests):
         res = self.client.post("/api/purchase/receipts/", {"series": self.mr_series.pk, "date": "2026-10-05", "party": self.local.pk,
                                "lines": [{"po_line": order["lines"][0]["id"], "received_qty": "11", "location": self.rms.pk}]}, format="json")
         self.assertEqual(res.status_code, 400)
+
+    def test_pending_lines_refuse_an_impossible_date(self):
+        res = self.client.get("/api/purchase/orders/pending-lines/?on=2026-02-31")
+        self.assertEqual(res.status_code, 400)

@@ -5,7 +5,7 @@ from django.db import transaction
 from rest_framework import serializers, viewsets
 
 from . import audit
-from .context import get_company
+from .context import get_companies, get_company
 from .limits import limit_choices
 
 
@@ -78,7 +78,16 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
         return get_company(self.request)
 
     def get_queryset(self):
+        # Reading may cover every unit ticked in the header (X-Companies); changing always works in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=self.get_company())
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, self.get_queryset().model)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, self.get_queryset().model)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -111,3 +120,25 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
         self._lock(instance)
         audit.record("DELETE", instance, request=self.request, changes=audit.snapshot(instance))
         instance.delete()
+
+
+def with_units(response, request, model):
+    """With several units ticked, each row says its unit: `_unit` (id) and `_unit_code`, so the screen can label the
+    row and open it in its own unit. With one unit nothing is added."""
+    companies = get_companies(request)
+    if len(companies) < 2 or not hasattr(response, "data"):
+        return response
+    data = response.data
+    rows = data.get("results") if isinstance(data, dict) and isinstance(data.get("results"), list) else data
+    rows = rows if isinstance(rows, list) else [rows] if isinstance(rows, dict) else []
+    ids = [r["id"] for r in rows if isinstance(r, dict) and "id" in r]
+    if not ids:
+        return response
+    codes = {c.pk: c.code for c in companies}
+    owner = dict(model.objects.filter(pk__in=ids).values_list("pk", "company_id"))
+    for r in rows:
+        unit = owner.get(r.get("id")) if isinstance(r, dict) else None
+        if unit is not None:
+            r["_unit"] = unit
+            r["_unit_code"] = codes.get(unit, "")
+    return response

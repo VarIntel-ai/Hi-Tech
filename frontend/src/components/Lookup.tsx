@@ -40,14 +40,14 @@ export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
 
   const selected = useQuery({
     queryKey: [endpoint, 'one', value],
-    queryFn: () => api<T>(`${endpoint}${value}/`),
+    queryFn: () => api<T>(`${endpoint}${value}/`, { oneUnit: true }),
     enabled: value != null,
     staleTime: 60_000,
   })
   // 20 rows a page; scrolling near the bottom of the list fetches the next page, so long lists are all reachable.
   const options = useInfiniteQuery({
     queryKey: [endpoint, 'search', search, params],
-    queryFn: ({ pageParam }) => api<Page<T>>(`${endpoint}${qs({ search, page_size: 20, page: pageParam > 1 ? pageParam : undefined, ...params })}`),
+    queryFn: ({ pageParam }) => api<Page<T>>(`${endpoint}${qs({ search, page_size: 20, page: pageParam > 1 ? pageParam : undefined, ...params })}`, { oneUnit: true }),
     initialPageParam: 1,
     getNextPageParam: (last, all) => (last.next ? all.length + 1 : undefined),
     enabled: open,

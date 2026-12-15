@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { api, setUnauthorizedHandler, storage } from '../api/client'
+import { api, setRowUnitHandler, setUnauthorizedHandler, storage } from '../api/client'
 import type { Company, Session, User } from '../api/types'
 
 interface SessionValue {
@@ -61,6 +61,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })
     void refresh()
   }, [refresh])
+
+  // Opening another unit's record (from a list showing several units) makes that unit the working unit.
+  useEffect(() => {
+    setRowUnitHandler((unit) => {
+      if (storage.company === unit) return
+      storage.company = unit
+      setCompanyId(unit)
+      queryClient.clear()
+    })
+  }, [queryClient])
 
   const value = useMemo<SessionValue>(() => {
     const companies = session?.companies ?? []

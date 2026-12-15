@@ -33,12 +33,58 @@ export const storage = {
   },
 }
 
-/** Reading only: the other ticked units go along so a list or report can show them together. Writing stays in one. */
-function unitHeaders(headers: Headers, method = 'GET') {
+/*
+ * Several units ticked in the header:
+ * - On a list, report or the home screen (an address without /new or a record number), reads carry the ticked units
+ *   (X-Companies), so the server returns all of them together; each row comes back marked with its unit (_unit).
+ * - On an entry screen, reads stay in the one unit the screen works in, so pickers and "pending" lists never offer
+ *   another unit's records. Pickers (Lookup) always stay in one unit.
+ * - A row remembers its unit: anything done to it (open, print, post) goes to that unit, and opening it as an entry
+ *   screen makes its unit the working unit.
+ */
+const rowUnits = new Map<string, number>()
+let onRowUnit: (unit: number) => void = () => {}
+export function setRowUnitHandler(fn: (unit: number) => void) {
+  onRowUnit = fn
+}
+const onEntryScreen = () => /\/(new|\d+)(\/|$)/.test(window.location.pathname)
+
+/** The unit a request about a remembered row belongs to ("/sales/invoices/5/pdf/" -> the unit of invoice 5). */
+function rowUnit(path: string): number | undefined {
+  const clean = path.split('?')[0]!
+  const m = clean.match(/^(.*?\/\d+\/)/)
+  return m ? rowUnits.get(m[1]!) : undefined
+}
+
+function remember(path: string, data: unknown) {
+  const base = path.split('?')[0]!
+  const rows = Array.isArray(data) ? data : data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results) ? (data as { results: unknown[] }).results : null
+  if (!rows || !/\/$/.test(base)) return
+  for (const r of rows) {
+    if (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'number' && typeof (r as { _unit?: unknown })._unit === 'number') {
+      rowUnits.set(`${base}${(r as { id: number }).id}/`, (r as { _unit: number })._unit)
+    }
+  }
+}
+
+export interface UnitOptions {
+  /** Stay in the working unit: no other ticked units, no row's own unit (pickers, choices for an entry). */
+  oneUnit?: boolean
+}
+
+function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}) {
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
   const units = storage.units
-  if (units.length > 1 && method.toUpperCase() === 'GET') headers.set('X-Companies', units.join(','))
+  let company = storage.company
+  if (units.length > 1 && !opts.oneUnit) {
+    const own = rowUnit(path)
+    if (own && units.includes(own) && own !== company) {
+      if (onEntryScreen()) onRowUnit(own) // the entry screen now works in the record's own unit
+      company = own
+    }
+    if (method.toUpperCase() === 'GET' && !onEntryScreen() && !own) headers.set('X-Companies', units.join(','))
+  }
+  if (company) headers.set('X-Company', String(company))
 }
 
 /** Error from the API, with field errors when the server sent them. */
@@ -100,9 +146,9 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } & UnitOptions = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  unitHeaders(headers, init.method)
+  unitHeaders(headers, path, init.method, init)
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -117,6 +163,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   const type = res.headers.get('Content-Type') ?? ''
   const data = type.includes('application/json') ? await res.json() : await res.text()
   if (!res.ok) throw new ApiError(res.status, data)
+  if (headers.has('X-Companies')) remember(path, data)
   return data as T
 }
 
@@ -124,7 +171,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 /** Fetch a file with the session headers, as a blob. */
 export async function fetchFile(path: string): Promise<Blob> {
   const headers = new Headers()
-  unitHeaders(headers)
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.blob()
@@ -132,7 +179,7 @@ export async function fetchFile(path: string): Promise<Blob> {
 
 export async function openFile(path: string) {
   const headers = new Headers()
-  unitHeaders(headers)
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
@@ -143,7 +190,7 @@ export async function openFile(path: string) {
 /** Fetch a file with the session headers and save it under `filename`. */
 export async function downloadFile(path: string, filename: string) {
   const headers = new Headers()
-  unitHeaders(headers)
+  unitHeaders(headers, path)
   const res = await fetch(`/api${path}`, { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())

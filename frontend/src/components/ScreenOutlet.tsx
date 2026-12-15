@@ -12,25 +12,20 @@ import { findMenuItem } from '../menu'
 // The new entry whose unit was chosen. Outside React state: choosing another unit redraws the whole screen.
 let chosenFor: string | null = null
 const isNewEntry = (path: string) => /\/new(\/|$)/.test(path)
-/** The screen shown before this one: a new entry made from a record ("Make material receipt") belongs to its unit. */
-let previousPath = ''
 
 export function ScreenOutlet() {
   const outlet = useOutlet()
   const location = useLocation()
-  const { can, units, company } = useSession()
+  const { can, units } = useSession()
   const hit = findMenuItem(location.pathname)
   const [, redraw] = useState(0)
   useLayoutEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
-  useEffect(() => () => { previousPath = location.pathname }, [location.pathname])
   if (hit?.item.perm && !can(hit.item.perm)) return <NoAccess label={hit.item.label} />
   // With several units ticked, a new entry first asks which unit it is for: a bill or a challan belongs to one.
   if (units.length > 1 && isNewEntry(location.pathname) && chosenFor !== location.key) {
-    // Made from a record or a report row of a known unit: no question, the new entry belongs to that unit.
+    // Made from a record or a report row of a known unit (the link carries ?unit=): no question, it belongs there.
     const given = Number(new URLSearchParams(location.search).get('unit'))
-    const fromRecord = location.search && /\/\d+(\/|$)/.test(previousPath)
-    const unit = units.some((u) => u.id === given) ? given : fromRecord ? company?.id : undefined
-    if (unit) return <SourceUnit unit={unit} forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
+    if (units.some((u) => u.id === given)) return <SourceUnit unit={given} forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
     return <WhichUnit forKey={location.key} onChosen={() => redraw((n) => n + 1)} />
   }
   // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.

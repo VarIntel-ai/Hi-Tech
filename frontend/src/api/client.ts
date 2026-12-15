@@ -86,6 +86,15 @@ export interface UnitOptions {
   unit?: number
 }
 
+/**
+ * A link that starts a new document from the record on show ("Make e-way bill"): the new document belongs to the
+ * record's unit, which is the working unit on a record screen. The link says so, so no unit question is asked.
+ */
+export function fromThisUnit(to: string): string {
+  if (storage.units.length < 2 || !storage.company) return to
+  return `${to}${to.includes('?') ? '&' : '?'}unit=${storage.company}`
+}
+
 /** Sets the headers; says whether the answer may move the entry screen to its record's unit. */
 function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitOptions = {}): boolean {
   // (the switch below happens before the request leaves, so it can never act on an old reply)

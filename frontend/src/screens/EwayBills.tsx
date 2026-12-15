@@ -7,7 +7,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, qs, type Page } from '../api/client'
+import { api, qs, type Page, fromThisUnit } from '../api/client'
 import type { EwayBillDoc, EwayBillLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, EwbRoute, showAnswer, type GenPhase } from '../components/EwbMotion'
@@ -723,7 +723,7 @@ export function InvoiceEwayBills({ invoiceId, liveElsewhere }: { invoiceId: numb
       )}
       {!active && !liveElsewhere && can('gst.manage_ewaybill') && (
         <div className="no-print pt-2">
-          <ButtonLink size="xsmall" icon={RiTruckLine} to={`/gst/eway-bills/new?invoice=${invoiceId}`}>Make e-way bill</ButtonLink>
+          <ButtonLink size="xsmall" icon={RiTruckLine} to={fromThisUnit(`/gst/eway-bills/new?invoice=${invoiceId}`)}>Make e-way bill</ButtonLink>
         </div>
       )}
     </Card>

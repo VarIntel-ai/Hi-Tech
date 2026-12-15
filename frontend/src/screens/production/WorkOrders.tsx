@@ -5,7 +5,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -141,7 +141,7 @@ export function WorkOrderEditor() {
         {!isNew && status === 'D' && can('production.delete_workorder') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => remove.mutate()} disabled={remove.isPending}>Delete</Button>}
         {status === 'A' && can('production.approve_workorder') && <Button icon={RiArrowGoBackLine} onClick={() => act.mutate({ verb: 'unapprove' })} disabled={act.isPending}>Send back</Button>}
         {status === 'A' && can('production.close_workorder') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing(true)}>Close balance</Button>}
-        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={`/production/entries/new?location=${w?.location}`}>Enter production</ButtonLink>}
+        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={fromThisUnit(`/production/entries/new?location=${w?.location}`)}>Enter production</ButtonLink>}
         {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save</Button>}
         {!isNew && status === 'D' && can('production.approve_workorder') && <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => act.mutate({ verb: 'approve' })} disabled={act.isPending}>Approve</Button>}
       </PageHeader>

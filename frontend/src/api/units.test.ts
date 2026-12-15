@@ -15,7 +15,7 @@ g.fetch = async (_url: string, init: { headers: Headers }) => {
   if (hold) await hold
   return new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
-const { api, setRowUnitHandler } = await import('./client.ts')
+const { api, setRowUnitHandler, fromThisUnit } = await import('./client.ts')
 let switched: number[] = []
 setRowUnitHandler((u) => switched.push(u))
 
@@ -94,4 +94,16 @@ test('a new document made from another unit\'s record moves to that unit', async
   await api('/gate/entries/5/')
   assert.equal(last().get('X-Company'), '2')
   assert.deepEqual(switched, [2], 'the receipt is made in the gate entry\'s unit')
+})
+
+test('a document started from the record on show carries that record\'s unit', async () => {
+  // Opened straight at /sales/invoices/177/transport: the screen moved to HT2 when the invoice loaded.
+  loc.pathname = '/sales/invoices/277/transport'
+  reply = { id: 277, _unit: 2 }
+  await api('/sales/invoices/277/')
+  assert.deepEqual(switched, [2])
+  store.set('erp.company', '2') // what the session handler does
+  assert.equal(fromThisUnit('/gst/eway-bills/new?invoice=277'), '/gst/eway-bills/new?invoice=277&unit=2')
+  store.set('erp.units', '[]')
+  assert.equal(fromThisUnit('/gst/eway-bills/new?invoice=277'), '/gst/eway-bills/new?invoice=277', 'one unit: nothing to say')
 })

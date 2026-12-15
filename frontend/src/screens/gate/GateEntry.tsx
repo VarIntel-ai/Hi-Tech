@@ -5,7 +5,7 @@ import {
 } from '@remixicon/react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { GateEntry, GateEntryLine, GateEntryType, Item, NumberSeries, Party, PendingOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -235,7 +235,7 @@ export function GateEntryEditor() {
         {!isNew && status === 'O' && !g?.receipt && can('gate.cancel_gateentry') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel entry</Button>}
         {g?.receipt && <ButtonLink icon={RiFileList3Line} to={`/gate/receipts/${g.receipt.id}`}>Receipt {g.receipt.number}</ButtonLink>}
         {!isNew && g?.entry_type === 'JOB' && status === 'O' && !g.receipt && can('gate.add_jobworkreceipt') && (
-          <ButtonLink tone="primary" icon={RiInboxArchiveLine} to={`/gate/receipts/new?gate_entry=${id}`}>Make material receipt</ButtonLink>
+          <ButtonLink tone="primary" icon={RiInboxArchiveLine} to={fromThisUnit(`/gate/receipts/new?gate_entry=${id}`)}>Make material receipt</ButtonLink>
         )}
         {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>}
       </PageHeader>

@@ -138,7 +138,10 @@ def plant_series(plant, *, user=None, request=None):
         else:
             skipped.append(s.code)
             continue
-        if NumberSeries.objects.filter(financial_year=year, doc_type=s.doc_type, code=code).exists():
+        try:
+            # The same rules as a series typed into the Series Master: allowed characters, length, unique code.
+            new.full_clean()
+        except ValidationError:
             skipped.append(s.code)
             continue
         new.save()

@@ -16,15 +16,24 @@ MISSING = "missing"
 NOT_NEEDED = "not_needed"
 
 
+def _own(gstin):
+    return (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
+
+
 def irp_login(gstin):
-    """(username, password) for `gstin`, or None when no login is set up for it."""
-    own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
-    if own.get("username") and own.get("password"):
-        return own["username"], own["password"]
+    """(username, password) for `gstin`, or None when no login is set up for it.
+
+    A GSTIN's own entry may give only the username or only the password; the other part then comes from the main
+    login, as it always has. Once SANDBOX_IRP_GSTIN is set, that falling back is only for the main GSTIN: any
+    other GSTIN needs both parts in its own entry."""
+    own = _own(gstin)
     main_gstin = getattr(settings, "SANDBOX_IRP_GSTIN", "")
-    if settings.SANDBOX_IRP_USERNAME and settings.SANDBOX_IRP_PASSWORD and (not main_gstin or main_gstin == gstin):
-        return settings.SANDBOX_IRP_USERNAME, settings.SANDBOX_IRP_PASSWORD
-    return None
+    if not main_gstin or main_gstin == gstin:
+        username = own.get("username") or settings.SANDBOX_IRP_USERNAME
+        password = own.get("password") or settings.SANDBOX_IRP_PASSWORD
+    else:
+        username, password = own.get("username"), own.get("password")
+    return (username, password) if username and password else None
 
 
 def irp_login_status(gstin):
@@ -32,10 +41,10 @@ def irp_login_status(gstin):
     no GSTIN."""
     if not gstin or settings.EINVOICE_PROVIDER != "sandbox":
         return NOT_NEEDED
-    own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
-    if own.get("username") and own.get("password"):
-        return OWN
-    return MAIN if irp_login(gstin) else MISSING
+    login = irp_login(gstin)
+    if login is None:
+        return MISSING
+    return OWN if _own(gstin).get("username") else MAIN
 
 
 def missing_message(gstin):

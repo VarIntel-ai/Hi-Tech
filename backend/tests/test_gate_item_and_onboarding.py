@@ -84,6 +84,12 @@ class GateNewItemTests(Base):
         self.assertEqual(res.status_code, 400)
         self.assertIn("item_type", res.data)
         self.assertEqual(self._item(self.masters, item_type="CON").status_code, 201)
+        # Leaving the type out (the model's default is finished goods) is no way around the limit
+        body = {"code": "NEW-002", "name": "No type given", "uom": self.nos.pk, "hsn": self.hsn.pk}
+        res = self._as(self.masters).post("/api/masters/items/", body, format="json")
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn("item_type", res.data)
+        self.assertFalse(Item.objects.filter(company=self.company, code="NEW-002").exists())
 
     def test_unit_and_hsn_must_come_from_this_company(self):
         other = Company.objects.get(code="HT2")
@@ -205,6 +211,30 @@ class PlantSeriesTests(Base):
         # Running again makes nothing new
         self.assertEqual(self._as(self.admin).post(f"/api/masters/plants/{res.data['id']}/make-series/").data["made"], [])
 
+    def _own_gstin_plant(self, code):
+        mh = State.objects.get(code="27")
+        res = self._as(self.admin).post("/api/masters/plants/", {"code": code, "name": "Pune", "gstin": gstin("27", self.company.pan),
+                                                                **ADDRESS, "state": mh.pk, "city": "Pune", "pincode": "410501"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data["id"]
+
+    def test_the_administrator_role_can_make_plant_series(self):
+        # The Administrator may add series but not plants: making a plant's series needs only the first
+        plant = self._own_gstin_plant("PN")
+        self.assertFalse(self.office.has_perm("masters.add_plant"))
+        res = self._as(self.office).post(f"/api/masters/plants/{plant}/make-series/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data["made"])
+        # Someone who may not add series still can't
+        self.assertEqual(self._as(self.guard).post(f"/api/masters/plants/{plant}/make-series/").status_code, 403)
+
+    def test_a_plant_code_not_allowed_in_invoice_numbers_makes_no_series(self):
+        plant = self._own_gstin_plant("P_1")
+        out = self._as(self.admin).post(f"/api/masters/plants/{plant}/make-series/").data
+        self.assertEqual(out["made"], [])
+        self.assertTrue(out["skipped"])
+        self.assertFalse(NumberSeries.objects.filter(company=self.company, code__startswith="P_1").exists())
+
     def test_a_plant_under_the_company_gstin_uses_the_company_series(self):
         res = self._as(self.admin).post("/api/masters/plants/", {"code": "P2", "name": "Unit 2", **ADDRESS, "state": self.company.state_id}, format="json")
         self.assertEqual(self._as(self.admin).post(f"/api/masters/plants/{res.data['id']}/make-series/").status_code, 400)
@@ -228,6 +258,16 @@ class EinvoiceLoginTests(TestCase):
         self.assertEqual(irp_login_status(self.PLANT_GSTIN), MISSING)
         self.assertEqual(irp_login("29AAAAA0000A1Z7"), ("k", "q"))
         self.assertEqual(irp_login_status("29AAAAA0000A1Z7"), OWN)
+
+    @override_settings(EINVOICE_PROVIDER="sandbox", SANDBOX_IRP_USERNAME="main", SANDBOX_IRP_PASSWORD="shared", SANDBOX_IRP_GSTIN="",
+                       SANDBOX_IRP_CREDENTIALS={"27AAAAA0000A1Z1": {"username": "plant"}, "29AAAAA0000A1Z7": {"password": "own"}})
+    def test_a_partial_own_entry_still_borrows_the_rest_of_the_main_login_as_before(self):
+        self.assertEqual(irp_login(self.PLANT_GSTIN), ("plant", "shared"))
+        self.assertEqual(irp_login("29AAAAA0000A1Z7"), ("main", "own"))
+        with override_settings(SANDBOX_IRP_GSTIN=self.MAIN_GSTIN):
+            # Once the main login is tied to its GSTIN, another GSTIN needs both parts of its own
+            self.assertIsNone(irp_login(self.PLANT_GSTIN))
+            self.assertEqual(irp_login_status(self.PLANT_GSTIN), MISSING)
 
     @override_settings(EINVOICE_PROVIDER="mock")
     def test_mock_provider_needs_no_login(self):

@@ -7,6 +7,7 @@ from django.utils.dateparse import parse_date
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.core import audit
@@ -40,12 +41,14 @@ class PlantViewSet(CompanyScopedViewSet):
     serializer_class = s.PlantSerializer
     search_fields = ["code", "name", "city", "gstin"]
 
-    @action(detail=True, methods=["post"], url_path="make-series")
+    @action(detail=True, methods=["post"], url_path="make-series", permission_classes=[IsAuthenticated])
     def make_series(self, request, pk=None):
         """Number series of its own for a plant with its own GSTIN: the company's sales invoice and note series for
-        this year, with the plant code in front, starting at 1 and tied to the plant's GSTIN."""
+        this year, with the plant code in front, starting at 1 and tied to the plant's GSTIN. Makes series, not
+        plants, so it needs the right to add series (and to see plants), not the right to add plants."""
         from apps.core.platform import plant_series
 
+        require_perm(request, "masters.view_plant")
         require_perm(request, "core.add_numberseries")
         plant = self.get_object()
         if not plant.gstin or plant.gstin == plant.company.gstin:

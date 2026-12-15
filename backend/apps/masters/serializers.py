@@ -180,17 +180,21 @@ class ItemSerializer(CompanyScopedSerializer):
             "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "is_active",
         ]
 
-    def validate_item_type(self, value):
+    def validate(self, attrs):
         """A user limited to some item types may only make items of those types: otherwise the new item would
-        vanish from their own lists the moment it is saved."""
+        vanish from their own lists the moment it is saved. Checked on the type the item will really have, so
+        leaving the type out (the model's default) is no way around it."""
         from apps.core.limits import membership
 
+        attrs = super().validate(attrs)
         request = self.context.get("request")
         m = membership(request) if request is not None and self.context.get("company") is not None else None
-        if m and m.item_types and value not in m.item_types:
-            allowed = ", ".join(dict(Item.ItemType.choices).get(t, t) for t in m.item_types)
-            raise serializers.ValidationError(f"You can only add items of these types: {allowed}.")
-        return value
+        if m and m.item_types and (self.instance is None or "item_type" in attrs):
+            value = attrs.get("item_type", Item._meta.get_field("item_type").get_default())
+            if value not in m.item_types:
+                allowed = ", ".join(dict(Item.ItemType.choices).get(t, t) for t in m.item_types)
+                raise serializers.ValidationError({"item_type": f"You can only add items of these types: {allowed}."})
+        return attrs
 
 
 class PartyAddressSerializer(serializers.ModelSerializer):

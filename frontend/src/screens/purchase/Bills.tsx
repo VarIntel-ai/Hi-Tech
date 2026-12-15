@@ -6,7 +6,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -417,7 +417,7 @@ export function PendingMrn() {
                   <Td align="right" strong>{qty(r.balance_qty)}</Td>
                   <Td muted>{r.uom}</Td>
                   <Td align="right" className="tabular-nums">{money(Number(r.balance_qty) * Number(r.net_rate))}</Td>
-                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={`/purchase/bills/new?party=${r.party}${(r as { _unit?: number })._unit ? `&unit=${(r as { _unit?: number })._unit}` : ''}`}>Pass bill</ButtonLink>}</Td>
+                  <Td>{can('purchase.add_purchasebill') && <ButtonLink size="xsmall" tone="soft" icon={RiReceiptLine} to={(r as { _unit?: number })._unit ? `/purchase/bills/new?party=${r.party}&unit=${(r as { _unit?: number })._unit}` : fromThisUnit(`/purchase/bills/new?party=${r.party}`)}>Pass bill</ButtonLink>}</Td>
                 </Tr>
               ))}
               {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={11} icon={RiFileList3Line}>Every receipt has been billed.</EmptyRow>}

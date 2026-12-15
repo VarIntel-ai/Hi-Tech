@@ -2312,3 +2312,22 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
 .up-item.is-refused { box-shadow: inset 0 0 0 1px rgba(208, 37, 51, 0.35); }
 .up-thumb { width: 56px; height: 56px; flex-shrink: 0; border-radius: 10px; object-fit: cover; background: var(--bg-weak-50); }
 .copy-legacy { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; font-size: 0.875rem; color: var(--text-sub-600); background: var(--bg-weak-50); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+
+/* Photo tray: nothing waiting */
+.plate-clear { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 28px 16px 30px; border-radius: 16px; text-align: center; background: var(--bg-weak-50); animation: plate-in .45s cubic-bezier(.2,.8,.2,1) both; }
+.plate-art { position: relative; width: 84px; height: 84px; margin-bottom: 10px; display: grid; place-items: center; }
+.plate-ring { position: absolute; inset: 0; border-radius: 9999px; border: 2px solid color-mix(in srgb, var(--success-base) 35%, transparent); animation: plate-pulse 2.4s ease-out infinite; }
+.plate-dish { position: absolute; inset: 12px; border-radius: 9999px; background: color-mix(in srgb, var(--success-base) 14%, var(--bg-white-0)); box-shadow: inset 0 0 0 6px color-mix(in srgb, var(--success-base) 8%, transparent); animation: plate-float 3.2s ease-in-out infinite; }
+.plate-tick { position: relative; width: 30px; height: 30px; color: var(--success-base); animation: plate-pop .5s .2s cubic-bezier(.3,1.6,.5,1) both, plate-float 3.2s ease-in-out infinite; }
+.plate-spark { position: absolute; width: 6px; height: 6px; border-radius: 9999px; background: var(--warning-base, #f59e0b); opacity: 0; animation: plate-spark 2.4s ease-in-out infinite; }
+.plate-spark.s1 { top: 4px; right: 6px; }
+.plate-spark.s2 { bottom: 10px; left: 0; animation-delay: .8s; background: var(--primary-base); }
+.plate-spark.s3 { top: 18px; left: -4px; width: 4px; height: 4px; animation-delay: 1.6s; background: var(--success-base); }
+.plate-title { font-size: 1rem; font-weight: 600; color: var(--text-strong-950); }
+.plate-sub { font-size: 0.8125rem; color: var(--text-sub-600); max-width: 340px; }
+@keyframes plate-in { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes plate-pop { from { opacity: 0; transform: scale(.3) rotate(-20deg); } to { opacity: 1; transform: none; } }
+@keyframes plate-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -4px; } }
+@keyframes plate-pulse { 0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.25); opacity: 0; } }
+@keyframes plate-spark { 0%, 100% { opacity: 0; transform: scale(.4); } 40% { opacity: 1; transform: scale(1); } 70% { opacity: 0; transform: scale(.6) translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .plate-clear, .plate-ring, .plate-dish, .plate-tick, .plate-spark { animation: none; } .plate-spark { opacity: 0; } }

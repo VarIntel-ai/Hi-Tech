@@ -708,7 +708,7 @@ function OrderDialog({ row, onClose }: { row: LowStockRow; onClose: () => void }
         <div className="space-y-4">
           <p className="text-paragraph-sm text-text-sub-600">{stockLine(row)}</p>
           <Field label="Supplier" error={fields.supplier?.join(' ')} hint={email ? `Email: ${email}` : supplier !== null ? 'This supplier has no email address.' : undefined}>
-            <Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={supplier} display={(p) => p.name}
+            <Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={supplier} display={(p) => p.name} unit={(row as { company?: number }).company}
               onChange={(pid, record) => { if (send.error) send.reset(); setSupplier(pid); setEmail(record?.email ?? '') }} aria-label="Supplier" />
           </Field>
           <Field label="Quantity" error={fields.qty?.join(' ')}>

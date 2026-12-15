@@ -192,6 +192,9 @@ SANDBOX_IRP_PASSWORD = env("SANDBOX_IRP_PASSWORD", "")
 # One portal API user per GSTIN when a plant is registered separately:
 # {"06AAAAA0000A1Z5": {"username": "...", "password": "..."}}. A GSTIN not listed uses the pair above.
 SANDBOX_IRP_CREDENTIALS = json.loads(env("SANDBOX_IRP_CREDENTIALS", "") or "{}")
+# The GSTIN the main login above belongs to. Set it once a second GSTIN exists: other GSTINs without their own login
+# are then reported as "login missing" instead of trying the main login. Empty = the main login is used for all.
+SANDBOX_IRP_GSTIN = env("SANDBOX_IRP_GSTIN", "").strip().upper()
 SANDBOX_TIMEOUT = int(env("SANDBOX_TIMEOUT", "30"))
 AUTO_EMAIL_INVOICES = env_bool("AUTO_EMAIL_INVOICES", True)
 

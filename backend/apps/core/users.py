@@ -206,6 +206,18 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 raise ValidationError("You can't switch off your own login or change your own rights. Ask another administrator.")
         if "companies" in attrs and not attrs["companies"]:
             raise ValidationError({"companies": "Give access to at least one company."})
+        # The plan's user limit counts active logins (Varintel's super administrators don't count).
+        superuser = attrs.get("is_superuser", target.is_superuser if target is not None else False)
+        becomes_active = attrs.get("is_active", True) if target is None else (attrs.get("is_active") is True and not target.is_active)
+        if becomes_active and not superuser:
+            from django.core.exceptions import ValidationError as ModelError
+
+            from . import platform
+
+            try:
+                platform.check_room("users", "is_active" if target is not None else "username")
+            except ModelError as exc:
+                raise ValidationError(exc.message_dict)
         return attrs
 
     @transaction.atomic

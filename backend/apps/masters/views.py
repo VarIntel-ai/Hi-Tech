@@ -40,6 +40,35 @@ class PlantViewSet(CompanyScopedViewSet):
     serializer_class = s.PlantSerializer
     search_fields = ["code", "name", "city", "gstin"]
 
+    @action(detail=True, methods=["post"], url_path="make-series")
+    def make_series(self, request, pk=None):
+        """Number series of its own for a plant with its own GSTIN: the company's sales invoice and note series for
+        this year, with the plant code in front, starting at 1 and tied to the plant's GSTIN."""
+        from apps.core.platform import plant_series
+
+        require_perm(request, "core.add_numberseries")
+        plant = self.get_object()
+        if not plant.gstin or plant.gstin == plant.company.gstin:
+            raise ValidationError("This plant bills under the company's GSTIN, so it uses the company's series.")
+        return Response(plant_series(plant, user=request.user, request=request))
+
+    @action(detail=False, url_path="einvoice-logins")
+    def einvoice_logins(self, request):
+        """Whether each GSTIN of the company (its own and its plants') has its e-invoice portal login set up."""
+        from apps.gst.logins import irp_login_status, missing_message
+
+        company = self.get_company()
+        rows = [{"gstin": company.gstin, "name": company.name, "plant": None}] if company.gstin else []
+        seen = {company.gstin}
+        for p in self.get_queryset().filter(is_active=True).exclude(gstin="").order_by("code"):
+            if p.gstin not in seen:
+                seen.add(p.gstin)
+                rows.append({"gstin": p.gstin, "name": p.name, "plant": p.code})
+        for r in rows:
+            r["status"] = irp_login_status(r["gstin"])
+            r["message"] = missing_message(r["gstin"]) if r["status"] == "missing" else ""
+        return Response({"einvoice_enabled": company.einvoice_enabled, "gstins": rows})
+
 
 class LocationViewSet(CompanyScopedViewSet):
     queryset = Location.objects.select_related("plant", "company")
@@ -55,6 +84,16 @@ class ItemViewSet(CompanyScopedViewSet):
 
     def get_queryset(self):
         return limit_items(super().get_queryset(), self.request)
+
+    @action(detail=False, url_path="new-options")
+    def new_options(self, request):
+        """What the signed-in user may do when adding an item from another screen (the gate's "Add new item"):
+        whether they may add items at all, and which item types they may pick."""
+        from apps.core.limits import membership
+
+        m = membership(request)
+        types = [{"value": v, "label": l} for v, l in Item.ItemType.choices if not (m and m.item_types) or v in m.item_types]
+        return Response({"can_add": request.user.has_perm("masters.add_item"), "item_types": types})
 
     @action(detail=True)
     def stock(self, request, pk=None):

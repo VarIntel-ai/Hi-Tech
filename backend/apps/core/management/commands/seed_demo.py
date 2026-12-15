@@ -41,7 +41,7 @@ PARTY_CATEGORIES = [
 ROLES = {
     "Administrator": {
         "view": ["auth.user", "auth.group", "core.*", "masters.*"],
-        "add": ["auth.user", "core.financialyear", "core.numberseries"],
+        "add": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
         "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
     },
     "Billing clerk": {

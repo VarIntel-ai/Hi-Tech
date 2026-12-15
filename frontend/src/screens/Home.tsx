@@ -10,6 +10,7 @@ import {
   useDebounced,
 } from '../components/ui'
 import { dateTime } from '../format'
+import { GstinCard, PlanCard } from './admin/CompanyAccount'
 
 export { Login } from './auth/Login'
 
@@ -88,6 +89,10 @@ export function CompanySettings() {
           </FormGrid>
         </Card>
       </fieldset>
+      <div className="mt-6 flex flex-col gap-6">
+        <GstinCard />
+        <PlanCard />
+      </div>
     </form>
   )
 }

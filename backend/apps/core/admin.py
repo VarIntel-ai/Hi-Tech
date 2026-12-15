@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AuditLog, Company, CompanyMembership, FinancialYear, NumberSeries, State
+from .models import AuditLog, Company, CompanyMembership, FinancialYear, NumberSeries, PlatformLimits, State
 
 
 class MembershipInline(admin.TabularInline):
@@ -44,3 +44,23 @@ class AuditLogAdmin(admin.ModelAdmin):
 
 admin.site.register(State)
 admin.site.site_header = "ERP administration"
+
+
+@admin.register(PlatformLimits)
+class PlatformLimitsAdmin(admin.ModelAdmin):
+    list_display = ["max_companies", "max_plants", "max_users", "note", "updated_at"]
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser and not PlatformLimits.objects.exists()
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False

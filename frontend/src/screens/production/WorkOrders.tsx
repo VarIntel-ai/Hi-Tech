@@ -121,7 +121,10 @@ export function WorkOrderEditor() {
     onSuccess: (w) => done(w, `Saved as ${w.number}. It needs approval before production.`),
   })
   const act = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'approve' | 'unapprove' | 'close'; body?: unknown }) => api<WorkOrder>(`/production/work-orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'approve' | 'unapprove' | 'close'; body?: unknown }) => {
+      if (verb === 'approve' && editable) await save.mutateAsync() // approve what is on screen, not the last save
+      return api<WorkOrder>(`/production/work-orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (w, { verb }) => done(w, verb === 'approve' ? 'Approved. Production can now be entered against it.' : verb === 'close' ? 'Closed; the balance will not be produced.' : 'Sent back for changes.'),
   })
   const remove = useMutation({
@@ -151,7 +154,7 @@ export function WorkOrderEditor() {
         <Card title="Work order">
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} — next ${s.preview}` : s.code }))} />
             </Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Type"><Select value={form.wo_type ?? 'IN'} onChange={(v) => set({ wo_type: v as 'IN' | 'JW' })} options={TYPES} /></Field>

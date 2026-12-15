@@ -246,7 +246,7 @@ export function GateEntryEditor() {
             <FormGrid>
               <Field label="Series" error={fieldError(err, 'series')}>
                 <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} | ${s.name} — next ${s.preview}` }))} />
+                  options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} | ${s.name} — next ${s.preview}` : `${s.code} | ${s.name}` }))} />
               </Field>
               <Field label="Entry no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
               <Field label="Date & time" error={fieldError(err, 'entry_at')}>
@@ -300,7 +300,7 @@ export function GateEntryEditor() {
               <Field label="Contact no."><TextInput value={form.contact_no} onChange={(v) => set({ contact_no: v })} /></Field>
               <Field label="E-way bill no." error={fieldError(err, 'eway_bill_no')}><TextInput value={form.eway_bill_no} maxLength={12} onChange={(v) => set({ eway_bill_no: v.replace(/\D/g, '') })} /></Field>
               <Field label="E-way bill date"><TextInput type="date" value={form.eway_bill_date} onChange={(v) => set({ eway_bill_date: v || null })} /></Field>
-              <Field label="No. of packets"><TextInput type="number" align="right" value={form.packets} onChange={(v) => set({ packets: Number(v) || 0 })} /></Field>
+              <Field label="No. of packets"><TextInput type="number" align="right" value={form.packets || ''} placeholder="0" onChange={(v) => set({ packets: Number(v) || 0 })} /></Field>
               <Field label="Package type">
                 <Select value={form.package_type ?? ''} placeholder="—" options={PACKAGE_TYPES} onChange={(v) => set({ package_type: v })} />
               </Field>

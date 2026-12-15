@@ -181,8 +181,10 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) =>
-      api<AccountVoucher>(`/accounts/account-vouchers/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => {
+      if (verb === 'post' && editable) await save.mutateAsync() // post what is on screen, not the last save
+      return api<AccountVoucher>(`/accounts/account-vouchers/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (saved, { verb }) => {
       queryClient.setQueryData(['/accounts/account-vouchers', String(saved.id)], saved)
       for (const key of ['/accounts/account-vouchers', '/accounts/books', '/accounts/outstanding', '/accounts/party-bills']) void queryClient.invalidateQueries({ queryKey: [key] })
@@ -230,7 +232,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
             <FormGrid>
               <Field label="Series" error={fieldError(err, 'series')}>
                 <Select value={form.series ?? ''} disabled={!isNew} onChange={(val) => set({ series: Number(val) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} — next ${s.preview}` : s.code }))} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(val) => set({ date: val })} /></Field>

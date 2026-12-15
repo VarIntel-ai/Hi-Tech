@@ -1746,3 +1746,6 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
 /* Website app: the one control over the full-screen site */
 .pv-site-back { background: rgb(24 46 41 / 0.82); color: #fff; backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.45); opacity: 0.7; transition: opacity .2s; }
 .pv-site-back:hover, .pv-site-back:focus-visible { opacity: 1; }
+/* Inside a closed select box the chosen row's label must shrink, so SlideText can cut it with "…". */
+button[role='combobox'] > span:first-child { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+button[role='combobox'] span:has(> .slide-text) { min-width: 0; overflow: hidden; }

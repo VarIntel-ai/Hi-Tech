@@ -141,7 +141,10 @@ export function ProductionEditor() {
     onSuccess: (e) => done(e, 'Saved as a draft. Check the material used below, then post.'),
   })
   const act = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => api<ProductionEntry>(`/production/entries/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => {
+      if (verb === 'post' && editable) await save.mutateAsync() // post what is on screen, not the last save
+      return api<ProductionEntry>(`/production/entries/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (e, { verb }) => done(e, verb === 'post'
       ? `Posted as ${e.number}. ${e.lines.some((l) => l.needs_qc) ? 'Parts that need inspection are in QC hold.' : 'Good parts are in stock.'}`
       : 'Cancelled; material and parts are back where they were.'),
@@ -177,7 +180,7 @@ export function ProductionEditor() {
         <Card title="Entry">
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} — next ${s.preview}` : s.code }))} />
             </Field>
             <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
@@ -217,7 +220,7 @@ export function ProductionEditor() {
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th>Work order</Th><Th className={editable ? 'min-w-[200px]' : undefined}>Item</Th><Th align="right">Made</Th><Th align="right">Rejected</Th><Th align="right">Good</Th>
-              <Th align="right">Hours</Th>{editable ? <><Th>Operator</Th><Th>Machine</Th></> : <Th>Operator / machine</Th>}<Th>Good parts to</Th><Th>Reasons</Th>{!editable && <Th>QC</Th>}{editable && <Th />}
+              <Th align="right">Hours</Th>{editable ? <><Th>Operator</Th><Th>Machine</Th></> : <Th>Operator / machine</Th>}<Th className={editable ? 'min-w-[160px]' : undefined}>Good parts to</Th><Th className="whitespace-nowrap">Reasons</Th>{!editable && <Th>QC</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
               {form.lines.map((l, i) => {
@@ -238,7 +241,7 @@ export function ProductionEditor() {
                       <Td><Select size="xsmall" className="w-36" aria-label={`Operator ${i + 1}`} value={l.operator ?? ''} placeholder="—" options={operatorOpts} onChange={(v) => setLine(i, { operator: v ? Number(v) : null })} /></Td>
                       <Td><Select size="xsmall" className="w-28" aria-label={`Machine ${i + 1}`} value={l.machine ?? ''} placeholder="—" options={machineOpts} onChange={(v) => setLine(i, { machine: v ? Number(v) : null })} /></Td>
                     </> : <Td>{l.operator_name}<div className="text-paragraph-xs text-text-sub-600">{l.machine_code}</div></Td>}
-                    <Td>{editable ? <Select size="xsmall" className="w-36" aria-label={`Good parts to ${i + 1}`} value={l.to_location ?? ''} placeholder="Default store" options={locOptions(locs.data)} onChange={(v) => setLine(i, { to_location: v ? Number(v) : null })} />
+                    <Td>{editable ? <Select size="xsmall" className="w-36 shrink-0" aria-label={`Good parts to ${i + 1}`} value={l.to_location ?? ''} placeholder="Default store" options={locOptions(locs.data)} onChange={(v) => setLine(i, { to_location: v ? Number(v) : null })} />
                       : l.to_location_code}</Td>
                     <Td className="whitespace-nowrap">
                       {(editable || l.reasons.length > 0) && (

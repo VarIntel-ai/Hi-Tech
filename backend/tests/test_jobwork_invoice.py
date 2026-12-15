@@ -17,6 +17,7 @@ class JobWorkInvoiceTests(test_gate.GateFlowTests):
     test_gate_entry_to_authorised_receipt = None
     test_fifo_across_two_challans = None
     test_validation_rules = None
+    test_open_order_lines_are_listed_for_gate = None
 
     def _two_challans(self):
         first = self._gate_entry()
@@ -66,6 +67,65 @@ class JobWorkInvoiceTests(test_gate.GateFlowTests):
         pdf = self.client.get(f"/api/sales/invoices/{inv['id']}/pdf/")
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.content.startswith(b"%PDF"))
+
+    def test_pick_a_newer_challan_by_hand(self):
+        r1, r2 = self._two_challans()
+        old_line, new_line = r1["lines"][0]["id"], r2["lines"][0]["id"]
+        inv = self._invoice("300")
+        url = f"/api/sales/invoices/{inv['id']}/job-work-challans/"
+        self.assertEqual([(r["f57_no"], r["qty"], r["chosen"]) for r in inv["annexure"]], [("2146", "300.000", False)])
+
+        options = self.client.get(url).data
+        self.assertEqual(len(options), 1)
+        self.assertEqual((options[0]["item_code"], options[0]["qty"], options[0]["chosen"]), ("JW-BPL-650", "300.000", False))
+        self.assertEqual([(c["f57_no"], c["balance_qty"], c["taken"]) for c in options[0]["challans"]],
+                         [("2146", "800.000", "300.000"), ("2147", "1000.000", "0")])
+
+        # The parts going back are the newer challan's
+        res = self.client.post(url, {"item": self.plate.pk, "picks": [{"receipt_line": new_line, "qty": "300"}]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([(r["f57_no"], r["qty"], r["chosen"]) for r in res.data["annexure"]], [("2147", "300.000", True)])
+
+        # The choice survives saving the draft again; extra quantity goes to the oldest challan
+        res = self.client.patch(f"/api/sales/invoices/{inv['id']}/", {
+            "lines": [{"item": self.plate.pk, "qty": "350", "rate": "4.29"}]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(sorted((r["f57_no"], r["qty"]) for r in res.data["annexure"]), [("2146", "50.000"), ("2147", "300.000")])
+
+        # Checks: total must match, no more than is left, only this customer's open challans
+        bad = [
+            [{"receipt_line": new_line, "qty": "100"}],
+            [{"receipt_line": old_line, "qty": "900"}],
+            [{"receipt_line": 999999, "qty": "350"}],
+            [{"receipt_line": new_line, "qty": "200"}, {"receipt_line": new_line, "qty": "150"}],
+        ]
+        for picks in bad:
+            res = self.client.post(url, {"item": self.plate.pk, "picks": picks}, format="json")
+            self.assertEqual(res.status_code, 400, picks)
+        res = self.client.post(url, {"item": self.charger.pk, "picks": []}, format="json")
+        self.assertEqual(res.status_code, 400)
+
+        # Split across both, then post: the pending challan report follows the choice
+        res = self.client.post(url, {"item": self.plate.pk, "picks": [
+            {"receipt_line": new_line, "qty": "250"}, {"receipt_line": old_line, "qty": "100"}]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self.client.post(f"/api/sales/invoices/{inv['id']}/post/").status_code, 200)
+        rows = {r["challan_no"]: r for r in self.client.get("/api/gate/pending-challans/?show=all&as_on=2026-06-30").data
+                if r["item_code"] == "JW-BPL-650"}
+        self.assertEqual((rows["2146"]["dispatched_qty"], rows["2147"]["dispatched_qty"]), ("100.000", "250.000"))
+
+        # A posted invoice's challans can't be changed
+        res = self.client.post(url, {"item": self.plate.pk, "picks": None}, format="json")
+        self.assertEqual(res.status_code, 400)
+
+    def test_back_to_oldest_first(self):
+        _, r2 = self._two_challans()
+        inv = self._invoice("300")
+        url = f"/api/sales/invoices/{inv['id']}/job-work-challans/"
+        self.client.post(url, {"item": self.plate.pk, "picks": [{"receipt_line": r2["lines"][0]["id"], "qty": "300"}]}, format="json")
+        res = self.client.post(url, {"item": self.plate.pk, "picks": None}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([(r["f57_no"], r["chosen"]) for r in res.data["annexure"]], [("2146", False)])
 
     def test_posting_blocked_when_challans_are_short(self):
         self._two_challans()

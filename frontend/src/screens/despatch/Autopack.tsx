@@ -84,6 +84,19 @@ export function Autopack() {
   const rows = useMemo(() => billable.data ?? [], [billable.data])
   const { picked, toggle, toggleAll } = usePicked(rows)
   useEffect(() => { if (series.data && !seriesId) setSeriesId(series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id ?? '') }, [series.data, seriesId])
+  // A customer with open 57F4 challans is billed as job work: pick the job work series (BJ) for them, the default for others.
+  const openChallans = useQuery({
+    queryKey: ['/gate/pending-challans', 'party', partyId],
+    queryFn: () => api<unknown[]>(`/gate/pending-challans/?party=${partyId}`),
+    enabled: Boolean(partyId),
+  })
+  useEffect(() => {
+    if (!series.data || !openChallans.data) return
+    const bj = series.data.find((s) => s.code === 'BJ')
+    const normal = series.data.find((s) => s.is_default) ?? series.data.find((s) => s.code !== 'BJ')
+    const pick = (openChallans.data.length > 0 ? bj : normal) ?? normal
+    if (pick) setSeriesId(pick.id)
+  }, [openChallans.data, series.data])
   const locations = new Set(rows.filter((r) => picked.has(r.id)).map((r) => r.location))
   const make = useMutation({
     mutationFn: () => api<{ invoice: number; grand_total: string }>('/despatch/autopack/', {

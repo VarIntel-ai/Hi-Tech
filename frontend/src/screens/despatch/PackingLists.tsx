@@ -235,7 +235,7 @@ export function PackingListEditor() {
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fieldError(err, 'series')}>
                   <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                    options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} — next ${s.preview}` : s.code }))} />
                 </Field>
                 <Field label="Number"><TextInput readOnly value={form.number || '(on saving)'} /></Field>
                 <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

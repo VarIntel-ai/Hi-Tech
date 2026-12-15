@@ -215,6 +215,11 @@ export function TextInput({ value, onChange, size = 'small', icon: Icon, suffix,
           onChange={(e) => onChange?.(e.target.value)}
           className={cn(align === 'right' && 'text-right tabular-nums', inputClassName)}
           {...rest}
+          onFocus={(e) => {
+            // Clicking into a number box selects what is there, so typing replaces a 0 instead of adding to it.
+            if (rest.type === 'number') { const el = e.currentTarget; setTimeout(() => el.select(), 0) }
+            rest.onFocus?.(e)
+          }}
         />
         {suffix && <Input.InlineAffix>{suffix}</Input.InlineAffix>}
       </Input.Wrapper>
@@ -273,6 +278,7 @@ export function Select({ options, value, onChange, placeholder, disabled, size =
   return (
     <ASelect.Root size={size} hasError={field.hasError} value={current} disabled={disabled} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
       <ASelect.Trigger id={id ?? field.id} aria-label={rest['aria-label']} className={cn('min-w-0', className)}>
+        {/* A long chosen label is cut with "…" inside the box by index.css (button[role='combobox'] > span). */}
         <ASelect.Value placeholder={placeholder ?? 'Select…'} />
       </ASelect.Trigger>
       <ASelect.Content className="max-h-80">

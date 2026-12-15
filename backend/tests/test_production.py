@@ -82,6 +82,9 @@ class ProductionFlowTests(TestCase):
         self.assertEqual(rev["rev_no"], 1)
         self.assertEqual(rev["status"], "D")
         self.assertEqual(len(rev["lines"]), 2)
+        # each material keeps the store it is taken from
+        self.assertEqual([l["issue_location"] for l in rev["lines"]],
+                         [l.issue_location_id for l in self.bom.lines.order_by("line_no")])
         # second draft revision not allowed while one is open
         self.assertEqual(self.client.post(f"/api/production/boms/{self.bom.pk}/new-revision/").status_code, 400)
         self._ok(self.client.patch(f"/api/production/boms/{rev['id']}/", {"cycle_time_sec": "25"}, format="json"))

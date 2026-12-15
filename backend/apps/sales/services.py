@@ -24,7 +24,7 @@ from apps.masters.models import Party, PartyItem
 from . import tax
 
 ZERO = Decimal(0)
-from .models import DocStatus, InvoiceType, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
+from .models import DocStatus, InvoiceType, JobWorkChoice, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
 
 K = LedgerAccount.SystemKey
 NEEDS_GSTIN = {InvoiceType.B2B, InvoiceType.SEZ_WITH_PAY, InvoiceType.SEZ_WITHOUT_PAY, InvoiceType.DEEMED_EXPORT}
@@ -45,37 +45,152 @@ def without_eway_bill(invoices):
 
 
 def allocate_job_work(invoice):
-    """Match each line of a job work invoice to the customer's challans, oldest first.
+    """Match each line of a job work invoice to the customer's challans.
 
+    Challans picked by hand (JobWorkChoice) are used first; the rest goes to the oldest open challans.
     Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered."""
     from apps.gate.services import open_challan_lines
 
     JobWorkReturn.objects.filter(invoice=invoice).delete()
     if not invoice.job_work:
         return []
-    short, used = [], {}
+    picks = defaultdict(list)  # item id -> [[receipt line id, qty still to take]]
+    for choice in invoice.job_work_choices.select_related("receipt_line__receipt").order_by(
+        "receipt_line__receipt__date", "receipt_line_id"
+    ):
+        picks[choice.receipt_line.item_id].append([choice.receipt_line_id, choice.qty])
+    short, used, open_by_item, taken = [], defaultdict(Decimal), {}, {}
     for line in invoice.lines.select_related("item").order_by("line_no"):
         if not line.item.is_stocked:
             continue  # a charge such as tooling or packing has no parts to send back
-        need = line.qty
-        for receipt_line, balance in open_challan_lines(
-            invoice.company, invoice.party, line.item, as_on=invoice.date, exclude_invoice=invoice
-        ):
-            room = balance - used.get(receipt_line.pk, 0)
-            take = min(need, room)
-            if take <= 0:
-                continue
-            JobWorkReturn.objects.create(
-                invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=take, rate=receipt_line.rate,
-                value=(take * receipt_line.rate).quantize(Decimal("0.01")),
+        if line.item_id not in open_by_item:
+            open_by_item[line.item_id] = open_challan_lines(
+                invoice.company, invoice.party, line.item, as_on=invoice.date, exclude_invoice=invoice
             )
-            used[receipt_line.pk] = used.get(receipt_line.pk, 0) + take
-            need -= take
+        challans = open_by_item[line.item_id]
+        by_id = {receipt_line.pk: (receipt_line, balance) for receipt_line, balance in challans}
+        need = line.qty
+
+        def take_from(receipt_line, balance, limit):
+            nonlocal need
+            qty = min(need, limit, balance - used[receipt_line.pk])
+            if qty <= 0:
+                return Decimal(0)
+            key = (line.pk, receipt_line.pk)
+            taken[key] = (line, receipt_line, taken.get(key, (None, None, Decimal(0)))[2] + qty)
+            used[receipt_line.pk] += qty
+            need -= qty
+            return qty
+
+        for pick in picks.get(line.item_id, []):
             if need <= 0:
                 break
+            if pick[0] in by_id:
+                pick[1] -= take_from(*by_id[pick[0]], pick[1])
+        for receipt_line, balance in challans:
+            if need <= 0:
+                break
+            take_from(receipt_line, balance, need)
         if need > 0:
             short.append((line, need))
+    JobWorkReturn.objects.bulk_create(
+        JobWorkReturn(invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=qty, rate=receipt_line.rate,
+                      value=(qty * receipt_line.rate).quantize(Decimal("0.01")))
+        for line, receipt_line, qty in taken.values()
+    )
     return short
+
+
+def job_work_challan_options(invoice):
+    """For the "Change challans" picker: per item on a job work invoice, its quantity and the customer's
+    open challans, with how much this invoice takes from each now."""
+    from apps.gate.services import open_challan_lines
+
+    if not invoice.job_work:
+        return []
+    need = {}
+    for line in invoice.lines.select_related("item__uom").order_by("line_no"):
+        if line.item.is_stocked:
+            item, qty = need.get(line.item_id, (line.item, Decimal(0)))
+            need[line.item_id] = (item, qty + line.qty)
+    taken = defaultdict(Decimal)
+    for r in invoice.job_work_returns.all():
+        taken[r.receipt_line_id] += r.qty
+    chosen = set(invoice.job_work_choices.values_list("receipt_line__item_id", flat=True))
+    out = []
+    for item, qty in need.values():
+        rows = open_challan_lines(invoice.company, invoice.party, item, as_on=invoice.date, exclude_invoice=invoice)
+        out.append({
+            "item": item.pk, "item_code": item.code, "item_name": item.name, "uom": item.uom.code if item.uom_id else "",
+            "qty": str(qty), "chosen": item.pk in chosen,
+            "challans": [{
+                "receipt_line": rl.pk, "receipt_number": rl.receipt.number,
+                "f57_no": rl.receipt.f57_no or rl.receipt.challan_no or rl.receipt.number,
+                "f57_date": rl.receipt.f57_date or rl.receipt.challan_date or rl.receipt.date,
+                "received_qty": str(rl.received_qty), "balance_qty": str(balance), "taken": str(taken[rl.pk]),
+            } for rl, balance in rows],
+        })
+    return out
+
+
+@transaction.atomic
+def choose_job_work_challans(invoice, *, item_id, picks, user=None, request=None):
+    """Set which challans a draft job work invoice sends one item's parts back against.
+
+    picks is [{"receipt_line": id, "qty": n}, ...] adding up to the item's quantity on the invoice,
+    or None to go back to oldest first."""
+    from apps.gate.services import open_challan_lines
+
+    invoice = SalesInvoice.objects.select_for_update().select_related("party", "company").get(pk=invoice.pk)
+    if invoice.status != DocStatus.DRAFT:
+        raise ValidationError("Challans can only be changed on a draft invoice.")
+    if not invoice.job_work:
+        raise ValidationError("This is not a job work invoice.")
+    lines = [l for l in invoice.lines.select_related("item") if str(l.item_id) == str(item_id) and l.item.is_stocked]
+    if not lines:
+        raise ValidationError({"item": "This item is not on the invoice."})
+    item = lines[0].item
+    total = sum((l.qty for l in lines), start=Decimal(0))
+    existing = JobWorkChoice.objects.filter(invoice=invoice, receipt_line__item=item)
+    if picks is None:
+        existing.delete()
+        allocate_job_work(invoice)
+        audit.record("UPDATE", invoice, user=user, request=request, changes={"job_work_challans": {item.code: "oldest first"}})
+        return invoice
+    if not isinstance(picks, list):
+        raise ValidationError({"picks": "Send a list of challans and quantities."})
+    open_lines = {rl.pk: (rl, balance) for rl, balance in
+                  open_challan_lines(invoice.company, invoice.party, item, as_on=invoice.date, exclude_invoice=invoice)}
+    wanted = {}
+    for pick in picks:
+        try:
+            receipt_line_id = int(pick.get("receipt_line"))
+            qty = Decimal(str(pick.get("qty") or 0))
+        except (AttributeError, TypeError, ValueError, ArithmeticError):
+            raise ValidationError({"picks": "Each pick needs a challan and a quantity."})
+        if qty < 0:
+            raise ValidationError({"picks": "A quantity cannot be negative."})
+        if qty == 0:
+            continue
+        if receipt_line_id in wanted:
+            raise ValidationError({"picks": "The same challan is listed twice."})
+        if receipt_line_id not in open_lines:
+            raise ValidationError({"picks": f"That challan has no {item.code} left to send back, or is not {invoice.party.name}'s."})
+        receipt_line, balance = open_lines[receipt_line_id]
+        if qty > balance:
+            no = receipt_line.receipt.f57_no or receipt_line.receipt.challan_no or receipt_line.receipt.number
+            raise ValidationError({"picks": f"Only {balance.normalize():f} {item.code} is left on challan {no}."})
+        wanted[receipt_line_id] = qty
+    picked = sum(wanted.values(), start=Decimal(0))
+    if picked != total:
+        raise ValidationError({"picks": f"Pick exactly {total.normalize():f} {item.code} (the quantity on this invoice); "
+                                        f"you picked {picked.normalize():f}."})
+    existing.delete()
+    JobWorkChoice.objects.bulk_create(JobWorkChoice(invoice=invoice, receipt_line_id=k, qty=v) for k, v in wanted.items())
+    allocate_job_work(invoice)
+    audit.record("UPDATE", invoice, user=user, request=request, changes={"job_work_challans": {
+        item.code: {open_lines[k][0].receipt.number: f"{v.normalize():f}" for k, v in wanted.items()}}})
+    return invoice
 
 
 def refresh_job_work_drafts(company, party_id, *, exclude=None):
@@ -108,6 +223,7 @@ def job_work_annexure(invoice):
         ).values("receipt_line_id").annotate(q=Sum("qty"))
         for row in later:
             returned[row["receipt_line_id"]] -= row["q"] or 0
+    chosen = set(invoice.job_work_choices.values_list("receipt_line_id", flat=True))
     rows = []
     for r in returns:
         rl = r.receipt_line
@@ -119,6 +235,7 @@ def job_work_annexure(invoice):
             "f57_no": receipt.f57_no or receipt.challan_no or receipt.number,
             "f57_date": receipt.f57_date or receipt.challan_date or receipt.date,
             "invoice_line_no": r.invoice_line.line_no,
+            "chosen": rl.pk in chosen,
             "item_code": rl.item.code,
             "item_name": rl.item.name,
             "uom": rl.item.uom.code if rl.item.uom_id else "",

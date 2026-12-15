@@ -86,7 +86,7 @@ def new_bom_revision(bom, *, user=None, request=None):
                              rev_date=timezone.localdate(), cycle_time_sec=latest.cycle_time_sec, output_location=latest.output_location,
                              is_jobwork=latest.is_jobwork, remarks=latest.remarks)
     BomLine.objects.bulk_create(BomLine(bom=new, line_no=l.line_no, component=l.component, qty=l.qty, waste_pct=l.waste_pct,
-                                        is_customer_supplied=l.is_customer_supplied) for l in lines)
+                                        is_customer_supplied=l.is_customer_supplied, issue_location=l.issue_location) for l in lines)
     audit.record("CREATE", new, user=user, request=request, changes={"revision_of": latest.pk})
     return new
 

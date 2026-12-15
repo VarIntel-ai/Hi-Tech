@@ -209,8 +209,10 @@ export function PurchaseOrderEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel'; body?: unknown }) =>
-      api<PurchaseOrder>(`/purchase/orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel'; body?: unknown }) => {
+      if (verb === 'authorise' && editable) await save.mutateAsync() // authorise what is on screen, not the last save
+      return api<PurchaseOrder>(`/purchase/orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (saved, { verb }) => {
       queryClient.setQueryData(['/purchase/orders', String(saved.id)], saved)
       void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] })
@@ -334,7 +336,7 @@ export function PurchaseOrderEditor() {
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label={`Converted quantity for line ${i + 1}`} type="number" step="any" value={l.conv_qty} onChange={(v) => setLine(i, { conv_qty: v })} /> : Number(l.conv_qty) ? qty(l.conv_qty) : ''}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-28" aria-label={`Rate for line ${i + 1}`} type="number" step="any" disabled={l.line_type === 'F'} value={l.line_type === 'F' ? '0' : l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" aria-label={`Discount for line ${i + 1}`} type="number" step="any" value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct) || ''}</Td>
-                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" aria-label={`Delivery days for line ${i + 1}`} type="number" value={l.delivery_days} onChange={(v) => setLine(i, { delivery_days: Number(v) || 0 })} /> : l.delivery_days || ''}</Td>
+                    <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" aria-label={`Delivery days for line ${i + 1}`} type="number" value={l.delivery_days || ''} placeholder="0" onChange={(v) => setLine(i, { delivery_days: Number(v) || 0 })} /> : l.delivery_days || ''}</Td>
                     <Td>{editable ? <TextInput size="xsmall" className="w-36" aria-label={`Expected arrival for line ${i + 1}`} type="date" value={l.eta} onChange={(v) => setLine(i, { eta: v || null })} /> : date(l.eta)}</Td>
                     <Td muted>{c?.hsn_code}</Td>
                     <Td align="right" muted>{c?.gst_rate != null ? Number(c.gst_rate) : ''}</Td>

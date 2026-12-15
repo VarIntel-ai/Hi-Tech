@@ -217,7 +217,7 @@ export function SupplierEditor() {
             <Field label="PAN" error={f('pan')}><TextInput value={form.pan} maxLength={10} onChange={(v) => set({ pan: v.toUpperCase() })} /></Field>
             <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
             {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
-            <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days} onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
+            <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days || ''} placeholder="0" onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
             <Field label="Quality certification" wide hint="E.g. ISO 9001:2015, IATF 16949"><TextInput value={form.quality_certification} maxLength={200} onChange={(v) => set({ quality_certification: v })} /></Field>
             <Field label="Website"><TextInput value={form.website} maxLength={100} onChange={(v) => set({ website: v })} /></Field>
             <div className="flex items-end pb-1.5"><Checkbox label="Active" checked={Boolean(form.is_active)} onChange={(v) => set({ is_active: v })} /></div>

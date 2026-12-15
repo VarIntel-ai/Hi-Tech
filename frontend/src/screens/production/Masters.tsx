@@ -204,7 +204,10 @@ export function BomEditor() {
     onSuccess: (b) => done(b, 'Saved as a draft. Approve it to use it in work orders.'),
   })
   const act = useMutation({
-    mutationFn: (verb: 'approve' | 'new-revision') => api<Bom>(`/production/boms/${id}/${verb}/`, { method: 'POST', json: {} }),
+    mutationFn: async (verb: 'approve' | 'new-revision') => {
+      if (verb === 'approve' && editable) await save.mutateAsync() // approve what is on screen, not the last save
+      return api<Bom>(`/production/boms/${id}/${verb}/`, { method: 'POST', json: {} })
+    },
     onSuccess: (b, verb) => done(b, verb === 'approve' ? `Revision ${b.rev_no} approved.` : `Revision ${b.rev_no} opened as a draft. Change it, then approve.`),
   })
   if (!isNew && bom.isLoading) return <Loading />
@@ -344,7 +347,10 @@ export function CheckSheetEditor() {
     onSuccess: (s) => done(s, 'Saved as a draft. Approve it so QC uses it.'),
   })
   const act = useMutation({
-    mutationFn: (verb: 'approve' | 'new-revision') => api<CheckSheet>(`/production/check-sheets/${id}/${verb}/`, { method: 'POST', json: {} }),
+    mutationFn: async (verb: 'approve' | 'new-revision') => {
+      if (verb === 'approve' && editable) await save.mutateAsync() // approve what is on screen, not the last save
+      return api<CheckSheet>(`/production/check-sheets/${id}/${verb}/`, { method: 'POST', json: {} })
+    },
     onSuccess: (s, verb) => done(s, verb === 'approve' ? `Revision ${s.rev_no} approved.` : `Revision ${s.rev_no} opened as a draft.`),
   })
   if (!isNew && sheet.isLoading) return <Loading />

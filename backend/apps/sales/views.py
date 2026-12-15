@@ -147,6 +147,18 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         invoice = services.cancel_invoice(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
 
+    @action(detail=True, methods=["get", "post"], url_path="job-work-challans")
+    def job_work_challans(self, request, pk=None):
+        """GET: the customer's open challans per item, for picking by hand. POST {item, picks}: use these
+        challans for that item (picks null = back to oldest first)."""
+        invoice = self.get_object()
+        if request.method == "POST":
+            require_perm(request, "sales.change_salesinvoice")
+            services.choose_job_work_challans(invoice, item_id=request.data.get("item"), picks=request.data.get("picks"),
+                                              user=request.user, request=request)
+            return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
+        return Response(services.job_work_challan_options(invoice))
+
     @action(detail=True, url_path="pdf")
     def pdf(self, request, pk=None):
         invoice = self.get_object()

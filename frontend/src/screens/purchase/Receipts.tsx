@@ -158,8 +158,10 @@ export function MaterialReceiptEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) =>
-      api<MaterialReceipt>(`/purchase/receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) => {
+      if (verb === 'authorise' && editable) await save.mutateAsync() // authorise what is on screen, not the last save
+      return api<MaterialReceipt>(`/purchase/receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (saved, { verb }) => {
       queryClient.setQueryData(['/purchase/receipts', String(saved.id)], saved)
       for (const key of ['/purchase/receipts', '/purchase/orders', '/purchase/pending-mrn', '/gate/entries']) void queryClient.invalidateQueries({ queryKey: [key] })

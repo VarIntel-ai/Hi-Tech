@@ -73,7 +73,10 @@ export function NoteEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => api<SalesNote>(`/sales/notes/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => {
+      if (verb === 'post' && editable) await save.mutateAsync() // post what is on screen, not the last save
+      return api<SalesNote>(`/sales/notes/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (_, { verb }) => {
       void queryClient.invalidateQueries({ queryKey: ['/sales/notes'] })
       setCancelling(false)
@@ -132,7 +135,7 @@ export function NoteEditor() {
               </Field>
               <Field label="Series" error={fieldError(err, 'series')}>
                 <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                  options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  options={(series.data ?? []).map((s) => ({ value: s.id, label: !form.number ? `${s.code} — next ${s.preview}` : s.code }))} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>

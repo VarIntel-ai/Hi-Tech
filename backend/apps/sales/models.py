@@ -230,6 +230,21 @@ class JobWorkReturn(models.Model):
         ordering = ["invoice_line__line_no", "id"]
 
 
+class JobWorkChoice(models.Model):
+    """A challan picked by hand for a job work invoice, when parts went back in a different order from arrival.
+
+    The invoice's parts of that item are set against these challans first (up to qty each); anything not
+    covered falls back to the oldest open challans."""
+
+    invoice = models.ForeignKey(SalesInvoice, on_delete=models.CASCADE, related_name="job_work_choices")
+    receipt_line = models.ForeignKey("gate.JobWorkReceiptLine", on_delete=models.PROTECT, related_name="+")
+    qty = models.DecimalField(max_digits=14, decimal_places=3)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["invoice", "receipt_line"], name="uniq_jobworkchoice")]
+
+
 class SalesNote(TaxDocument):
     class NoteType(models.TextChoices):
         CREDIT = "CN", "Credit note"

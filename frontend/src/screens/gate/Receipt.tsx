@@ -140,8 +140,10 @@ export function ReceiptEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) =>
-      api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) => {
+      if (verb === 'authorise' && editable) await save.mutateAsync() // authorise what is on screen, not the last save
+      return api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (_, { verb }) => {
       setCancelling(false)
       setNotice(verb === 'authorise' ? 'Authorised. The material is now in stock and the gate entry is closed.' : 'Receipt cancelled and stock reversed.')
@@ -196,7 +198,7 @@ export function ReceiptEditor() {
             <Field label="RRGR no."><TextInput value={form.rrgr_no} onChange={(v) => set({ rrgr_no: v })} /></Field>
             <Field label="RRGR date"><TextInput type="date" value={form.rrgr_date} onChange={(v) => set({ rrgr_date: v || null })} /></Field>
             <Field label="Road permit no."><TextInput value={form.road_permit_no} onChange={(v) => set({ road_permit_no: v })} /></Field>
-            <Field label="Total cases"><TextInput type="number" align="right" value={form.total_cases} onChange={(v) => set({ total_cases: Number(v) || 0 })} /></Field>
+            <Field label="Total cases"><TextInput type="number" align="right" value={form.total_cases || ''} placeholder="0" onChange={(v) => set({ total_cases: Number(v) || 0 })} /></Field>
             <Field label="Rel. no."><TextInput value={form.rel_no} onChange={(v) => set({ rel_no: v })} /></Field>
             <Field label="Transporter"><TextInput value={form.transporter} onChange={(v) => set({ transporter: v })} /></Field>
             <Field label="Vehicle no."><TextInput value={form.vehicle_no} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>

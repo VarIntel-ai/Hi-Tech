@@ -310,7 +310,7 @@ export function EwayBillEditor() {
           <Card title="Transport (Part B)" icon={RiTruckLine}>
             <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
               <Field label="Distance (km)" hint="0 = the portal works it out from the PIN codes" error={fieldError(err, 'distance_km')}>
-                <TextInput type="number" min={0} max={4000} value={form.distance_km} onChange={(v) => set({ distance_km: Number(v) || 0 })} /></Field>
+                <TextInput type="number" min={0} max={4000} value={form.distance_km || ''} placeholder="0" onChange={(v) => set({ distance_km: Number(v) || 0 })} /></Field>
               <Field label="Mode"><Select value={form.trans_mode ?? '1'} options={MODES} onChange={(v) => set({ trans_mode: v })} /></Field>
               <Field label="Vehicle no." error={fieldError(err, 'vehicle_no')}><TextInput value={form.vehicle_no} maxLength={20} placeholder="HR55AB1234" onChange={(v) => set({ vehicle_no: v.toUpperCase() })} /></Field>
               <Field label="Transporter GSTIN / ID"><TextInput value={form.transporter_id} maxLength={15} onChange={(v) => set({ transporter_id: v.toUpperCase() })} /></Field>

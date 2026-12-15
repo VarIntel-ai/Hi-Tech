@@ -138,6 +138,23 @@ class GateLineRegisterTests(GateFlowTests):
         self.assertNotIn(ol.pk, [r["order_line"] for r in plain])
         self.assertIn(ol.pk, [r["order_line"] for r in gate])
 
+    def test_another_partys_po_is_refused_without_showing_its_details(self):
+        from apps.masters.models import Party
+        pl = self._po(date="2026-06-20")  # would also break the date rule
+        other = Party.objects.get(pk=self.party.pk)
+        other.pk, other.code, other.name = None, "OTHER1", "Other party"
+        other.ledger = None
+        for f in ("gstin", "pan"):
+            if hasattr(other, f):
+                setattr(other, f, "")
+        other.save()
+        pl.order.party = other
+        pl.order.save()
+        res = self._purchase_entry(pl, "10")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("belongs to another party", str(res.data))
+        self.assertNotIn(pl.order.number, str(res.data))
+
     def test_closed_customer_order_cannot_be_picked_but_job_work_has_no_qty_limit(self):
         ol = self.order_lines[self.plate.pk]
         res = self.client.post("/api/gate/entries/", {**self._gate_body_one(ol, "999999")}, format="json")

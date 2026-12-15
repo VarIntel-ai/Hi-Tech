@@ -142,12 +142,6 @@ class GateEntrySerializer(CompanyScopedSerializer):
         lines = attrs.get("lines")
         if lines is not None and not lines:
             raise serializers.ValidationError({"lines": "Tick or add at least one item."})
-        if lines is None and self.instance is not None:
-            # A header-only change (the date, say) is checked against the lines already on the entry.
-            self._order_rules(attrs, [{"order_line": l.order_line, "po_line": l.po_line, "challan_qty": l.challan_qty}
-                                      for l in self.instance.lines.select_related("order_line__order", "po_line__order")])
-        else:
-            self._order_rules(attrs, lines or [])
         for line in lines or []:
             if line["item"].company_id != company.pk:
                 raise serializers.ValidationError({"lines": "An item belongs to another company."})
@@ -166,6 +160,13 @@ class GateEntrySerializer(CompanyScopedSerializer):
             uom = line.get("alt_uom")
             if uom is not None and uom.company_id != company.pk:
                 raise serializers.ValidationError({"lines": "A unit belongs to another company."})
+        # Only after the lines are known to be this company's and party's, so a refusal never shows another's order.
+        if lines is None and self.instance is not None:
+            # A header-only change (the date, say) is checked against the lines already on the entry.
+            self._order_rules(attrs, [{"order_line": l.order_line, "po_line": l.po_line, "challan_qty": l.challan_qty}
+                                      for l in self.instance.lines.select_related("order_line__order", "po_line__order")])
+        else:
+            self._order_rules(attrs, lines or [])
         consignee = attrs.get("consignee")
         if consignee is not None and consignee.company_id != company.pk:
             raise serializers.ValidationError({"consignee": "This party belongs to another company."})

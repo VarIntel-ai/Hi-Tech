@@ -107,6 +107,7 @@ def retry(einv: EInvoice, *, user=None):
     return generate(einv, user=user)
 
 
+@transaction.atomic
 def cancel_irn(einv: EInvoice, reason_code="2", remarks="Cancelled", *, user=None):
     """Cancel an IRN. The government portal only allows this within 24 hours of generation.
     An active e-way bill is cancelled first, as the portal requires."""

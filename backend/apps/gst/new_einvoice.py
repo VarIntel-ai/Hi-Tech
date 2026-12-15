@@ -46,8 +46,11 @@ def candidates(company, search="", limit=50):
               .select_related("einvoice").order_by("-date", "-id"))
         if search:
             qs = qs.filter(number__icontains=search) | qs.filter(bill_name__icontains=search)
-        # An IRN is only for registered buyers: bills and notes to unregistered ones are left out.
-        qs = qs.exclude(bill_gstin="").exclude(bill_gstin="URP")
+        # An IRN is only for registered buyers (and exports, whose buyer is URP): the rest are left out.
+        from django.db.models import Q
+
+        export = Q(invoice_type__in=("EXPWP", "EXPWOP")) if model is SalesInvoice else Q(pk__in=[])
+        qs = qs.filter(export | (~Q(bill_gstin="") & ~Q(bill_gstin="URP")))
         for d in qs[:limit]:
             einv = getattr(d, "einvoice", None)
             out.append({
@@ -231,9 +234,17 @@ def create_manual(company, data, *, user=None):
     """A typed-in document: build the request, refuse a number already used, and send it to the IRP now."""
     payload = build_manual_payload(company, data)
     no, typ = payload["DocDtls"]["No"], payload["DocDtls"]["Typ"]
-    clash = (EInvoice.objects.filter(company=company, manual=True, request_payload__DocDtls__No=no, request_payload__DocDtls__Typ=typ)
-             .exclude(status=EInvoice.Status.FAILED).exists()
-             or (typ == "INV" and SalesInvoice.objects.filter(company=company, number=no).exists()))
+    # A document number is unique per GSTIN and financial year (the IRP's own rule), so only that year clashes.
+    from datetime import datetime
+
+    from .services import financial_year_of
+
+    year = financial_year_of(datetime.strptime(payload["DocDtls"]["Dt"], "%d/%m/%Y").date())
+    same_year = [e for e in EInvoice.objects.filter(company=company, manual=True, request_payload__DocDtls__No=no,
+                                                    request_payload__DocDtls__Typ=typ).exclude(status=EInvoice.Status.FAILED)
+                 if financial_year_of(datetime.strptime(e.request_payload["DocDtls"]["Dt"], "%d/%m/%Y").date()) == year]
+    clash = bool(same_year) or (typ == "INV" and SalesInvoice.objects.filter(company=company, number=no,
+                                                                          financial_year__name=year).exists())
     if clash:
         raise ValidationError({"doc_no": f"{no} already has an e-invoice or is an ERP bill. Use the ERP bill (From a posted bill)."})
     einv = EInvoice.objects.create(company=company, manual=True, request_payload=payload, next_attempt_at=timezone.now())

@@ -950,7 +950,8 @@ type Stage = (typeof STAGES)[number]
 
 /** A bill of services only (all HSN 99) moves no goods, so it needs no transport or e-way bill. */
 function needsTransport(inv: SalesInvoice) {
-  return inv.lines.some((l) => !String(l.hsn_code ?? '').startsWith('99'))
+  // Job work moves the customer's parts back even when the lines carry the plating SAC (99xx).
+  return Boolean(inv.job_work) || inv.lines.some((l) => !String(l.hsn_code ?? '').startsWith('99'))
 }
 
 /** Transport is complete when the e-way bill has what it needs: a vehicle (or transporter) and the distance. */

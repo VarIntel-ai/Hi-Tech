@@ -210,6 +210,11 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     @action(detail=True, methods=["post"])
     def reopen(self, request, pk=None):
         """Opens a posted bill without an IRN again as a draft, keeping its number, to correct it."""
+        # It reverses the bill's books and may cancel its e-way bill on the portal: a change right, plus the
+        # e-way bill right when one is live (a POST alone would only ask for the add right).
+        require_perm(request, "sales.change_salesinvoice")
+        if (self.get_object().eway_bills.filter(status="GENERATED").exists()):
+            require_perm(request, "gst.manage_ewaybill")
         invoice = services.reopen_invoice(self.get_object(), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
 

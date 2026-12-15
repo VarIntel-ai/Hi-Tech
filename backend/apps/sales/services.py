@@ -54,13 +54,15 @@ EWB_NEEDED_ABOVE = Decimal("50000")
 def with_stage(docs, *, notes=False):
     """Annotates how far each posted bill has got, for the list's stage dots and its "waiting" filters:
     irn_needed / irn_done, and for invoices ewb_needed / ewb_done. "Needed" follows the rules the bill page uses:
-    an IRN for a registered buyer when the company e-invoices; an e-way bill for goods (not services only)
-    worth more than EWB_NEEDED_ABOVE, or any job work."""
+    an IRN for a registered buyer (or an export) when the company e-invoices; an e-way bill for goods (not
+    services only) worth more than EWB_NEEDED_ABOVE, or any job work (the customer's parts go back)."""
     from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q
 
     from apps.gst.models import EInvoice, EwayBill
 
     registered = ~Q(bill_gstin="") & ~Q(bill_gstin="URP")
+    if not notes:
+        registered |= Q(invoice_type__in=(InvoiceType.EXPORT_WITH_PAY, InvoiceType.EXPORT_WITHOUT_PAY))  # exports: buyer URP, IRN still needed
     irn_needed = Q(status=DocStatus.POSTED, company__einvoice_enabled=True) & registered
     if not notes:
         irn_needed &= ~Q(invoice_type=InvoiceType.B2C)
@@ -78,7 +80,8 @@ def with_stage(docs, *, notes=False):
     standalone = Exists(EwayBill.objects.filter(invoice=OuterRef("pk"), status=EwayBill.Status.GENERATED, cancelled_at__isnull=True))
     with_irn = Exists(EInvoice.objects.filter(invoice=OuterRef("pk"), ewb_no__gt="", ewb_cancelled_at__isnull=True))
     return out.annotate(has_goods=goods, standalone_ewb=standalone, irn_ewb=with_irn).annotate(
-        ewb_needed=ExpressionWrapper(Q(status=DocStatus.POSTED, has_goods=True) & (Q(job_work=True) | Q(grand_total__gt=EWB_NEEDED_ABOVE)),
+        # Job work always moves the customer's parts back, even when the bill's lines carry the plating SAC (99xx).
+        ewb_needed=ExpressionWrapper(Q(status=DocStatus.POSTED) & (Q(job_work=True) | Q(has_goods=True, grand_total__gt=EWB_NEEDED_ABOVE)),
                                      output_field=BooleanField()),
         ewb_done=ExpressionWrapper(Q(irn_ewb=True) | Q(standalone_ewb=True),
                                    output_field=BooleanField()),
@@ -430,7 +433,7 @@ def make_eway_bill(invoice, *, user=None, request=None):
     errors = transport_errors(invoice)
     if errors:
         raise ValidationError(errors)
-    goods = invoice.lines.exclude(hsn_code__startswith="99").exists()
+    goods = invoice.job_work or invoice.lines.exclude(hsn_code__startswith="99").exists()
     if not goods:
         raise ValidationError("A bill of services only moves no goods: no e-way bill is needed.")
     einv = EInvoice.objects.filter(invoice=invoice).first()
@@ -853,7 +856,7 @@ def cancel_preview(doc):
     return {"allowed": not why, "why": why, "also": also, "until": min(deadlines) if deadlines else None}
 
 
-def _cancel_einvoice(doc):
+def _cancel_einvoice(doc, reason=""):
     from apps.gst.ewaybill import cancel_for_invoice
     from apps.gst.services import cancel_irn
 
@@ -863,22 +866,32 @@ def _cancel_einvoice(doc):
         cancel_for_invoice(doc)
     einv = getattr(doc, "einvoice", None)
     if einv is not None:
-        cancel_irn(einv)
+        cancel_irn(einv, "2", (reason or "Cancelled")[:100])
 
 
-@transaction.atomic
-def check_invoice_cancellable(invoice):
+CANCEL_MARGIN = timedelta(minutes=2)
+
+
+def check_whole_invoice_cancellable(invoice):
     """Everything cancel_invoice would refuse, checked against the clock now. The cancel dialog sends this
     bill's e-way bills to the portal one by one before the bill and its IRN: each of those requests runs this
-    first, so a deadline that passed while the page sat open stops the whole run before anything is cancelled."""
+    first, so a deadline that passed while the page sat open stops the whole run before anything is cancelled.
+    A deadline less than CANCEL_MARGIN away also stops it: the rest of the run might not make it in time."""
     if invoice.status != DocStatus.POSTED:
         raise ValidationError("Only posted invoices can be cancelled.")
     invoice.financial_year.check_date(invoice.date)
     if invoice.notes.exclude(status=DocStatus.CANCELLED).exists():
         raise ValidationError("Cancel the debit/credit notes raised against this invoice first.")
     _check_cancel(invoice)
+    info = cancel_preview(invoice) or {}
+    soon = [a for a in info.get("also", []) if a["until"] and a["until"] - timezone.now() < CANCEL_MARGIN]
+    if soon:
+        raise ValidationError(
+            f"Less than {CANCEL_MARGIN.seconds // 60} minutes are left to cancel {soon[0]['kind']} {soon[0]['no']} on the "
+            f"portal: not enough to cancel everything safely. After the deadline, correct the bill with a credit note.")
 
 
+@transaction.atomic
 def cancel_invoice(invoice, *, reason, user=None, request=None):
     invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != DocStatus.POSTED:
@@ -888,7 +901,7 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
     invoice.financial_year.check_date(invoice.date)
     if invoice.notes.exclude(status=DocStatus.CANCELLED).exists():
         raise ValidationError("Cancel the debit/credit notes raised against this invoice first.")
-    _cancel_einvoice(invoice)
+    _cancel_einvoice(invoice, reason)
     cancel_open_items(invoice)
     cancel_voucher(invoice.voucher)
     _return_stock(invoice, f"Cancelled invoice {invoice.number}")
@@ -927,6 +940,18 @@ def _return_stock(invoice, reference):
             )
 
 
+def irn_maybe_made(einv):
+    """True when an IRN request went out and its answer is unknown (a timeout or a lost reply), so the IRP may
+    have registered the bill. A refusal from the IRP carries its error code ("2189: ..."): then nothing was made."""
+    import re
+
+    from apps.gst.models import EInvoice
+
+    if einv is None or einv.status not in (EInvoice.Status.PENDING, EInvoice.Status.FAILED) or not einv.attempts:
+        return False
+    return not re.match(r"^\d{4}:", einv.error or "")
+
+
 def edit_preview(invoice):
     """Whether a posted bill can be opened again to correct it, and what that would do.
 
@@ -952,6 +977,11 @@ def edit_preview(invoice):
         if OpenItem.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk, is_cancelled=False, settled__gt=0).exists():
             raise ValidationError("Receipts are already adjusted against this bill: remove them first.")
         invoice.financial_year.check_date(invoice.date)
+        if irn_maybe_made(einv):
+            raise ValidationError(
+                "An IRN request for this bill got no clear answer from the IRP, so the IRN may already be made. "
+                "Retry it on the IRN step first: if the IRP made it, the bill can't change; if the IRP refuses it, "
+                "the bill can be edited.")
         for ewb in ewbs:
             check_cancellable(ewb)
     except ValidationError as exc:
@@ -970,21 +1000,24 @@ def reopen_invoice(invoice, *, user=None, request=None):
     from apps.gst.models import EInvoice, EwayBill
 
     invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
-    # Lock the queued IRN too, so the worker can't send it while the bill is being opened.
+    # Lock the queued IRN too, so the worker (or a Retry) can't send it while the bill is being opened, and the
+    # bill's open items, so a receipt can't be adjusted against them half-way.
     einv = EInvoice.objects.select_for_update().filter(invoice=invoice).first()
+    list(OpenItem.objects.select_for_update().filter(source_model=invoice._meta.label, source_id=invoice.pk))
     preview = edit_preview(invoice)
     if preview is None:
         raise ValidationError("Only a posted bill can be opened for correction.")
     if not preview["allowed"]:
         raise ValidationError(preview["why"])
-    for ewb in EwayBill.objects.filter(invoice=invoice, status=EwayBill.Status.GENERATED):
-        cancel_ewb(ewb, reason_code=3, remarks=f"Invoice {invoice.number} being corrected", user=user)
+    # The books first, the portal last: if the portal refuses, everything here rolls back and the ERP still
+    # matches the portal. (A bill has at most one live stand-alone e-way bill.)
     if einv is not None:
-        einv.delete()  # never made (queued or refused): it is queued again when the bill is posted again
+        einv.delete()  # never made (queued, or refused by the IRP): it is queued again when the bill is posted again
     cancel_open_items(invoice)
     cancel_voucher(invoice.voucher)
     _return_stock(invoice, f"Invoice {invoice.number} opened for correction")
     JobWorkReturn.objects.filter(invoice=invoice).delete()
+    refresh_job_work_drafts(invoice.company, invoice.party_id)
     orders = {l.order_line.order for l in invoice.lines.select_related("order_line__order") if l.order_line_id}
     if invoice.order_id:
         orders.add(invoice.order)
@@ -992,6 +1025,8 @@ def reopen_invoice(invoice, *, user=None, request=None):
         if order.status == order.Status.CLOSED:
             order.status = order.Status.OPEN
             order.save(update_fields=["status"])
+    for ewb in EwayBill.objects.select_for_update().filter(invoice=invoice, status=EwayBill.Status.GENERATED):
+        cancel_ewb(ewb, reason_code=3, remarks=f"Invoice {invoice.number} being corrected", user=user)
     invoice.status = DocStatus.DRAFT
     invoice.voucher = None
     invoice.posted_at = None
@@ -1118,7 +1153,7 @@ def cancel_note(note, *, reason, user=None, request=None):
         ).exclude(invoice_id=note.against_invoice_id).select_related("invoice").first()
         if rebilled:
             raise ValidationError(f"The returned parts are already billed again on invoice {rebilled.invoice.number}. Cancel that first.")
-    _cancel_einvoice(note)
+    _cancel_einvoice(note, reason)
     cancel_open_items(note)
     cancel_voucher(note.voucher)
     for movement in StockMovement.objects.filter(source_model=note._meta.label, source_id=note.pk, qty_in__gt=0):

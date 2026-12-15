@@ -27,7 +27,8 @@ class EInvoiceSerializer(serializers.ModelSerializer):
         # A stand-alone e-way bill made for this invoice (not with the IRN), so the list shows it too.
         if not obj.invoice_id or obj.ewb_no:
             return None
-        e = EwayBill.objects.filter(invoice_id=obj.invoice_id).exclude(ewb_no="").order_by("-id").first()
+        # Read from the prefetched list (the view prefetches invoice__eway_bills): no query per row.
+        e = max((b for b in obj.invoice.eway_bills.all() if b.ewb_no), key=lambda b: b.id, default=None)
         return e and {"id": e.id, "no": e.ewb_no, "valid_until": e.valid_until, "status": e.status, "vehicle_no": e.vehicle_no}
 
     @staticmethod

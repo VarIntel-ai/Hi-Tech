@@ -210,6 +210,20 @@ class TaxDocumentSerializer(CompanyScopedSerializer):
             # "Auto": the kind of invoice follows the customer's registration.
             party = attrs.get("party") or (self.instance and self.instance.party)
             attrs["invoice_type"] = services.default_invoice_type(party)
+        if self.instance is not None and getattr(self.instance, "number", ""):
+            # A bill opened again for correction keeps its number, and the number belongs to one series, one
+            # financial year and one GSTIN: none of those may change, or the run of numbers breaks.
+            from apps.core.models import FinancialYear
+            from apps.core.seller import seller_for
+
+            inst = self.instance
+            keep = f"{inst.number} keeps its number, so"
+            if "series" in attrs and attrs["series"].code != inst.series.code:
+                raise serializers.ValidationError({"series": f"{keep} its series can't change."})
+            if "date" in attrs and FinancialYear.for_date(inst.company, attrs["date"]).pk != inst.financial_year_id:
+                raise serializers.ValidationError({"date": f"{keep} its date must stay in {inst.financial_year.name}."})
+            if "location" in attrs and inst.seller_gstin and seller_for(inst.company, attrs["location"]).gstin != inst.seller_gstin:
+                raise serializers.ValidationError({"location": f"{keep} it must stay under GSTIN {inst.seller_gstin}: choose a store of that plant."})
         series = attrs.get("series") or (self.instance and self.instance.series)
         if series and series.doc_type != self.get_doc_type(attrs):
             raise serializers.ValidationError({"series": f"Choose a {DocType(self.get_doc_type(attrs)).label.lower()} series."})

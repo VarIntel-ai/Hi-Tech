@@ -24,10 +24,10 @@ def check_whole_invoice(request, invoice):
     unless the bill, its IRN and all its e-way bills can still be cancelled, so the run never stops half-way."""
     if not request.data.get("with_invoice") or invoice is None:
         return
-    from apps.sales.services import check_invoice_cancellable
+    from apps.sales.services import check_whole_invoice_cancellable
 
     try:
-        check_invoice_cancellable(invoice)
+        check_whole_invoice_cancellable(invoice)
     except DjangoValidationError as exc:
         raise ValidationError({"detail": " ".join(exc.messages) + " Nothing was cancelled."})
 
@@ -74,7 +74,7 @@ class EwbVehicleInput(serializers.Serializer):
 class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     """E-invoice queue: what is pending, generated or failed."""
 
-    queryset = EInvoice.objects.select_related("invoice", "note")
+    queryset = EInvoice.objects.select_related("invoice", "note").prefetch_related("invoice__eway_bills")
     serializer_class = EInvoiceSerializer
     filterset_fields = ["status"]
     search_fields = ["irn", "ewb_no", "invoice__number", "note__number", "invoice__bill_name"]
@@ -88,7 +88,20 @@ class EInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     @action(detail=True, methods=["post"])
     def retry(self, request, pk=None):
         require_perm(request, "gst.retry_einvoice")
-        einv = services.retry(self.get_object(), user=request.user)
+        # Locked like the worker and Edit bill: a bill being opened for correction can't be sent half-way.
+        from django.db import transaction
+
+        with transaction.atomic():
+            einv = self.get_object()
+            doc = einv.invoice or einv.note
+            if doc is not None:
+                doc = type(doc).objects.select_for_update().get(pk=doc.pk)
+                if doc.status != "P":
+                    raise ValidationError("This bill isn't posted any more (it was opened for correction or cancelled).")
+            einv = EInvoice.objects.select_for_update().filter(pk=einv.pk).first()
+            if einv is None:
+                raise ValidationError("This e-invoice was withdrawn: the bill was opened for correction.")
+            einv = services.retry(einv, user=request.user)
         return Response(self.get_serializer(einv).data)
 
     def _ewb(self, request, input_cls, fn):

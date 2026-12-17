@@ -2,6 +2,7 @@ import {
   RiAddLine, RiArrowLeftLine, RiBankLine, RiBuilding2Line, RiCheckboxCircleLine, RiCloseCircleLine, RiContactsLine, RiDeleteBinLine,
   RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiPercentLine, RiSaveLine, RiUpload2Line,
 } from '@remixicon/react'
+import { PincodeWarning } from '../../components/PincodeWarning'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -131,6 +132,7 @@ const blank = (): Form => ({
   factory_address1: '', factory_address2: '', factory_city: '', factory_state: null, factory_pincode: '', quality_certification: '',
   bank_account_name: '', bank_account_no: '', bank_name: '', bank_branch: '', bank_ifsc: '', supplier_group: null, category: null,
   tds_applicable: false, tds_section: null, tds_rate: null, tds_deductee: '',
+  print_name: '', district: '', cin: '', iec: '', contact3_name: '', contact3_phone: '', contact3_email: '',
 })
 
 const DEDUCTEE = [{ value: 'C', label: 'Company' }, { value: 'N', label: 'Individual / firm / other' }]
@@ -217,6 +219,7 @@ export function SupplierEditor() {
           <FormGrid>
             <Field label="Code" required error={f('code')}><TextInput value={form.code} maxLength={20} onChange={(v) => set({ code: v.toUpperCase() })} /></Field>
             <Field label="Name of supplier" required wide error={f('name')}><TextInput value={form.name} maxLength={200} onChange={(v) => set({ name: v })} /></Field>
+            <Field label="Name on prints" wide error={f('print_name')} hint="Printed on purchase orders instead of the name; empty = the name"><TextInput value={form.print_name} maxLength={200} onChange={(v) => set({ print_name: v })} /></Field>
             <Field label="Type"><Select value={form.party_type ?? 'S'} options={[{ value: 'S', label: 'Supplier' }, { value: 'B', label: 'Customer and supplier' }]} onChange={(v) => set({ party_type: v as 'S' | 'B' })} /></Field>
             <Field label="Supplier group" error={f('supplier_group')}><Select value={form.supplier_group ?? ''} placeholder="Choose" options={lists.groups} onChange={(v) => set({ supplier_group: v ? Number(v) : null })} /></Field>
             <Field label="Category" error={f('category')}><Select value={form.category ?? ''} placeholder="Choose" options={lists.categories} onChange={(v) => set({ category: v ? Number(v) : null })} /></Field>
@@ -225,6 +228,8 @@ export function SupplierEditor() {
             <Field label="GST registration" error={f('registration')}><Select value={form.registration ?? 'REG'} options={REGISTRATION} onChange={(v) => set({ registration: v as Party['registration'] })} /></Field>
             <Field label="GSTIN" error={f('gstin')}><TextInput value={form.gstin} maxLength={15} onChange={(v) => set({ gstin: v.toUpperCase(), pan: form.pan || (v.length === 15 ? v.slice(2, 12).toUpperCase() : '') })} /></Field>
             <Field label="PAN" error={f('pan')}><TextInput value={form.pan} maxLength={10} onChange={(v) => set({ pan: v.toUpperCase() })} /></Field>
+            <Field label="CIN" error={f('cin')} hint="Corporate identity number (companies)"><TextInput value={form.cin} maxLength={21} onChange={(v) => set({ cin: v.toUpperCase() })} /></Field>
+            <Field label="IEC" error={f('iec')} hint="Import export code"><TextInput value={form.iec} maxLength={10} onChange={(v) => set({ iec: v.toUpperCase() })} /></Field>
             <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
             {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
             <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days} onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
@@ -240,8 +245,10 @@ export function SupplierEditor() {
               <Field label="Address line 1" wide required error={f('address1')}><TextInput value={form.address1} maxLength={100} onChange={(v) => set({ address1: v })} /></Field>
               <Field label="Address line 2" wide><TextInput value={form.address2} maxLength={100} onChange={(v) => set({ address2: v })} /></Field>
               <Field label="City" required error={f('city')}><TextInput value={form.city} maxLength={60} onChange={(v) => set({ city: v })} /></Field>
+              <Field label="District" error={f('district')}><TextInput value={form.district} maxLength={60} onChange={(v) => set({ district: v })} /></Field>
               <Field label="PIN code" error={f('pincode')}><TextInput value={form.pincode} maxLength={6} onChange={(v) => set({ pincode: v })} /></Field>
               <Field label="State" required error={f('state')}><Select value={form.state ?? ''} placeholder="Choose" options={stateOptions} onChange={(v) => set({ state: v ? Number(v) : null })} /></Field>
+              <PincodeWarning pincode={form.pincode} state={form.state} />
               <Field label="Landline"><TextInput value={form.landline} maxLength={20} onChange={(v) => set({ landline: v })} /></Field>
             </FormGrid>
           </Card>
@@ -252,6 +259,7 @@ export function SupplierEditor() {
               <Field label="City"><TextInput value={form.factory_city} maxLength={60} onChange={(v) => set({ factory_city: v })} /></Field>
               <Field label="PIN code" error={f('factory_pincode')}><TextInput value={form.factory_pincode} maxLength={6} onChange={(v) => set({ factory_pincode: v })} /></Field>
               <Field label="State"><Select value={form.factory_state ?? ''} placeholder="Same" options={stateOptions} onChange={(v) => set({ factory_state: v ? Number(v) : null })} /></Field>
+              <PincodeWarning pincode={form.factory_pincode} state={form.factory_state} />
             </FormGrid>
           </Card>
         </div>
@@ -267,6 +275,9 @@ export function SupplierEditor() {
               <Field label="Designation"><TextInput value={form.contact2_designation} maxLength={60} onChange={(v) => set({ contact2_designation: v })} /></Field>
               <Field label="Contact no."><TextInput value={form.contact2_phone} maxLength={20} onChange={(v) => set({ contact2_phone: v })} /></Field>
               <Field label="Email" error={f('contact2_email')}><TextInput value={form.contact2_email} onChange={(v) => set({ contact2_email: v })} /></Field>
+              <Field label="Contact 3 name"><TextInput value={form.contact3_name} maxLength={100} onChange={(v) => set({ contact3_name: v })} /></Field>
+              <Field label="Contact no."><TextInput value={form.contact3_phone} maxLength={30} onChange={(v) => set({ contact3_phone: v })} /></Field>
+              <Field label="Email" error={f('contact3_email')}><TextInput value={form.contact3_email} onChange={(v) => set({ contact3_email: v })} /></Field>
             </FormGrid>
           </Card>
           <Card title="TDS" icon={RiPercentLine} description="Fills in the TDS section and rate on this supplier's bills">

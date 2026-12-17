@@ -5,6 +5,7 @@ import { api, qs, type Page } from '../api/client'
 import type { AuditEntry, Company, DocumentRevision, FieldChange } from '../api/types'
 import { useSession } from '../auth/session'
 import { useStates } from '../components/MasterScreen'
+import { PincodeWarning } from '../components/PincodeWarning'
 import {
   Button, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, Table, Td, TextArea, TextButton, TextInput, Th, Tr,
   useDebounced,
@@ -63,6 +64,7 @@ export function CompanySettings() {
               <Select value={form.state ?? ''} onChange={(v) => set({ state: Number(v) })} options={(states.data ?? []).map((s) => ({ value: s.id, label: `${s.code} - ${s.name}` }))} />
             </Field>
             {text('pincode', 'PIN code', { maxLength: 6 })}
+            <PincodeWarning pincode={form.pincode} state={form.state} />
             {text('phone', 'Phone')}
             {text('email', 'Email')}
           </FormGrid>

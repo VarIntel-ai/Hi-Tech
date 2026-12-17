@@ -65,17 +65,17 @@ class Command(BaseCommand):
         if now == o["to"]:
             raise CommandError(f"{org.name} is already in {'its own' if now == 'own' else 'the shared'} database.")
 
-        src = routing.alias_for(org)
+        target = None
         if o["to"] == "own":
             for key in ("db_host", "db_name", "db_user"):
                 if not o[key]:
                     raise CommandError(f"--{key.replace('_', '-')} is needed with --to own.")
+            # Not saved (published) until the switch: until then no server process can be sent there, and a failed
+            # or competing move leaves the organisation's current details untouched.
             target = OrgDatabase(organisation=org, hosted_by=o["db_hosted_by"], host=o["db_host"], port=o["db_port"],
                                  name=o["db_name"], user=o["db_user"], sslmode=o["db_sslmode"])
             target.set_password(o["db_password"])
-            OrgDatabase.objects.using("default").filter(organisation=org).delete()
-            target.save(using="default")
-            dst = routing.alias_name(org, target)
+            dst = routing.alias_name(org, target) + "_new"
             routing.register(dst, org, target)
             self.stdout.write(f"Giving the new database the app's structure ({o['db_host']}/{o['db_name']}) ...")
             with migrating(dst):
@@ -91,10 +91,16 @@ class Command(BaseCommand):
             lock.__enter__()
         except fence.Moving as exc:
             if dst != "default":
-                OrgDatabase.objects.using("default").filter(organisation=org).delete()
                 routing.forget(dst)
             raise CommandError(f"Not moved: {exc}.") from exc
         try:
+            # Read again under the lock: another move may have finished while this one waited.
+            org = Organisation.objects.using("default").select_related("own_database").get(pk=org.pk)
+            if ("own" if org.database == Organisation.Storage.OWN else "shared") == o["to"]:
+                if dst != "default":
+                    routing.forget(dst)
+                raise CommandError(f"{org.name} was moved meanwhile: it is already there. Nothing done.")
+            src = routing.alias_for(org)
             self.stdout.write(f"{org.name} is held (its users wait a moment). Copying from {src} to {dst} ...")
             left = {}
             try:
@@ -102,17 +108,17 @@ class Command(BaseCommand):
                 if dst != "default":
                     moving.offset_sequences(dst, org.pk)
                 with transaction.atomic(using="default"):
+                    OrgDatabase.objects.using("default").filter(organisation=org).delete()
+                    if target is not None:
+                        target.save(using="default")  # published only now, with the switch
                     Organisation.objects.using("default").filter(pk=org.pk).update(
                         database=Organisation.Storage.OWN if dst != "default" else Organisation.Storage.SHARED,
                         left_behind={"where": "shared" if src == "default" else "own", "fingerprint": left})
-                    if dst == "default":
-                        OrgDatabase.objects.using("default").filter(organisation=org).delete()
             except Exception as exc:
-                if dst != "default":
-                    OrgDatabase.objects.using("default").filter(organisation=org).delete()
-                    routing.forget(dst)
                 raise CommandError(f"Not moved, {org.name} stays where it was: {exc}") from exc
             finally:
+                if dst != "default":
+                    routing.forget(dst)  # the working alias is named by the saved row: made on first use
                 forget_cache()
                 forget_companies()
             self.stdout.write(self.style.SUCCESS(

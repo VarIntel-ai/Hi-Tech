@@ -159,9 +159,13 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                 raise MoveError("The target database already holds this organisation's units: remove them first.")
             s.execute(f"SELECT id, username FROM {_q(User._meta.db_table)} WHERE id = ANY(%s)", [list(users)])
             usernames = dict(s.fetchall())
-            d.execute(f"SELECT id, username FROM {_q(User._meta.db_table)} WHERE id = ANY(%s)", [list(users)])
-            for pk, name in d.fetchall():
-                if usernames.get(pk) != name:
+            # A user already in the target with the same id is the same person (a superuser kept there by the earlier
+            # move, maybe renamed since) unless the target says they belong to another organisation: ids are never
+            # reused across databases (own databases number from their own range).
+            d.execute(f"SELECT u.id, u.username, s.organisation_id FROM {_q(User._meta.db_table)} u "
+                      "LEFT JOIN core_usersecurity s ON s.user_id = u.id WHERE u.id = ANY(%s)", [list(users)])
+            for pk, name, home in d.fetchall():
+                if usernames.get(pk) != name and home is not None and home != org_id:
                     raise MoveError(f"User id {pk} is '{name}' in the target but '{usernames.get(pk)}' here.")
             for table, where, params in steps:
                 s.execute(f"SELECT * FROM {_q(table)} WHERE {where}", params)

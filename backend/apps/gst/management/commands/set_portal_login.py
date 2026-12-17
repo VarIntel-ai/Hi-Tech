@@ -26,6 +26,23 @@ class Command(BaseCommand):
         if org is None:
             raise CommandError(f"No organisation '{o['org']}'.")
         gstin = o["gstin"].strip().upper()
+        from apps.core import fence
+
+        org = Organisation.objects.using("default").select_related("own_database").get(pk=org.pk)
+        try:
+            lock = fence.working_for(org)
+            org = lock.__enter__()
+        except fence.Moving:
+            raise CommandError(f"{org.name} is being moved: try again in a minute.")
+        try:
+            self._keep(org, gstin, o)
+        finally:
+            lock.__exit__(None, None, None)
+
+    def _keep(self, org, gstin, o):
+        from apps.core.tenancy import use_org
+        from apps.gst.models import PortalLogin
+
         with use_org(org):
             if o["remove"]:
                 gone, _ = PortalLogin.objects.filter(gstin=gstin).delete()

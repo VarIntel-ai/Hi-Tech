@@ -22,7 +22,8 @@ class Command(BaseCommand):
         from apps.core.tenancy import migrating
 
         call_command("migrate", database="default", interactive=False, verbosity=opts["verbosity"])
-        own = list(Organisation.objects.using("default").filter(database=Organisation.Storage.OWN, is_active=True))
+        # Switched-off ones too: switched on again later, they must already have this version's structure.
+        own = list(Organisation.objects.using("default").filter(database=Organisation.Storage.OWN))
         failed = []
         for org in own:
             alias = alias_for(org)

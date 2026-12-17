@@ -278,3 +278,22 @@ class OrganisationTests(TestCase):
                 self.assertEqual(self.client.post("/admin/login/", {}, HTTP_HOST="admin.localhost").status_code, 503)
         finally:
             mover.close()
+
+    # ------------------------------------------------------------------ second review, round 3 (Codex)
+
+    def test_a_clients_superuser_can_not_take_over_a_varintel_login(self):
+        from unittest import mock
+
+        with use_org(self.first):  # Varintel's own login, kept in High Tech's organisation like the seeded admin
+            varintel = get_user_model().objects.create_superuser("varintel", "", "Varintel-Pass!42")
+            UserSecurity.of(varintel)
+        token = Token.objects.get_or_create(user=self.admin)[0].key
+        auth = {"HTTP_HOST": "hitech.localhost", "HTTP_AUTHORIZATION": f"Token {token}", "HTTP_X_COMPANY": str(self.ht1.pk)}
+        with mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "varintel"}):
+            r = self.client.post(f"/api/users/{varintel.pk}/reset-password/", {"password": "Taken-Over-Pass!99"},
+                                 content_type="application/json", **auth)
+            self.assertEqual(r.status_code, 403, r.content)
+            r = self.client.patch(f"/api/users/{varintel.pk}/", {"is_active": False}, content_type="application/json", **auth)
+            self.assertEqual(r.status_code, 403, r.content)
+        varintel.refresh_from_db()
+        self.assertTrue(varintel.is_active and varintel.check_password("Varintel-Pass!42"))

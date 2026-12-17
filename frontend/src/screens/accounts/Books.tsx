@@ -1,5 +1,5 @@
 import {
-  RiBankLine, RiBookletLine, RiCalendarCheckLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPercentLine, RiPieChartLine, RiScales2Line,
+  RiBankLine, RiBookletLine, RiCalendarCheckLine, RiPrinterLine, RiToolsLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPercentLine, RiPieChartLine, RiScales2Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useState } from 'react'
@@ -44,7 +44,7 @@ function Period({ from, to, setFrom, setTo }: { from: string; to: string; setFro
 
 // ---------------------------------------------------------------- ledger statement
 
-interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; narration: string; debit: string; credit: string; balance: string }[] }
+interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; particulars: string; narration: string; debit: string; credit: string; balance: string }[] }
 
 export function LedgerStatement() {
   // ledger, from and to may come in the address (deep links from the trial balance and the dashboard).
@@ -60,8 +60,10 @@ export function LedgerStatement() {
   return (
     <div>
       <PageHeader title="Ledger statement" icon={RiBookletLine} description="Every entry on one account, with the running balance.">
+        <Button icon={RiPrinterLine} disabled={!st.data} onClick={() => window.print()}>Print</Button>
         <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `ledger-${ledger}-${from}-${to}.csv`)}>Export CSV</Button>
       </PageHeader>
+      {st.data && <h2 className="mb-2 hidden text-label-lg print:block">{st.data.account} · {date(from)} – {date(to)}</h2>}
       <ErrorBanner error={st.error} />
       <Card flush>
         <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
@@ -71,24 +73,25 @@ export function LedgerStatement() {
         </FilterBar>
         <div className="p-2">
           <Table>
-            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
+            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Particulars</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
             <tbody>
-              {st.data && <Tr><Td colSpan={6} muted>Opening balance</Td><Td align="right" strong className="tabular-nums">{drcr(st.data.opening)}</Td></Tr>}
+              {st.data && <Tr><Td colSpan={7} muted>Opening balance</Td><Td align="right" strong className="tabular-nums">{drcr(st.data.opening)}</Td></Tr>}
               {rows.map((r, i) => (
                 <Tr key={i}>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td><Td muted>{r.voucher_type}</Td><Td strong className="whitespace-nowrap">{r.number}</Td>
-                  <Td muted className="max-w-[360px] truncate">{r.narration}</Td>
+                  <Td className="max-w-[260px] truncate" title={r.particulars}>{r.particulars}</Td>
+                  <Td muted className="max-w-[300px] truncate">{r.narration}</Td>
                   <Td align="right" className="tabular-nums">{num(r.debit) ? money(r.debit) : ''}</Td>
                   <Td align="right" className="tabular-nums">{num(r.credit) ? money(r.credit) : ''}</Td>
                   <Td align="right" className="whitespace-nowrap tabular-nums">{drcr(r.balance)}</Td>
                 </Tr>
               ))}
-              {!ledger && <EmptyRow colSpan={7} icon={RiBookletLine}>Choose an account.</EmptyRow>}
-              {st.data && rows.length === 0 && <EmptyRow colSpan={7} icon={RiBookletLine}>No entries in this period.</EmptyRow>}
+              {!ledger && <EmptyRow colSpan={8} icon={RiBookletLine}>Choose an account.</EmptyRow>}
+              {st.data && rows.length === 0 && <EmptyRow colSpan={8} icon={RiBookletLine}>No entries in this period.</EmptyRow>}
             </tbody>
             {st.data && (
               <tfoot><tr>
-                <Tf colSpan={4}>Closing balance</Tf>
+                <Tf colSpan={5}>Closing balance</Tf>
                 <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.debit), 0))}</Tf>
                 <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.credit), 0))}</Tf>
                 <Tf align="right" className="whitespace-nowrap tabular-nums">{drcr(st.data.closing)}</Tf>
@@ -453,6 +456,85 @@ export function TdsRegister() {
           </Card>
         )}
       </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- depreciation schedule (fixed assets, written-down value)
+
+interface DepRow { account: number; code: string; name: string; rate: string; opening: string; additions_full: string; additions_half: string; disposals: string; depreciation: string; closing: string }
+interface DepSchedule {
+  year: string; from: string; to: string; half_rate_days: number; rows: DepRow[]; totals: Record<string, string>
+  journal: { id: number; number: string; status: 'D' | 'P' | 'X' } | null
+}
+
+export function Depreciation() {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const years = useQuery({ queryKey: ['/financial-years'], queryFn: () => api<{ id: number; name: string } []>('/financial-years/') })
+  const [year, setYear] = useState('')
+  const data = useQuery({
+    queryKey: ['/accounts/reports/depreciation', year],
+    queryFn: () => api<DepSchedule>(`/accounts/reports/depreciation/${qs({ year })}`),
+  })
+  const make = useMutation({
+    mutationFn: () => api<{ id: number }>('/accounts/reports/depreciation/journal/', { method: 'POST', json: { year: year || undefined } }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/accounts/reports/depreciation'] }),
+  })
+  const d = data.data
+  const rows = d?.rows ?? []
+  const yearList = Array.isArray(years.data) ? years.data : ((years.data as unknown as { results?: { id: number; name: string }[] })?.results ?? [])
+  return (
+    <div>
+      <PageHeader title="Depreciation schedule" icon={RiToolsLine}
+        description={`Fixed assets on the written-down value. Additions in use less than ${d?.half_rate_days ?? 180} days of the year get half the rate.`}>
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `depreciation-${d?.year}.csv`)}>Export CSV</Button>
+        {can('accounts.add_accountvoucher') && !d?.journal && (
+          <Button tone="primary" disabled={!rows.length || make.isPending} onClick={() => make.mutate()}>Make journal</Button>
+        )}
+      </PageHeader>
+      <ErrorBanner error={data.error ?? make.error} />
+      {d?.journal && (
+        <Notice tone="information">
+          The {d.year} depreciation journal is {d.journal.status === 'P' ? `posted as ${d.journal.number}` : 'drafted'}.{' '}
+          <a className="font-medium text-primary-base underline" href={`/accounts/journal/${d.journal.id}`}>Open it</a>
+        </Notice>
+      )}
+      <Card flush>
+        <FilterBar onSearch={() => void data.refetch()}>
+          <InlineField label="Year">
+            <Select className="w-40" aria-label="Year" value={year} placeholder={d?.year ?? 'This year'} options={yearList.map((y) => ({ value: String(y.id), label: y.name }))} onChange={setYear} />
+          </InlineField>
+        </FilterBar>
+        <div className="p-2">
+          <Table dense>
+            <thead><tr>
+              <Th>Asset</Th><Th align="right">Rate %</Th><Th align="right">Opening WDV</Th><Th align="right">Additions (full rate)</Th>
+              <Th align="right">Additions (half rate)</Th><Th align="right">Sold / written off</Th><Th align="right">Depreciation</Th><Th align="right">Closing WDV</Th>
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.account}>
+                  <Td><a className="hover:underline" href={`/accounts/ledger?ledger=${r.account}`}>{r.name}</a> <span className="text-paragraph-xs text-text-sub-600">{r.code}</span></Td>
+                  <Td align="right" className="tabular-nums">{num(r.rate)}</Td>
+                  {(['opening', 'additions_full', 'additions_half', 'disposals', 'depreciation', 'closing'] as const).map((k) => (
+                    <Td key={k} align="right" strong={k === 'depreciation'} className="tabular-nums">{num(r[k]) ? money(r[k]) : ''}</Td>
+                  ))}
+                </Tr>
+              ))}
+              {d && rows.length === 0 && <EmptyRow colSpan={8} icon={RiToolsLine}>No ledger is marked as a depreciable fixed asset. Mark it in the ledger master.</EmptyRow>}
+            </tbody>
+            {d && rows.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={2}>Total</Tf>
+                {(['opening', 'additions_full', 'additions_half', 'disposals', 'depreciation', 'closing'] as const).map((k) => (
+                  <Tf key={k} align="right" className="tabular-nums">{money(d.totals[k])}</Tf>
+                ))}
+              </tr></tfoot>
+            )}
+          </Table>
+        </div>
+      </Card>
     </div>
   )
 }

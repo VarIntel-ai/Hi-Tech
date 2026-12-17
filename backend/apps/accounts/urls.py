@@ -21,5 +21,7 @@ urlpatterns = [
     path("reports/bank-reco/", views.bank_reco),
     path("reports/tally-export/", views.tally_export),
     path("reports/tds-register/", views.tds_register),
+    path("reports/depreciation/", views.depreciation_schedule),
+    path("reports/depreciation/journal/", views.depreciation_journal),
     *router.urls,
 ]

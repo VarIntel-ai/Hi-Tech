@@ -48,6 +48,7 @@ export const MODULES: MenuModule[] = [
           { code: 'S1014', label: 'Account Master – Customers', path: '/masters/parties', icon: RiContactsBook3Line, perm: 'masters.view_party' },
           { code: 'S1014S', label: 'Account Master – Suppliers', path: '/purchase/suppliers', icon: RiBuilding2Line, perm: 'masters.view_party' },
           { code: 'S1014L', label: 'Account Master – Ledgers', path: '/masters/ledgers', icon: RiBankLine, perm: 'accounts.view_ledgeraccount' },
+          { code: 'S1014G', label: 'Account Groups', path: '/masters/account-groups', icon: RiBankLine, perm: 'accounts.view_accountgroup' },
         ],
       },
       {
@@ -267,6 +268,7 @@ export const MODULES: MenuModule[] = [
           { code: 'S7036', label: 'Trial Balance', path: '/accounts/trial-balance', icon: RiScales2Line, perm: 'accounts.view_voucher' },
           { code: 'S7016', label: 'Profit & Loss', path: '/accounts/profit-loss', icon: RiFundsLine, perm: 'accounts.view_voucher' },
           { code: 'S7015', label: 'Balance Sheet', path: '/accounts/balance-sheet', icon: RiScales2Line, perm: 'accounts.view_voucher' },
+          { code: 'DEPR', label: 'Depreciation Schedule', path: '/accounts/depreciation', icon: RiScales2Line, perm: 'accounts.view_voucher' },
           { code: 'TDS', label: 'TDS Register', path: '/accounts/tds-register', icon: RiPercentLine, perm: 'purchase.view_purchasebill' },
         ],
       },

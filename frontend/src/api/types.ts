@@ -93,6 +93,11 @@ export interface NumberSeries {
   reset_period?: 'Y' | 'M' | 'D'
   reset_period_display?: string
   preview: string
+  /** Fixed cash / bank (or sales) ledger of the series (legacy SERIES.BOOK_CODE). */
+  book_ledger?: number | null
+  book_ledger_name?: string
+  /** S = single entry (book line added by itself), D = both sides typed (legacy SERIES.SD_YN). */
+  entry_mode?: 'S' | 'D'
 }
 
 export interface Uom {
@@ -934,6 +939,10 @@ export interface PurchaseOrderLine extends TaxAmounts {
   received_qty?: Decimal
   indent_line?: number | null
   indent_number?: string
+  /** Closed short on its own (legacy PODATA.E_YN); nothing more is received on it. */
+  is_closed?: boolean
+  closed_at?: string | null
+  close_reason?: string
 }
 
 export type PoStatus = 'D' | 'A' | 'C' | 'X'
@@ -958,6 +967,8 @@ export interface PurchaseOrder {
   valid_upto: string | null
   shipping_at: string
   payment_terms: string
+  /** Days of credit (legacy POMAS.CR_DAYS); new orders start with the supplier's. */
+  credit_days?: number | null
   terms: string
   special_instructions: string
   remarks: string
@@ -1364,6 +1375,10 @@ export interface LedgerAccount {
   system_key: string
   opening_balance: string
   is_active: boolean
+  /** Kept bill by bill (legacy ACMAS.DREF_YN = 0): in outstanding / ageing, bills asked on vouchers. */
+  billwise?: boolean
+  depreciable?: boolean
+  depreciation_rate?: string
 }
 
 export interface Book {
@@ -1449,7 +1464,7 @@ export interface OpenBill {
 }
 
 export interface PartyBills {
-  party: { id: number; name: string; party_type: 'C' | 'S' | 'B' } | null
+  party: { id: number; name: string; party_type: 'C' | 'S' | 'B'; billwise?: boolean } | null
   bills: OpenBill[]
 }
 

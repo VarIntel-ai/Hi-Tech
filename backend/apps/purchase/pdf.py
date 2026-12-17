@@ -50,6 +50,14 @@ def _d(value):
 # ---------------------------------------------------------------- purchase order
 
 
+def _payment_line(order):
+    """Payment terms with the credit days (legacy POMAS.CR_DAYS): 'Payment: Against bill, 45 days credit'."""
+    parts = [order.payment_terms] if order.payment_terms else []
+    if order.credit_days:
+        parts.append(f"{order.credit_days} days credit")
+    return f"<br/>Payment: {', '.join(parts)}" if parts else ""
+
+
 def render_order(order) -> bytes:
     buffer = BytesIO()
     company, party = order.company, order.party
@@ -110,7 +118,7 @@ def render_order(order) -> bytes:
 
     terms = Table([
         [_p(f"<b>Terms & Conditions:</b><br/>{order.terms or ''}"
-            + (f"<br/>Payment: {order.payment_terms}" if order.payment_terms else "")
+            + _payment_line(order)
             + (f"<br/>Quotation ref.: {order.quotation_ref} {_d(order.quotation_date)}" if order.quotation_ref else ""))],
         [Table([[_p(f"In word INR {rupees_in_words(order.grand_total).upper()}"),
                  _p(f"<b>Grand Total in INR</b>  <b>{order.grand_total:.2f}</b>", RIGHT)]], colWidths=[WIDTH * 0.65, WIDTH * 0.35])],

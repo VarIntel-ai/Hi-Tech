@@ -102,6 +102,8 @@ class PurchaseOrder(Amounts):
     valid_upto = models.DateField(null=True, blank=True)
     shipping_at = models.CharField(max_length=300, blank=True, help_text="Delivery address, if not our own")
     payment_terms = models.CharField(max_length=200, blank=True)
+    # Legacy POMAS.CR_DAYS: days of credit the supplier gives on this order (new orders start with the party's).
+    credit_days = models.PositiveIntegerField(null=True, blank=True, help_text="Days of credit; empty = the supplier's credit days")
     terms = models.TextField(blank=True, help_text="Terms and conditions printed on the order")
     special_instructions = models.TextField(blank=True)
     remarks = models.CharField(max_length=300, blank=True)
@@ -147,6 +149,10 @@ class PurchaseOrderLine(LineAmounts):
     eta = models.DateField(null=True, blank=True, help_text="Expected arrival")
     ship_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
+    # Legacy PODATA.E_YN: one line closed short while the rest of the order stays open. Nothing more is received on it.
+    is_closed = models.BooleanField(default=False)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    close_reason = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ["line_no"]

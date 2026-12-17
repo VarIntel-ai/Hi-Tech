@@ -373,6 +373,8 @@ class PartySerializer(CompanyScopedSerializer):
         ]
         # Approval is changed only through the approve action, by someone with the right.
         read_only_fields = ["ledger", "approval_status", "registration_no", "approved_by", "approved_at", "approval_remarks"]
+        # A blank code on a new party is numbered from its account group (SYS-07, see create()).
+        extra_kwargs = {"code": {"required": False, "allow_blank": True}}
 
     def get_tds_default_rate(self, obj):
         """The TDS rate a new bill of this supplier starts with ('' when no TDS is deducted)."""
@@ -389,6 +391,15 @@ class PartySerializer(CompanyScopedSerializer):
         for key in ("bank_ifsc", "udyam_no", "pan", "gstin", "cin", "iec"):
             if attrs.get(key):
                 attrs[key] = attrs[key].strip().upper()
+        if "code" in attrs:
+            attrs["code"] = (attrs["code"] or "").strip()
+        if self.instance is not None and "code" in attrs and not attrs["code"]:
+            raise serializers.ValidationError({"code": "Give the party a code."})
+        if self.instance is None and not attrs.get("code"):
+            from apps.accounts.setup import next_party_code
+
+            if next_party_code(self.context["company"], attrs.get("party_type") or Party.PartyType.CUSTOMER) is None:
+                raise serializers.ValidationError({"code": "Give the party a code (its account group does not number codes)."})
         return super().validate(attrs)
 
     def to_representation(self, instance):
@@ -406,6 +417,11 @@ class PartySerializer(CompanyScopedSerializer):
         addresses = validated.pop("addresses", [])
         if validated.get("party_type") in (Party.PartyType.SUPPLIER, Party.PartyType.BOTH):
             validated["approval_status"] = Party.Approval.PENDING  # new suppliers wait for purchase approval
+        if not validated.get("code"):
+            from apps.accounts.setup import next_party_code
+
+            # Numbered inside the lock on the account group: prefix + next free number (legacy PRE_CODE / PRE_NO).
+            validated["code"] = next_party_code(validated["company"], validated.get("party_type") or Party.PartyType.CUSTOMER, lock=True)
         party = Party.objects.create(**validated)
         self._save_addresses(party, addresses)
         return party

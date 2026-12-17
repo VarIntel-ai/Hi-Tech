@@ -219,6 +219,19 @@ class PartyViewSet(CompanyScopedViewSet):
     def get_queryset(self):
         return limit_parties(super().get_queryset(), self.request)
 
+    @action(detail=False, url_path="next-code")
+    def next_code(self, request):
+        """The code a new party of ?party_type= would get from its account group (empty when codes are typed)."""
+        from apps.accounts.setup import next_party_code, party_group
+
+        party_type = request.query_params.get("party_type") or Party.PartyType.CUSTOMER
+        company = self.get_company()
+        try:
+            code = next_party_code(company, party_type)
+        except ValueError as exc:
+            raise ValidationError(str(exc))
+        return Response({"code": code or "", "group": party_group(company, party_type).name})
+
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         """Purchase approves (with a registration no.), rejects or blocks a supplier (form PUR-F-01, page 2)."""

@@ -2,11 +2,11 @@ import { RiBuilding2Line, RiHistoryLine, RiSearchLine } from '@remixicon/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { api, qs, type Page } from '../api/client'
-import type { AuditEntry, Company } from '../api/types'
+import type { AuditEntry, Company, DocumentRevision, FieldChange } from '../api/types'
 import { useSession } from '../auth/session'
 import { useStates } from '../components/MasterScreen'
 import {
-  Button, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, Notice, PageHeader, Select, Table, Td, TextArea, TextInput, Th, Tr,
+  Button, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, Table, Td, TextArea, TextButton, TextInput, Th, Tr,
   useDebounced,
 } from '../components/ui'
 import { dateTime } from '../format'
@@ -96,7 +96,10 @@ export function CompanySettings() {
 
 /* --------------------------------------------------------------- audit log */
 
+const AUDIT_ACTIONS = ['CREATE', 'UPDATE', 'DELETE', 'POST', 'CANCEL', 'AUTHORISE', 'UNAUTHORISE', 'APPROVE', 'UNAPPROVE', 'REJECT', 'REOPEN', 'EINVOICE', 'EMAIL', 'LOGIN']
+
 export function AuditLog() {
+  const [open, setOpen] = useState<AuditEntry | null>(null)
   const [search, setSearch] = useState('')
   const [action, setAction] = useState('')
   const debounced = useDebounced(search, 300)
@@ -108,9 +111,9 @@ export function AuditLog() {
       <ErrorBanner error={log.error} />
       <Card flush>
         <div className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3">
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="User, record, model" aria-label="Search" value={search} onChange={setSearch} />
+          <TextInput icon={RiSearchLine} className="w-72" placeholder="User, record, document no." aria-label="Search" value={search} onChange={setSearch} />
           <Select aria-label="Action" className="w-44" value={action} placeholder="All actions" onChange={setAction}
-            options={['CREATE', 'UPDATE', 'DELETE', 'POST', 'CANCEL', 'EINVOICE', 'EMAIL', 'LOGIN'].map((a) => ({ value: a, label: a[0] + a.slice(1).toLowerCase() }))} />
+            options={AUDIT_ACTIONS.map((a) => ({ value: a, label: a[0] + a.slice(1).toLowerCase() }))} />
         </div>
         <div className="p-2">
           <Table>
@@ -121,7 +124,12 @@ export function AuditLog() {
                   <Td className="whitespace-nowrap" muted>{dateTime(e.created_at)}</Td>
                   <Td strong>{e.user_name || 'system'}</Td>
                   <Td className="capitalize">{e.action.toLowerCase()}</Td>
-                  <Td>{e.object_repr} <span className="text-paragraph-xs text-text-soft-400">{e.model}</span></Td>
+                  <Td>
+                    {e.object_repr} <span className="text-paragraph-xs text-text-soft-400">{e.model}</span>
+                    {e.revision != null && (
+                      <TextButton className="ml-2" onClick={() => setOpen(e)}>History (rev {e.revision})</TextButton>
+                    )}
+                  </Td>
                   <Td className="max-w-[420px] truncate font-mono text-paragraph-xs" muted title={Object.keys(e.changes).length ? JSON.stringify(e.changes) : undefined}>
                     {Object.keys(e.changes).length ? JSON.stringify(e.changes) : ''}
                   </Td>
@@ -133,6 +141,99 @@ export function AuditLog() {
           </Table>
         </div>
       </Card>
+      {open && <DocumentHistory entry={open} onClose={() => setOpen(null)} />}
     </div>
+  )
+}
+
+const show = (v: unknown) => (v === null || v === undefined || v === '' ? '—' : String(v))
+const titleCase = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+
+function ChangeTable({ rows }: { rows: FieldChange[] }) {
+  return (
+    <Table dense>
+      <thead><tr><Th>Field</Th><Th>Was</Th><Th>Now</Th></tr></thead>
+      <tbody>
+        {rows.map((c) => (
+          <Tr key={c.field}>
+            <Td muted>{titleCase(c.field)}</Td>
+            <Td className="text-state-error-base line-through decoration-1">{show(c.old)}</Td>
+            <Td className="text-state-success-base">{show(c.new)}</Td>
+          </Tr>
+        ))}
+      </tbody>
+    </Table>
+  )
+}
+
+/** Every kept copy of one document (header and lines), newest first, with what changed since the copy before. */
+function DocumentHistory({ entry, onClose }: { entry: AuditEntry; onClose: () => void }) {
+  const q = useQuery({
+    queryKey: ['/audit-logs/history', entry.model, entry.object_id],
+    queryFn: () => api<{ kept: boolean; revisions: DocumentRevision[] }>(`/audit-logs/history/${qs({ model: entry.model, object_id: entry.object_id })}`),
+  })
+  const [full, setFull] = useState<number | null>(null)
+  const revisions = [...(q.data?.revisions ?? [])].reverse()
+  return (
+    <Modal wide icon={RiHistoryLine} title={`History of ${entry.object_repr}`} description="Each revision is a full copy of the document, header and lines, kept after every change. It can't be switched off or edited." onClose={onClose}>
+      <ErrorBanner error={q.error} />
+      {q.isLoading && <Loading compact />}
+      <div className="space-y-4">
+        {revisions.map((r) => {
+          const lineChanges = Object.entries(r.line_changes ?? {}).filter(([, l]) => l.length)
+          const nothing = r.header_changes !== undefined && !r.header_changes.length && !lineChanges.length
+          return (
+            <div key={r.revision} className="rounded-xl border border-stroke-soft-200 p-3">
+              <div className="mb-2 flex flex-wrap items-baseline gap-x-3 text-paragraph-sm">
+                <span className="font-semibold">Revision {r.revision}</span>
+                <span className="capitalize">{(r.action || (r.baseline ? 'as it was' : '')).toLowerCase()}</span>
+                <span className="text-text-sub-600">{r.user_name || (r.baseline ? '' : 'system')}</span>
+                {r.at && <span className="text-text-soft-400">{dateTime(r.at)}</span>}
+                <TextButton className="ml-auto" tone="gray" onClick={() => setFull(full === r.revision ? null : r.revision)}>
+                  {full === r.revision ? 'Hide full copy' : 'Show full copy'}
+                </TextButton>
+              </div>
+              {r.baseline && <Notice className="mb-2">The document as it was before its first change in the app (made before history was kept).</Notice>}
+              {r.header_changes === undefined && !r.baseline && <p className="text-paragraph-xs text-text-sub-600">First copy kept.</p>}
+              {nothing && <p className="text-paragraph-xs text-text-sub-600">Nothing in the document changed.</p>}
+              {!!r.header_changes?.length && <ChangeTable rows={r.header_changes} />}
+              {lineChanges.map(([name, changes]) => (
+                <div key={name} className="mt-2">
+                  <div className="mb-1 text-label-xs text-text-sub-600">{titleCase(name)}</div>
+                  {changes.map((c, i) => (
+                    <div key={i} className="mb-2">
+                      <div className={`text-paragraph-xs font-medium ${c.change === 'added' ? 'text-state-success-base' : c.change === 'removed' ? 'text-state-error-base' : ''}`}>
+                        {c.change === 'changed' ? `Line ${c.line} changed` : c.change === 'added' ? 'Line added' : 'Line removed'}
+                      </div>
+                      <ChangeTable rows={c.fields} />
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {full === r.revision && (
+                <div className="mt-2 space-y-2">
+                  <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-paragraph-xs md:grid-cols-3">
+                    {r.header.map((h) => <div key={h.field}><span className="text-text-soft-400">{titleCase(h.field)}: </span>{show(h.value)}</div>)}
+                  </div>
+                  {Object.entries(r.lines).map(([name, rows]) => {
+                    const cols = [...new Set(rows.flatMap((row) => Object.keys(row)))]
+                    return rows.length ? (
+                      <div key={name} className="overflow-x-auto">
+                        <div className="mb-1 text-label-xs text-text-sub-600">{titleCase(name)}</div>
+                        <Table dense>
+                          <thead><tr>{cols.map((c) => <Th key={c}>{titleCase(c)}</Th>)}</tr></thead>
+                          <tbody>{rows.map((row, i) => <Tr key={i}>{cols.map((c) => <Td key={c}>{show(row[c])}</Td>)}</Tr>)}</tbody>
+                        </Table>
+                      </div>
+                    ) : null
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {q.data && !revisions.length && <p className="text-paragraph-sm text-text-sub-600">No copies of this document are kept yet.</p>}
+      </div>
+    </Modal>
   )
 }

@@ -111,6 +111,7 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_update(self, serializer):
         self._lock(serializer.instance)
+        audit.keep_baseline(serializer.instance)
         before = audit.snapshot(serializer.instance)
         instance = serializer.save()
         audit.record("UPDATE", instance, request=self.request, changes=audit.diff(before, audit.snapshot(instance)))

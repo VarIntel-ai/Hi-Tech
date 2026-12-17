@@ -189,8 +189,9 @@ class PartyViewSet(CompanyScopedViewSet):
         party.approval_remarks = d["approval_remarks"]
         party.approved_by, party.approved_at = request.user, timezone.now()
         party.save()
-        audit.record("UPDATE", party, request=request, changes={"approval": [before, party.get_approval_status_display()],
-                                                                "remarks": party.approval_remarks})
+        verb = {Party.Approval.APPROVED: "APPROVE", Party.Approval.REJECTED: "REJECT", Party.Approval.BLOCKED: "REJECT"}.get(party.approval_status, "UPDATE")
+        audit.record(verb, party, request=request, changes={"approval": [before, party.get_approval_status_display()],
+                                                            "remarks": party.approval_remarks, "screen": "Supplier approval"})
         return Response(self.get_serializer(self.get_queryset().get(pk=party.pk)).data)
 
     @action(detail=False, url_path="vendor-form")

@@ -32,10 +32,12 @@ def _sniff(head):
     return None
 
 
-def _data(b):
+def _data(b, request=None):
     # The address changes with every new picture (the stored file name is unique), so browsers never keep an old one.
     v = quote(b.logo.name.rsplit("/", 1)[-1]) if b.logo else ""
-    return {"name": b.name, "logo": f"/api/branding/logo/?v={v}" if b.logo else None}
+    org = getattr(request, "organisation", None)  # the organisation this address belongs to (TenantMiddleware)
+    return {"name": b.name, "logo": f"/api/branding/logo/?v={v}" if b.logo else None,
+            "organisation": org.name if org is not None else None}
 
 
 @api_view(["GET", "PUT"])
@@ -43,7 +45,7 @@ def _data(b):
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def branding(request):
     if request.method == "GET":
-        return Response(_data(Branding.get()))
+        return Response(_data(Branding.get(), request))
     if not (request.user and request.user.is_authenticated):
         raise NotAuthenticated()
     require_perm(request, "core.change_company")
@@ -75,7 +77,7 @@ def branding(request):
             # the old picture goes only once the change is saved
             storage = b.logo.storage
             transaction.on_commit(lambda: storage.delete(old))
-    return Response(_data(b))
+    return Response(_data(b, request))
 
 
 @api_view(["GET"])

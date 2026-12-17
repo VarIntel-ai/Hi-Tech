@@ -48,6 +48,25 @@ def org_for_host(host):
     return active[0] if len(active) == 1 else None
 
 
+DIAG = os.environ.get("ERP_DIAG") == "1"  # only for chasing a routing problem: never on a client's server
+
+
+def _diag(org):
+    """Server process | database | organisation set on its connection | the organisation's storage."""
+    from django.db import connections
+
+    from .tenancy import current_alias
+
+    alias = current_alias() or "default"
+    conn = connections[alias]
+    seen = "closed"
+    if conn.connection is not None and not conn.needs_rollback:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_setting('app.org', true)")
+            seen = cur.fetchone()[0]
+    return f"{os.getpid()}|{alias}|{seen}|{org.database}"
+
+
 PLATFORM_PATHS = ("/admin/", "/api/health/", "/api/platform/", "/static/")
 
 
@@ -87,4 +106,7 @@ class TenantMiddleware:
                     logout(request)
                     return JsonResponse({"detail": "This sign-in belongs to another organisation."}, status=403)
                 set_user(user)
-            return self.get_response(request)
+            response = self.get_response(request)
+            if DIAG:
+                response["X-Erp-Diag"] = _diag(org)
+            return response

@@ -3,11 +3,9 @@ import {
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
   RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line,
 } from '@remixicon/react'
-import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import * as Dropdown from '../alignui/dropdown'
-import { api } from '../api/client'
 import { useSession } from '../auth/session'
 import { findMenuItem, MODULES, type MenuItem } from '../menu'
 import { useTheme, type ThemeMode } from '../theme'
@@ -27,10 +25,9 @@ function initials(text: string) {
 }
 
 /** The group's name and logo (Administration → Group Branding); without them, the unit's own name and initials. */
-export interface Branding { name: string; logo: string | null }
-export function useBranding() {
-  return useQuery({ queryKey: ['/branding'], queryFn: () => api<Branding>('/branding/'), staleTime: 5 * 60_000 })
-}
+import { useBranding } from '../branding'
+
+export { useBranding, type Branding } from '../branding'
 
 function GroupMark() {
   const { company } = useSession()

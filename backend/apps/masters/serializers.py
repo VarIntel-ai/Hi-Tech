@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
@@ -248,6 +249,9 @@ class ItemSerializer(CompanyScopedSerializer):
     store_location_code = serializers.CharField(source="store_location.code", read_only=True, default="")
     store_rack_code = serializers.CharField(source="store_rack.code", read_only=True, default="")
     department_code = serializers.CharField(source="department.code", read_only=True, default="")
+    # With a shared item list (STK-04): the units the item is ticked for. Read: filled in by the view for the rows
+    # shown. Write: the ticks wanted; the view makes or removes the other units' rows after saving.
+    units = serializers.ListField(child=serializers.IntegerField(), required=False)
 
     class Meta:
         model = Item
@@ -255,10 +259,24 @@ class ItemSerializer(CompanyScopedSerializer):
             "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
             "hsn", "hsn_code", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
             "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "department", "department_code", "is_active",
-            "approval_status", "approved_at",
+            "approval_status", "approved_at", "units",
         ]
         read_only_fields = ["approval_status", "approved_at"]
         extra_kwargs = {"code": {"required": False, "allow_blank": True}}
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        units = self.context.get("item_units")
+        data["units"] = units.get(instance.code, [instance.company_id]) if units is not None else [instance.company_id]
+        return data
+
+    def create(self, validated):
+        self._units = validated.pop("units", None)
+        return super().create(validated)
+
+    def update(self, instance, validated):
+        self._units = validated.pop("units", None)
+        return super().update(instance, validated)
 
     def _from_group(self, attrs):
         """A new item of a group: the code from the group's prefix when left blank, and the group's inspection and
@@ -304,6 +322,12 @@ class ItemSerializer(CompanyScopedSerializer):
         rack = attrs.get("store_rack", getattr(self.instance, "store_rack", None))
         if company is not None and loc is not None and loc.company_id != company.pk:
             raise serializers.ValidationError({"store_location": "The store belongs to another company."})
+        if company is not None and "code" in attrs:
+            from .shared_items import check_code_free
+            try:
+                check_code_free(attrs["code"], company, self.instance)
+            except DjangoValidationError as e:
+                raise serializers.ValidationError(e.message_dict)
         dept = attrs.get("department")
         if company is not None and dept is not None and dept.company_id != company.pk:
             raise serializers.ValidationError({"department": "The department belongs to another company."})

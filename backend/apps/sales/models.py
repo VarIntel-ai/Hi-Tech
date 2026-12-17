@@ -47,6 +47,11 @@ class CustomerOrder(models.Model):
     customer_po_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     remarks = models.CharField(max_length=300, blank=True)
+    # Authorisation (legacy POMAST.A_YN / AUTH_USER, screen S5018 Customer Order Authorization). Orders are authorised
+    # unless saved as waiting; the home screen lists the ones waiting.
+    approval_status = models.CharField(max_length=1, choices=[("P", "Waiting for authorisation"), ("A", "Authorised")], default="A")
+    authorised_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    authorised_at = models.DateTimeField(null=True, blank=True)
     # Amendments (legacy POMAST.REV_NO / REV_DT): the order is changed in place and each change is kept in
     # CustomerOrderRevision. Validity (E_FROM / VD_UPTO): billing after valid_upto warns but is not blocked.
     revision_no = models.PositiveSmallIntegerField(default=0, help_text="0 = never amended")
@@ -64,6 +69,7 @@ class CustomerOrder(models.Model):
     class Meta:
         ordering = ["-date", "-id"]
         unique_together = [("company", "financial_year", "number")]
+        permissions = [("authorise_customerorder", "Can authorise customer orders")]
 
     def __str__(self):
         return f"Order {self.number}"
@@ -218,6 +224,13 @@ class TaxLine(models.Model):
         return self.box_breakdown or breakdown_text(self.qty, self.pack_qty)
 
 
+class SaleType(models.TextChoices):
+    """The sale type CMC prints under the title (BILLMAS.S_TYPE)."""
+    TAX = "TAX", "Tax invoice"
+    JOB_WORK = "JOB", "Job work sale"
+    SERVICE = "SERVICE", "Service invoice"
+
+
 class SalesInvoice(TaxDocument):
     class TransportMode(models.TextChoices):
         ROAD = "1", "Road"
@@ -261,6 +274,11 @@ class SalesInvoice(TaxDocument):
     driver_mobile = models.CharField(max_length=10, blank=True)
     vehicle_type = models.CharField(max_length=1, default="R", choices=[("R", "Regular"), ("O", "Over dimensional cargo")])
     distance_auto = models.BooleanField(default=False, help_text="Let the portal work out the distance from the PIN codes")
+    # An e-way bill made on the portal by hand (legacy BILLMAS.ST38_NO): printed when the app made none itself.
+    manual_ewb_no = models.CharField(max_length=12, blank=True, help_text="E-way bill no. made on the portal by hand (12 digits)")
+    manual_ewb_date = models.DateField(null=True, blank=True)
+    sale_type = models.CharField(max_length=7, choices=SaleType.choices, blank=True,
+                                 help_text="Blank = worked out: job work, service when every line is a service (HSN 99..), else tax")
 
     class Meta(TaxDocument.Meta):
         constraints = [
@@ -272,6 +290,25 @@ class SalesInvoice(TaxDocument):
 
     def __str__(self):
         return f"Invoice {self.number or '(draft #%s)' % self.pk}"
+
+    def get_sale_type(self, lines=None):
+        """The sale type as typed, else job work for a job work bill, service when every line is a service (HSN
+        starting 99, as all 32 of CMC's SERVICE bills are and none of its TAX INVOICE ones), else tax invoice."""
+        if self.sale_type:
+            return self.sale_type
+        if self.job_work:
+            return SaleType.JOB_WORK
+        lines = list(self.lines.all()) if lines is None else lines
+        if lines and all((l.hsn_code or "").startswith("99") for l in lines):
+            return SaleType.SERVICE
+        return SaleType.TAX
+
+    @property
+    def credit_days(self):
+        """Credit days as billed: the due date frozen on the bill, not the party's value today."""
+        if self.due_date and self.date:
+            return (self.due_date - self.date).days
+        return None
 
     # --- e-way bill route -------------------------------------------------------------------------------------------
     def dispatch_from(self):
@@ -374,6 +411,13 @@ class SalesNote(TaxDocument):
     location = models.ForeignKey(
         "masters.Location", null=True, blank=True, on_delete=models.PROTECT, help_text="Receive returned goods into"
     )
+    # How returned goods came back (legacy BILLMAS_DC.VEH_NO, D_NAME, TRANSPORT, T_CASE, PACKING); same shapes as on
+    # the invoice, printed in the note's transport block.
+    vehicle_no = models.CharField(max_length=15, blank=True)
+    driver_name = models.CharField(max_length=60, blank=True)
+    transporter_name = models.CharField(max_length=100, blank=True)
+    packages = models.PositiveIntegerField(default=0, help_text="Boxes or packages that came back")
+    packing_note = models.CharField(max_length=40, blank=True, help_text="Packing as printed, e.g. '1 TROLLY' (legacy PACKING)")
 
     class Meta(TaxDocument.Meta):
         constraints = [

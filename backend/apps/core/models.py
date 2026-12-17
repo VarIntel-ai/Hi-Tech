@@ -66,6 +66,22 @@ class Company(models.Model):
     purchase_receipt_needs_po = models.BooleanField(
         default=False, help_text="Every purchase receipt line must come from a purchase order (legacy NCHECK_PO)")
     round_off_invoice = models.BooleanField(default=True)
+    # Legacy company settings (appsettings).
+    signatory_name = models.CharField(max_length=100, blank=True, help_text="Authorised signatory, printed under the signature (legacy AU_NAME)")
+    signatory_designation = models.CharField(max_length=60, blank=True, help_text="e.g. ACCOUNT MANAGER (legacy AU_STAT)")
+    po_form_no = models.CharField(max_length=60, blank=True, help_text="ISO form no. printed on purchase orders (legacy PO_FORM)")
+    responsible_person = models.JSONField(
+        default=dict, blank=True,
+        help_text="Person responsible for TDS and returns: name, designation, pan, address, city, state, pin (legacy PER_*)")
+    bank_micr = models.CharField(max_length=9, blank=True, help_text="Bank MICR code (legacy B_MICR)")
+    gate_entry_required = models.BooleanField(
+        default=False, help_text="A purchase receipt needs a gate entry first (legacy GE_YN)")
+    multi_po_receipt = models.BooleanField(
+        default=True, help_text="One purchase receipt may take lines from several purchase orders (legacy MULTI_PO)")
+    # Authorisation of new masters and orders (legacy S1061 Item Authorization, S5018 Customer Order Authorization):
+    # when on, a new one waits for someone with the approve right; the home screen lists the ones waiting.
+    item_authorisation = models.BooleanField(default=False, help_text="New items wait for authorisation")
+    order_authorisation = models.BooleanField(default=False, help_text="New customer orders wait for authorisation")
     # The home screen everyone in this company starts from: sections of favourite screens, in order, set by an
     # administrator ([{"label": "Billing", "items": ["S5052", "EWB"]}, ...]). Empty means the built-in layout.
     home_layout = models.JSONField(default=list, blank=True)
@@ -443,6 +459,10 @@ class PlatformLimits(models.Model):
     max_plants = models.PositiveIntegerField(default=0, help_text="Active plants across all companies; 0 = no limit")
     max_users = models.PositiveIntegerField(default=0, help_text="Active users, not counting Varintel's superusers; 0 = no limit")
     note = models.CharField(max_length=200, blank=True, help_text="Plan or agreement these limits come from")
+    # Subscription dates (as CMC's licence LC_DATE / GRACE_DATE): after valid_until administrators see a warning,
+    # after grace_until the app is read-only for everyone but Varintel's superusers. Empty = no end.
+    valid_until = models.DateField(null=True, blank=True, help_text="Subscription paid up to")
+    grace_until = models.DateField(null=True, blank=True, help_text="Last day the app may still be changed after that")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

@@ -112,8 +112,9 @@ class CustomerOrderSerializer(CompanyScopedSerializer):
         model = CustomerOrder
         fields = ["id", "series", "number", "date", "party", "party_name", "ship_to", "customer_po_no",
                   "customer_po_date", "status", "status_display", "remarks", "revision_no", "revision_date",
-                  "valid_from", "valid_upto", "expired", "revisions", "lines", "created_at"]
-        read_only_fields = ["number", "status", "revision_no", "revision_date"]
+                  "valid_from", "valid_upto", "expired", "revisions", "lines", "created_at",
+                  "approval_status", "authorised_at"]
+        read_only_fields = ["number", "status", "revision_no", "revision_date", "approval_status", "authorised_at"]
 
     def get_expired(self, obj):
         from django.utils import timezone
@@ -346,6 +347,8 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     edit_info = serializers.SerializerMethodField()
     place_of_supply_auto = serializers.SerializerMethodField()
     order_warnings = serializers.SerializerMethodField()
+    sale_type_shown = serializers.SerializerMethodField()
+    credit_days = serializers.IntegerField(read_only=True)
     line_model = SalesInvoiceLine
     parent_field = "invoice"
     doc_type = DocType.SALES_INVOICE
@@ -363,9 +366,20 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
+            "manual_ewb_no", "manual_ewb_date", "sale_type", "sale_type_shown", "credit_days",
             "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
         read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
+
+    def get_sale_type_shown(self, obj):
+        """The sale type the print shows (as typed, else worked out from the lines)."""
+        return obj.get_sale_type()
+
+    def validate_manual_ewb_no(self, value):
+        value = "".join((value or "").split())
+        if value and (len(value) != 12 or not value.isdigit()):
+            raise serializers.ValidationError("An e-way bill no. is 12 digits.")
+        return value
 
     def get_eway_route(self, obj):
         """Part A of the e-way bill as the portal will see it, for the transport screen."""
@@ -536,6 +550,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
             "against_invoice", "against_invoice_number", "reason", "reason_display", "gst_reason", "gst_reason_display",
             "customer_ref_no", "customer_ref_date", "location", "remarks",
+            "vehicle_no", "driver_name", "transporter_name", "packages", "packing_note",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
             "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]

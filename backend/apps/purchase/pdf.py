@@ -9,7 +9,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from apps.sales.pdf import GRID, HEAD, SMALL, SMALL_B, TITLE, _money, _p, _qty, safe_markup
+from apps.sales.pdf import GRID, HEAD, SMALL, SMALL_B, TITLE, _money, _p, _qty, safe_markup, signatory_text
 from apps.sales.words import rupees_in_words
 
 from .models import BillStatus, PurchaseOrder
@@ -59,7 +59,9 @@ def render_order(order) -> bytes:
     elif order.status == PurchaseOrder.Status.DRAFT:
         title += " (NOT AUTHORISED)"
 
-    head = Table([[_p(""), Paragraph(safe_markup(title), TITLE), _p("Page 1 of 1", RIGHT)]], colWidths=[WIDTH * 0.25, WIDTH * 0.5, WIDTH * 0.25])
+    # The ISO form no. of the purchase order (CMC appsettings PO_FORM, e.g. FM/PR/01 REV NO. 1), top left.
+    head = Table([[_p(company.po_form_no or "", SMALL_B), Paragraph(safe_markup(title), TITLE), _p("Page 1 of 1", RIGHT)]],
+                 colWidths=[WIDTH * 0.25, WIDTH * 0.5, WIDTH * 0.25])
     name = Table([[Paragraph(safe_markup(company.legal_name or company.name), ParagraphStyle("n", parent=HEAD, alignment=1, fontSize=14, leading=17))],
                   [_p(_company_block(company), CENTER_B)]], colWidths=[WIDTH])
     ids = [
@@ -276,7 +278,7 @@ def render_return(ret) -> bytes:
     story = [name, Spacer(1, 2 * mm), head, Spacer(1, 2 * mm), lines_t, Spacer(1, 2 * mm), totals, Spacer(1, 3 * mm),
              _p(note), _p(f"Remarks: {ret.remarks}") if ret.remarks else Spacer(1, 0), Spacer(1, 12 * mm),
              KeepTogether(Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Receiver's Signature</b>", CENTER_B),
-                                  _p(f"<b>For {company.legal_name or company.name}</b><br/><br/><br/>Authorised Signatory", RIGHT)]],
+                                  _p(f"<b>For {company.legal_name or company.name}</b><br/><br/><br/>{signatory_text(company)}", RIGHT)]],
                                 colWidths=[WIDTH / 3] * 3, style=[("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))]
     _doc(buffer, f"Purchase return {ret.number} - {company.name}").build(story)
     return buffer.getvalue()

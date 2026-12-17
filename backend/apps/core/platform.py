@@ -33,10 +33,24 @@ def used(kind):
     raise ValueError(kind)
 
 
+def licence(limits=None, today=None):
+    """Where the subscription stands: "ok", "expired" (past valid_until: administrators are warned) or "read_only"
+    (past grace_until: nothing can be changed except by Varintel's superusers)."""
+    limits = limits or PlatformLimits.get()
+    today = today or timezone.localdate()
+    state = "ok"
+    if limits.grace_until and today > limits.grace_until:
+        state = "read_only"
+    elif limits.valid_until and today > limits.valid_until:
+        state = "expired"
+    return {"state": state, "valid_until": limits.valid_until, "grace_until": limits.grace_until}
+
+
 def usage():
     limits = PlatformLimits.get()
     return {
         "note": limits.note,
+        "licence": licence(limits),
         **{kind: {"used": used(kind), "limit": getattr(limits, field)} for kind, (field, _) in KINDS.items()},
     }
 

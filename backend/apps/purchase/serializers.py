@@ -248,6 +248,14 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
         if lines is not None and not lines:
             raise serializers.ValidationError({"lines": "Add at least one item."})
         entry = attrs.get("gate_entry", self.instance.gate_entry if self.instance else None)
+        if entry is None and company.gate_entry_required:
+            # Legacy GE_YN = 1: goods are entered at the gate before stores receive them.
+            raise serializers.ValidationError({"gate_entry": "Pick the gate entry: this company receives goods only after a gate entry."})
+        if lines is not None and not company.multi_po_receipt:
+            # Legacy MULTI_PO = 0: one receipt takes lines from one purchase order only.
+            orders = {line["po_line"].order_id for line in lines if line.get("po_line") is not None}
+            if len(orders) > 1:
+                raise serializers.ValidationError({"lines": "Take the lines from one purchase order: this company makes one receipt per order."})
         if entry is not None:
             from apps.gate.models import GateEntry
 

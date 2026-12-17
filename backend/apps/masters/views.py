@@ -95,10 +95,28 @@ class ItemViewSet(CompanyScopedViewSet):
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
     grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate"}
-    filterset_fields = ["item_type", "is_active", "is_stocked"]
+    filterset_fields = ["item_type", "is_active", "is_stocked", "approval_status"]
 
     def get_queryset(self):
         return limit_items(super().get_queryset(), self.request)
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        # With item authorisation on (legacy S1061 Item Authorization), a new item waits for someone who may approve it.
+        instance = serializer.save(company=company, **({"approval_status": "P"} if company.item_authorisation else {}))
+        audit.record("CREATE", instance, request=self.request, changes=audit.snapshot(instance))
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        """Authorise an item waiting for it (legacy S1061 Item Authorization)."""
+        require_perm(request, "masters.approve_item")
+        item = self.get_object()
+        if item.approval_status != "P":
+            raise ValidationError("This item is already authorised.")
+        item.approval_status, item.approved_by, item.approved_at = "A", request.user, timezone.now()
+        item.save(update_fields=["approval_status", "approved_by", "approved_at"])
+        audit.record("APPROVE", item, request=request, changes={"approval": ["Pending approval", "Approved"], "screen": "Item authorisation"})
+        return Response(self.get_serializer(item).data)
 
     @action(detail=False, url_path="new-options")
     def new_options(self, request):

@@ -196,7 +196,9 @@ class ItemSerializer(CompanyScopedSerializer):
             "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
             "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection",
             "store_location", "store_location_code", "store_rack", "store_rack_code", "is_active",
+            "approval_status", "approved_at",
         ]
+        read_only_fields = ["approval_status", "approved_at"]
 
     def validate(self, attrs):
         """A user limited to some item types may only make items of those types: otherwise the new item would

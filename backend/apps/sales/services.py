@@ -609,6 +609,7 @@ def post_invoice(invoice, *, user=None, request=None):
 TRANSPORT_FIELDS = (
     "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no", "driver_name", "distance_km",
     "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "vehicle_type", "driver_mobile", "distance_auto",
+    "manual_ewb_no", "manual_ewb_date",
 )
 
 

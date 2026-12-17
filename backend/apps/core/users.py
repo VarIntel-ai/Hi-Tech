@@ -6,7 +6,7 @@ Users are never deleted, so the audit trail keeps their name.
 """
 
 from django.contrib.auth import get_user_model, password_validation
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Count, Q, Value
@@ -108,6 +108,7 @@ def _rights_snapshot(user, company):
     sec = UserSecurity.objects.filter(user=user).first()
     m = CompanyMembership.objects.filter(user=user, company=company).prefetch_related("account_groups").first()
     return {
+        "extra_rights": sorted(f"{a}.{c}" for a, c in user.user_permissions.values_list("content_type__app_label", "codename")),
         "role_tag": sec.role_tag if sec else "",
         "manager_right": bool(sec and sec.manager_right),
         "order_value_limit": str(sec.order_value_limit) if sec else "0.00",
@@ -131,11 +132,14 @@ class ManagedUserSerializer(serializers.ModelSerializer):
     manager_right = serializers.BooleanField(required=False)
     order_value_limit = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0, required=False)
     limits = LimitsSerializer(required=False)
+    # Rights given to this user alone, on top of their roles ("app.codename"), e.g. the few a CMC user had beyond
+    # the others of their role (import_cmc_rights).
+    extra_rights = serializers.ListField(child=serializers.CharField(max_length=150), required=False)
 
     class Meta:
         model = User
         fields = ["id", "username", "first_name", "last_name", "email", "phone", "designation", "role_tag", "manager_right",
-                  "order_value_limit", "limits", "is_active", "is_superuser",
+                  "order_value_limit", "limits", "extra_rights", "is_active", "is_superuser",
                   "roles", "role_names", "companies", "company_ids", "password", "must_change_password", "password_changed_at",
                   "last_login", "date_joined"]
         read_only_fields = ["is_superuser", "last_login", "date_joined"]
@@ -166,7 +170,19 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         data["manager_right"] = bool(sec and sec.manager_right)
         data["order_value_limit"] = str(sec.order_value_limit if sec else 0)
         data["limits"] = _limits_of(obj, get_company(self.context["request"]))
+        data["extra_rights"] = sorted(f"{p.content_type.app_label}.{p.codename}" for p in obj.user_permissions.all())
         return data
+
+    def validate_extra_rights(self, value):
+        """Each right as 'app.codename', one the app has."""
+        found = []
+        for name in dict.fromkeys(v.strip() for v in value if v.strip()):
+            app, _, code = name.partition(".")
+            perm = Permission.objects.filter(content_type__app_label=app, codename=code).first()
+            if perm is None:
+                raise ValidationError(f"There is no right called {name}.")
+            found.append(perm)
+        return found
 
     def validate_username(self, value):
         value = value.strip().lower()
@@ -204,7 +220,8 @@ class ManagedUserSerializer(serializers.ModelSerializer):
             if target.is_superuser and not request.user.is_superuser:
                 raise PermissionDenied("Only a super administrator can change a super administrator.")
             if target.pk == request.user.pk and (attrs.get("is_active") is False or
-                                                 any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits"))):
+                                                 any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits",
+                                                                          "extra_rights"))):
                 raise ValidationError("You can't switch off your own login or change your own rights. Ask another administrator.")
         if "companies" in attrs and not attrs["companies"]:
             raise ValidationError({"companies": "Give access to at least one company."})
@@ -230,10 +247,13 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         password = validated.pop("password")
         extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
         limits = validated.pop("limits", None)
+        extra_rights = validated.pop("extra_rights", None)
         user = User(**validated)
         user.set_password(password)
         user.save()
         user.groups.set(groups)
+        if extra_rights:
+            user.user_permissions.set(extra_rights)
         for n, c in enumerate(companies):
             CompanyMembership.objects.create(user=user, company=c, is_default=n == 0)
         UserSecurity.objects.create(user=user, must_change_password=True, **extra)
@@ -253,6 +273,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         groups = validated.pop("groups", None)
         companies = validated.pop("companies", None)
         limits = validated.pop("limits", None)
+        extra_rights = validated.pop("extra_rights", None)
         extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
         for key, value in validated.items():
             setattr(user, key, value)
@@ -261,6 +282,8 @@ class ManagedUserSerializer(serializers.ModelSerializer):
             UserSecurity.objects.update_or_create(user=user, defaults=extra)
         if groups is not None:
             user.groups.set(groups)
+        if extra_rights is not None:
+            user.user_permissions.set(extra_rights)
         if companies is not None:
             # Only the companies the administrator can see are touched; others the user has stay as they are.
             visible = set(user_companies(request.user).values_list("pk", flat=True))
@@ -310,7 +333,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     def get_queryset(self):
         company = get_company(self.request)
         qs = (User.objects.filter(Q(memberships__company=company) | Q(is_superuser=True)).distinct()
-              .select_related("security").prefetch_related("groups", "memberships__account_groups").order_by("-is_active", "username"))
+              .select_related("security").prefetch_related("groups", "memberships__account_groups", "user_permissions__content_type").order_by("-is_active", "username"))
         role = self.request.query_params.get("role")
         if str(role or "").isdigit():
             qs = qs.filter(groups__id=role)

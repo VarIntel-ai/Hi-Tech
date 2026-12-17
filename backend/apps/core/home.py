@@ -703,7 +703,7 @@ TONE_RANK = {"error": 0, "warning": 1, "information": 2}
 PRIORITY = [
     "jw_over_limit", "einvoice_failed", "einvoice_late", "despatch_due", "ewb_expiring", "stock_low", "qc_hold", "jw_near_limit", "payments_late",
     "packed_unbilled", "qc_pending", "gate_open", "jw_receipt_auth", "mrn_auth", "incoming_qc",
-    "draft_invoices", "wo_approval", "po_approval", "mrn_unbilled", "pdc_due",
+    "draft_invoices", "wo_approval", "po_approval", "order_auth", "item_auth", "party_auth", "mrn_unbilled", "pdc_due",
 ]
 
 
@@ -894,6 +894,24 @@ def _attention(companies, has, today, sections):
     if has("purchase.authorise_purchaseorder"):
         add("po_approval", "Purchase orders to approve", PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT).count(),
             tone="information", to="/purchase/approval")
+    # Masters and orders waiting for authorisation (CMC's TASKMAS reminders: Item / Account / Customer Order
+    # Authorization), each shown to whoever may approve it.
+    if has("masters.approve_item"):
+        from apps.masters.models import Item
+
+        add("item_auth", "Items to authorise", Item.objects.filter(company__in=companies, approval_status="P", is_active=True).count(),
+            tone="information", to="/masters/items?approval_status=P")
+    if has("masters.approve_party"):
+        from apps.masters.models import Party
+
+        add("party_auth", "Accounts to approve", Party.objects.filter(company__in=companies, approval_status="P", is_active=True).count(),
+            tone="information", to="/purchase/suppliers?approval=P")
+    if has("sales.authorise_customerorder"):
+        from apps.sales.models import CustomerOrder
+
+        add("order_auth", "Customer orders to authorise",
+            CustomerOrder.objects.filter(company__in=companies, approval_status="P", status=CustomerOrder.Status.OPEN).count(),
+            tone="information", to="/sales/orders?approval_status=P")
     if has("purchase.view_materialreceipt"):
         add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company__in=companies, status=MaterialReceipt.Status.DRAFT).count(),
             tone="information", to="/purchase/receipts?status=D")

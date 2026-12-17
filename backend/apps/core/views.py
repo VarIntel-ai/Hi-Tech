@@ -29,7 +29,17 @@ def _session_payload(user, token):
         "user": UserSerializer(user).data,
         "companies": CompanySerializer(companies, many=True).data,
         "default_company": default,
+        # The subscription (SYS-09): the app shows a warning after valid_until and is read-only after grace_until.
+        "licence": _licence_payload(),
     }
+
+
+def _licence_payload():
+    from . import platform
+
+    data = platform.licence()
+    return {"state": data["state"], "valid_until": data["valid_until"] and data["valid_until"].isoformat(),
+            "grace_until": data["grace_until"] and data["grace_until"].isoformat()}
 
 
 @api_view(["POST"])
@@ -134,6 +144,17 @@ class CompanyViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.
                     setattr(limits, field, value)
             if "note" in request.data:
                 limits.note = str(request.data["note"] or "")[:200]
+            from datetime import date as _date
+
+            for field in ("valid_until", "grace_until"):
+                if field in request.data:
+                    raw = request.data[field] or ""
+                    try:
+                        setattr(limits, field, _date.fromisoformat(str(raw)[:10]) if raw else None)
+                    except ValueError:
+                        raise ApiError({field: "Enter a date (YYYY-MM-DD), or leave it empty for no end."})
+            if limits.valid_until and limits.grace_until and limits.grace_until < limits.valid_until:
+                raise ApiError({"grace_until": "The grace period ends on or after the paid-up date."})
             limits.save()
             audit.record("UPDATE", limits, request=request, changes=audit.diff(before, audit.snapshot(limits)))
         return Response(platform.usage())

@@ -98,8 +98,10 @@ def _page(doc, copy, is_invoice):
     width = A4[0] - 20 * mm
     einv = getattr(doc, "einvoice", None)
     job_work = is_invoice and doc.job_work
-    # CMC prints "Tax Invoice" on job work bills too, with the sale type (JOB WORK SALE) under it.
-    title = "TAX INVOICE" if is_invoice else doc.get_note_type_display().upper()
+    # CMC prints "Tax Invoice" on job work bills too, with the sale type (JOB WORK SALE) under it; a SERVICE bill
+    # (BILLMAS.S_TYPE, every line a service) is titled "Service invoice".
+    sale_type = doc.get_sale_type() if is_invoice else ""
+    title = ("SERVICE INVOICE" if sale_type == "SERVICE" else "TAX INVOICE") if is_invoice else doc.get_note_type_display().upper()
     if doc.status == "X":
         title += " (CANCELLED)"
     elif doc.status == "D":
@@ -138,7 +140,8 @@ def _page(doc, copy, is_invoice):
             "Vendor code", doc.party.vendor_code or "-",
         ])
         meta.append([
-            "Credit days", str(doc.party.credit_days or "-"),
+            # As billed: the due date frozen on the bill (CMC BILLMAS.CR_DAYS), not the party's credit days today.
+            "Credit days", str(doc.credit_days) if doc.credit_days else "-",
             "Payment due date", doc.due_date.strftime("%d-%m-%Y") if doc.due_date else "-",
         ])
     elif doc.against_invoice_id:
@@ -224,8 +227,14 @@ def _page(doc, copy, is_invoice):
         f"<b>GST in words:</b> {rupees_in_words(doc.tax_amount)}"
     )
     left = [_p(words)]
+    if not is_invoice and _note_transport(doc):
+        left += [Spacer(1, 2 * mm), _p(_note_transport(doc))]
     if is_invoice:
         ewb_no, ewb_until = _eway_bill(doc, einv)
+        ewb_date = None
+        if not ewb_no and doc.manual_ewb_no:
+            # Made on the portal by hand (CMC ST38_NO): printed with its date when one was typed.
+            ewb_no, ewb_date = doc.manual_ewb_no, doc.manual_ewb_date
         removal = _local(doc.removal_at or doc.posted_at)
         weight = f"{_qty(doc.gross_weight_kg)} kg" if doc.gross_weight_kg else "-"
         transport = (
@@ -237,14 +246,15 @@ def _page(doc, copy, is_invoice):
             + (f" ({doc.packing_note})" if doc.packing_note else "")
             + f"  <b>Gross weight:</b> {weight}<br/>"
             f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
-            + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
+            + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f" dt. {ewb_date:%d-%m-%Y}" if ewb_date else "")
+               + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
                if ewb_no else "")
         )
         left += [Spacer(1, 2 * mm), _p(transport)]
     if company.bank_account_no:
         left += [Spacer(1, 2 * mm), _p(
             f"<b>Bank:</b> {company.bank_name}, {company.bank_branch}<br/><b>A/c no.:</b> {company.bank_account_no}  "
-            f"<b>IFSC:</b> {company.bank_ifsc}"
+            f"<b>IFSC:</b> {company.bank_ifsc}" + (f"  <b>MICR:</b> {company.bank_micr}" if company.bank_micr else "")
         )]
     if doc.remarks:
         left += [Spacer(1, 2 * mm), _p(f"<b>Remarks:</b> {doc.remarks}")]
@@ -269,13 +279,34 @@ def _page(doc, copy, is_invoice):
     terms = company.invoice_terms or "Subject to local jurisdiction."
     sign = Table(
         [[_p(f"<b>Terms & conditions</b><br/>{terms}"),
-          _p(f"For <b>{s.legal_name}</b><br/><br/><br/><br/>Authorised signatory")]],
+          _p(f"For <b>{s.legal_name}</b><br/><br/><br/><br/>{signatory_text(company)}")]],
         colWidths=[width * 0.62, width * 0.38],
     )
     sign.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                               ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
     story += [Spacer(1, 2 * mm), KeepTogether(sign)]
     return story
+
+
+def signatory_text(company):
+    """Under the signature: the authorised signatory's name and designation when set (CMC AU_NAME / AU_STAT),
+    then "Authorised signatory", as CMC prints them."""
+    name = (company.signatory_name or "").strip()
+    designation = (company.signatory_designation or "").strip()
+    parts = [p for p in (f"<b>{name}</b>" if name else "", designation) if p]
+    return "<br/>".join([*parts, "Authorised signatory"])
+
+
+def _note_transport(doc):
+    """The transport block of a debit/credit note: how returned goods came back (CMC BILLMAS_DC VEH_NO, D_NAME,
+    TRANSPORT, T_CASE, PACKING). Empty when none of it was filled."""
+    if not (doc.vehicle_no or doc.driver_name or doc.transporter_name or doc.packages or doc.packing_note):
+        return ""
+    return (
+        f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
+        + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
+        + f"<br/><b>Packages:</b> {doc.packages or '-'}" + (f" ({doc.packing_note})" if doc.packing_note else "")
+    )
 
 
 def _tax_cell(rate, amount):

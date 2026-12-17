@@ -208,7 +208,12 @@ class CompanyMembership(OrgStamped):
 
 
 class UserSecurity(OrgStamped):
-    """Password state of a login: a password set by an administrator must be changed at the next sign-in."""
+    """Password state of a login: a password set by an administrator must be changed at the next sign-in.
+
+    One row per login, read by user wherever that login works, so not filtered by organisation (nor locked by it,
+    rls.UNLOCKED); `organisation` is the login's home organisation (usernames.belongs_to)."""
+
+    objects = models.Manager.from_queryset(OrgQuerySet)()
 
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="security")
     must_change_password = models.BooleanField(default=False)
@@ -753,6 +758,16 @@ def _role_joins_organisation(sender, instance, created, raw=False, **kwargs):
 
 
 models.signals.post_save.connect(_role_joins_organisation, sender=Group, dispatch_uid="core_group_organisation")
+
+
+def _organisations_changed(sender, **kwargs):
+    from .tenant import forget_cache
+
+    forget_cache()  # this process reads the list again at once (others within tenant.TTL seconds)
+
+
+models.signals.post_save.connect(_organisations_changed, sender=Organisation, dispatch_uid="core_org_saved")
+models.signals.post_delete.connect(_organisations_changed, sender=Organisation, dispatch_uid="core_org_deleted")
 
 
 def _user_saved(sender, instance, created, raw=False, **kwargs):

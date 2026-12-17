@@ -73,6 +73,9 @@ class Command(BaseCommand):
             # Each organisation's work separately, in its own database and with only its own rows.
             for org in Organisation.objects.using("default").filter(is_active=True).order_by("pk"):
                 try:
+                    # Read again just before: an organisation switched off meanwhile (being moved) is left alone.
+                    if not Organisation.objects.using("default").filter(pk=org.pk, is_active=True).exists():
+                        continue
                     with use_org(org):
                         self.cycle(org, alert_round)
                 except Exception:  # one organisation's trouble (its database down) must not stop the others

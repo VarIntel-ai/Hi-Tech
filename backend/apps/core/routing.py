@@ -22,20 +22,33 @@ CONTROL_MODELS = {"core.orgdatabase"}  # kept only in the control (default) data
 
 
 def alias_for(org):
-    """The database alias holding `org`'s data: 'default' when shared, else 'org_<slug>' (registered on first use)."""
+    """The database alias holding `org`'s data: 'default' when shared, else 'org_<slug>_<OrgDatabase id>'
+    (registered on first use). The id is in the name because every server process keeps its registered databases:
+    a move or a change of details makes a new OrgDatabase row, so no process goes on using the old database."""
     if org is None or org.database == SHARED:
         return "default"
-    alias = f"org_{org.slug}"
+    from .models import OrgDatabase
+
+    try:
+        target = org.own_database  # loaded with the organisation by tenant._orgs
+    except OrgDatabase.DoesNotExist:
+        target = OrgDatabase.objects.using("default").get(organisation=org)
+    alias = alias_name(org, target)
     if alias not in connections.settings:
-        register(alias, org)
+        register(alias, org, target)
     return alias
 
 
-def register(alias, org):
+def alias_name(org, target):
+    return f"org_{org.slug}_{target.pk}"
+
+
+def register(alias, org, target=None):
     """Add the organisation's own database to Django's list of databases, from its OrgDatabase row."""
     from .models import OrgDatabase
 
-    target = OrgDatabase.objects.using("default").get(organisation=org)
+    if target is None:
+        target = OrgDatabase.objects.using("default").get(organisation=org)
     config = copy.deepcopy(connections.settings["default"])
     config.update({"HOST": target.host, "PORT": str(target.port), "NAME": target.name, "USER": target.user,
                    "PASSWORD": target.get_password()})
@@ -102,6 +115,39 @@ def _fallback_org(cursor):
     cursor.execute("SELECT id FROM core_organisation ORDER BY id LIMIT 2")
     rows = cursor.fetchall()
     return rows[0][0] if len(rows) == 1 else None
+
+
+def install():
+    """While an organisation's work runs, `transaction.atomic()` and raw SQL on `django.db.connection` (which Django
+    sends to `default`) use that organisation's database, so transactions, row locks (select_for_update) and the
+    stock lock work the same on a database of its own. Control data names its database ("default") and is never
+    written inside an organisation's work. Called once, from CoreConfig.ready."""
+    from django.db import DEFAULT_DB_ALIAS, transaction
+    from django.db import connection as proxy
+    from django.utils.connection import ConnectionProxy
+
+    if getattr(transaction, "_erp_routed", False):
+        return
+    plain = transaction.get_connection
+
+    def get_connection(using=None):
+        if using is None or using == DEFAULT_DB_ALIAS:
+            from .tenancy import current_alias
+
+            using = current_alias() or DEFAULT_DB_ALIAS
+        return plain(using)
+
+    class OrgConnectionProxy(ConnectionProxy):
+        @property
+        def _alias(self):
+            from .tenancy import current_alias
+
+            return current_alias() or DEFAULT_DB_ALIAS
+
+    transaction.get_connection = get_connection
+    transaction._erp_routed = True
+    # Not `proxy.__class__ = ...`: the proxy passes attribute writes on to the real connection.
+    object.__setattr__(proxy, "__class__", OrgConnectionProxy)
 
 
 class DatabaseRouter:

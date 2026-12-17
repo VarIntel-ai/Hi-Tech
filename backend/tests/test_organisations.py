@@ -36,6 +36,11 @@ class OrganisationTests(TestCase):
     def setUp(self):
         forget_cache()
 
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        forget_cache()  # the organisations made here are rolled back: later tests must not see them cached
+
     # ------------------------------------------------------------------ rows
 
     def test_every_row_is_stamped_with_its_organisation(self):
@@ -126,3 +131,28 @@ class OrganisationTests(TestCase):
         Organisation.objects.filter(pk=self.other.pk).update(is_active=False)
         forget_cache()
         self.assertEqual(self.login("other.localhost", "boss", PASSWORD).status_code, 403)
+
+    # ------------------------------------------------------------------ review fixes
+
+    def test_another_organisations_stored_name_does_not_sign_in_here(self):
+        # The first organisation stores names as typed, so 'other+boss' would find Other Co's login.
+        self.assertEqual(self.login("hitech.localhost", "other+boss", PASSWORD).status_code, 400)
+
+    def test_portal_sessions_are_kept_per_organisation(self):
+        from apps.gst.sandbox import taxpayer_token_key
+
+        with use_org(self.first):
+            mine = taxpayer_token_key("06AAAAA0000A1Z5")
+        with use_org(self.other):
+            theirs = taxpayer_token_key("06AAAAA0000A1Z5")
+        self.assertNotEqual(mine, theirs)
+
+    def test_a_platform_admins_security_row_is_found_at_any_organisation(self):
+        home = UserSecurity.of(self.admin)
+        with use_org(self.other):
+            self.assertEqual(UserSecurity.of(self.admin).pk, home.pk)
+            UserSecurity.objects.update_or_create(user=self.admin, defaults={"must_change_password": False})
+        self.assertEqual(UserSecurity.objects.filter(user=self.admin).count(), 1)
+
+    def test_with_several_organisations_an_unknown_address_opens_none(self):
+        self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="localhost").status_code, 404)

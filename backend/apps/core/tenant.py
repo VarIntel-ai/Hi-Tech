@@ -21,7 +21,7 @@ def _orgs():
     from .models import Organisation
 
     if time.monotonic() - _cache["at"] > TTL:
-        _cache["orgs"] = list(Organisation.objects.using("default").order_by("pk"))
+        _cache["orgs"] = list(Organisation.objects.using("default").select_related("own_database").order_by("pk"))
         _cache["at"] = time.monotonic()
     return _cache["orgs"]
 
@@ -44,8 +44,9 @@ def org_for_host(host):
     for org in orgs:
         if label and org.slug == label:
             return org
-    active = [o for o in orgs if o.is_active]
-    return active[0] if len(active) == 1 else None
+    # Any address opens the organisation only while there is just one (a single client's own server, localhost).
+    # Not "the only active one": while another is switched off (moving) that would open it at every address.
+    return orgs[0] if len(orgs) == 1 else None
 
 
 DIAG = os.environ.get("ERP_DIAG") == "1"  # only for chasing a routing problem: never on a client's server

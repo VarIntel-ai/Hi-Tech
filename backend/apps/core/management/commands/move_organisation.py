@@ -38,8 +38,8 @@ class Command(BaseCommand):
         parser.add_argument("--wait", type=int, default=TTL + 5,
                             help="Seconds to wait after switching it off, before copying (default: the server's cache "
                                  "time + 5; 0 only when the app is stopped)")
-        parser.add_argument("--remove-old-only", metavar="FROM", help="Only delete rows left in FROM: 'shared', or "
-                                                                     "the alias org_<slug> of the old own database")
+        parser.add_argument("--remove-old-only", choices=["shared"], help="Only delete the rows left in the shared "
+                                                                          "database (an old own database is dropped)")
 
     def handle(self, *args, **o):
         from apps.core import moving, routing
@@ -56,7 +56,7 @@ class Command(BaseCommand):
                 raise CommandError("That is where the organisation lives now: nothing left behind there.")
             if where != "default":
                 raise CommandError("Rows left in an old own database: drop that database instead.")
-            moving.remove(org.pk, "default", log=self.stdout.write)
+            self._remove_shared(org, routing.alias_for(org))
             return
         if not o["to"]:
             raise CommandError("Say --to own or --to shared.")
@@ -74,9 +74,8 @@ class Command(BaseCommand):
             target.set_password(o["db_password"])
             OrgDatabase.objects.using("default").filter(organisation=org).delete()
             target.save(using="default")
-            dst = f"org_{org.slug}"
-            routing.forget(dst)
-            routing.register(dst, org)
+            dst = routing.alias_name(org, target)
+            routing.register(dst, org, target)
             self.stdout.write(f"Giving the new database the app's structure ({o['db_host']}/{o['db_name']}) ...")
             with migrating(dst):
                 call_command("migrate", database=dst, interactive=False, verbosity=0)
@@ -117,7 +116,7 @@ class Command(BaseCommand):
             + ", ".join(f"{t} {n}" for t, n in sorted(counts.items(), key=lambda x: -x[1])[:4]) + ")."))
         if o["remove_old"]:
             if src == "default":
-                moving.remove(org.pk, "default", log=self.stdout.write)
+                self._remove_shared(org, dst)
             else:
                 self.stdout.write("The old own database is left as it is: drop it when no longer wanted.")
             if src != "default":
@@ -125,3 +124,13 @@ class Command(BaseCommand):
         else:
             self.stdout.write("The old rows are still in the old place: run again with --remove-old-only "
                               f"{'shared' if src == 'default' else src} once all looks right.")
+
+    def _remove_shared(self, org, now):
+        """Delete what the organisation left in the shared database, only if it matches where it lives now."""
+        from apps.core import moving
+
+        differ = moving.drift(org.pk, "default", now)
+        if differ:
+            raise CommandError("Not removed: the rows left behind differ from where it works now (written after the "
+                               "copy?) - " + "; ".join(f"{t}: left {a} / now {b}" for t, (a, b) in list(differ.items())[:5]))
+        moving.remove(org.pk, "default", log=self.stdout.write)

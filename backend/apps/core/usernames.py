@@ -68,7 +68,9 @@ def find_user(name, org):
     if org is not None:
         user = User.objects.filter(username__iexact=internal_username(name, org)).first()
         if user is not None:
-            return user
+            # In the first organisation names are stored as typed, so 'other+admin' typed there finds another
+            # organisation's login: it still has to belong here.
+            return user if belongs_to(user, org.pk) else None
     user = User.objects.filter(username__iexact=name).first()
     if user is None:
         return None

@@ -17,11 +17,17 @@ RULE = ("CASE WHEN current_setting('app.org', true) = 'all' THEN true "
         "ELSE organisation_id = NULLIF(current_setting('app.org', true), '')::bigint END")
 
 
+# Stamped with an organisation but not locked by it: a login's own security row (one per user, like the user row
+# itself, which has no organisation). It records the user's home organisation, and a platform admin needs theirs at
+# every organisation's address. Who may work where is decided by usernames.belongs_to and the sign-in checks.
+UNLOCKED = {"core_usersecurity"}
+
+
 def org_tables():
     from .tenancy import OrgStamped
 
     return sorted({m._meta.db_table for m in apps.get_models()
-                   if issubclass(m, OrgStamped) and not m._meta.proxy and m._meta.managed})
+                   if issubclass(m, OrgStamped) and not m._meta.proxy and m._meta.managed} - UNLOCKED)
 
 
 def apply(using="default", verbosity=1):
@@ -35,6 +41,12 @@ def apply(using="default", verbosity=1):
             cursor.execute(f'ALTER TABLE "{table}" FORCE ROW LEVEL SECURITY')
             cursor.execute(f'DROP POLICY IF EXISTS {POLICY} ON "{table}"')
             cursor.execute(f'CREATE POLICY {POLICY} ON "{table}" USING ({RULE}) WITH CHECK ({RULE})')
+        for table in UNLOCKED:
+            cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [table])
+            if cursor.fetchone()[0]:
+                cursor.execute(f'DROP POLICY IF EXISTS {POLICY} ON "{table}"')
+                cursor.execute(f'ALTER TABLE "{table}" NO FORCE ROW LEVEL SECURITY')
+                cursor.execute(f'ALTER TABLE "{table}" DISABLE ROW LEVEL SECURITY')
     if verbosity:
         print(f"Row-level security on {len(tables)} tables of '{using}'.")
     return len(tables)

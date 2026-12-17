@@ -53,7 +53,9 @@ class BrandingTests(TestCase):
     def test_anyone_reads_it_even_signed_out(self):
         res = self.client_for().get(URL)
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.data, {"name": "", "logo": None})
+        # "organisation": the organisation of the address (TenantMiddleware); none when the request skips it.
+        self.assertEqual({k: res.data[k] for k in ("name", "logo")}, {"name": "", "logo": None})
+        self.assertIn("organisation", res.data)
         self.assertEqual(self.client_for().get(URL + "logo/").status_code, 404)
 
     def test_admin_sets_name_and_logo_and_it_is_served_as_a_picture(self):

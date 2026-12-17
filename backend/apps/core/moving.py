@@ -128,9 +128,11 @@ def copy(org_id, src_alias, dst_alias, log=print):
     counts = {}
     src = connections[src_alias]
     dst = connections[dst_alias]
-    with transaction.atomic(using=dst_alias):
+    # Every table read from one snapshot of the source, so the copy is consistent even if something writes there.
+    with transaction.atomic(using=src_alias), transaction.atomic(using=dst_alias):
         with src.cursor() as s, dst.cursor() as d:
-            s.execute("SELECT set_config('app.org', %s, false)", [str(org_id)])
+            s.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            s.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
             d.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
             d.execute(f"SELECT count(*) FROM {_q('core_company')} WHERE organisation_id = %s", [org_id])
             if d.fetchone()[0]:
@@ -186,6 +188,24 @@ def copy(org_id, src_alias, dst_alias, log=print):
     return counts
 
 
+def drift(org_id, a_alias, b_alias):
+    """Tables where the organisation's rows differ between two databases: their number, or the latest change time
+    (updated_at). Run before deleting what a move left behind: a write that reached the old place after the copy
+    shows here, and nothing is deleted."""
+    steps, _ = plan(a_alias, org_id)
+    seen = {}
+    for alias in (a_alias, b_alias):
+        with transaction.atomic(using=alias), connections[alias].cursor() as c:
+            c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+            for table, where, params in steps:
+                c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = 'updated_at'",
+                          [table])
+                latest = "max(updated_at)" if c.fetchone() else "NULL"
+                c.execute(f"SELECT count(*), {latest} FROM {_q(table)} WHERE {where}", params)
+                seen.setdefault(table, []).append(c.fetchone())
+    return {t: v for t, v in seen.items() if v[0] != v[1]}
+
+
 def remove(org_id, alias, log=print):
     """Delete the organisation's rows from `alias` (after it has moved away)."""
     steps, users = plan(alias, org_id, superusers=False)
@@ -211,6 +231,9 @@ def remove(org_id, alias, log=print):
 
 def offset_sequences(alias, org_id):
     """Number the database's new rows from the organisation's own range (see the top of this file)."""
+    if (org_id + 1) * INT_STEP >= 2**31:
+        raise MoveError(f"Organisation number {org_id} is past the id ranges an own database can use for users "
+                        "(32-bit ids): move auth ids to 64 bits before giving it its own database.")
     with connections[alias].cursor() as c:
         c.execute("SELECT set_config('app.org', %s, false)", [str(org_id)])
         c.execute("""SELECT c.table_name, c.data_type, pg_get_serial_sequence(quote_ident(c.table_name), 'id')

@@ -71,4 +71,7 @@ class LoginUserThrottle(LoginThrottle):
 
     def get_cache_key(self, request, view):
         username = str(request.data.get("username") or "").strip().lower()[:150]
-        return self.cache_format % {"scope": self.scope, "ident": username} if username else None
+        # 'admin' at one organisation's address is not 'admin' at another's: count failures per organisation.
+        org = getattr(getattr(request, "_request", request), "organisation", None)
+        ident = f"{org.pk if org is not None else 0}:{username}"
+        return self.cache_format % {"scope": self.scope, "ident": ident} if username else None

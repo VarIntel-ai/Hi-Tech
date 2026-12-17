@@ -570,3 +570,34 @@ class LoginNetwork(models.Model):
     def for_update(cls):
         cls.objects.get_or_create(pk=1)
         return cls.objects.select_for_update().get(pk=1)
+
+
+class GroupSettings(models.Model):
+    """Settings of the whole organisation (the group above its units). One row for the app copy, like Branding:
+    each client organisation runs its own copy, so this is that organisation's choice."""
+
+    # STK-04: one item list for all units (each item ticked for the units that use it, as CMC's NITEM
+    # BRANCH1_AYN / BRANCH2_AYN) or each unit keeps its own. A shared item is kept as one row per ticked unit, linked
+    # by its code, so every unit's stock, documents and reports keep working on that unit's own row.
+    shared_item_list = models.BooleanField(
+        default=False, help_text="Units share one item list; each item is ticked for the units that use it")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "group settings"
+        verbose_name_plural = "group settings"
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="group_settings_single_row")]
+
+    def __str__(self):
+        return "Group settings"
+
+    @classmethod
+    def get(cls):
+        """For reading: the row, or an unsaved one with the defaults."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @classmethod
+    def for_update(cls):
+        """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
+        cls.objects.get_or_create(pk=1)
+        return cls.objects.select_for_update().get(pk=1)

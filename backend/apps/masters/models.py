@@ -278,7 +278,10 @@ class ItemGroup(CompanyModel):
             return ""
         stem, digits = self.code_stem(item_name), self.prefix_digits or 4
         pattern = re.compile(re.escape(stem) + r"(\d{%d})" % digits)
-        numbers = [int(m.group(1)) for code in Item.objects.filter(company_id=self.company_id, code__startswith=stem)
+        from .shared_items import is_shared  # with one shared item list, codes run across all units
+
+        items = Item.objects.all() if is_shared() else Item.objects.filter(company_id=self.company_id)
+        numbers = [int(m.group(1)) for code in items.filter(code__startswith=stem)
                    .values_list("code", flat=True) if (m := pattern.fullmatch(code))]
         return stem + str(max(numbers, default=0) + 1).zfill(digits)
 

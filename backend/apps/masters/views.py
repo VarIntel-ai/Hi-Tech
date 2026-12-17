@@ -1,6 +1,8 @@
 import mimetypes
 
 import django_filters
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse
 from django.utils import timezone
@@ -14,11 +16,13 @@ from rest_framework.response import Response
 
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet
+from apps.core.context import user_companies
 from apps.core.limits import limit_items, limit_parties
 from apps.core.permissions import require_perm
 from apps.inventory.models import stock_on_hand
 
 from . import serializers as s
+from . import shared_items
 from . import vendor_form
 from .models import Department, Hsn, HsnCatalog, Item, ItemGroup, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
@@ -158,13 +162,64 @@ class ItemViewSet(CompanyScopedViewSet):
     filterset_fields = ["item_type", "is_active", "is_stocked", "group", "department", "approval_status"]
 
     def get_queryset(self):
-        return limit_items(super().get_queryset(), self.request)
+        qs = limit_items(super().get_queryset(), self.request)
+        # Shared item list (STK-04): items ticked / not ticked for a unit (same code in that unit).
+        params = getattr(self.request, "query_params", {})
+        wanted = [("in_unit", params.get("in_unit"), True), ("not_in_unit", params.get("not_in_unit"), False)]
+        for part in str(params.get("f_units") or "").split(","):  # the item list's Units column: "3" or "!3"
+            part = part.strip()
+            wanted.append(("f_units", part.lstrip("!"), not part.startswith("!")))
+        for key, raw, keep in wanted:
+            if raw and str(raw).isdigit():
+                codes = Item.objects.filter(company_id=int(raw)).values("code")
+                qs = qs.filter(code__in=codes) if keep else qs.exclude(code__in=codes)
+        return qs
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["item_units"] = getattr(self, "_item_units", None)
+        return context
+
+    def _with_unit_ticks(self, objs):
+        """Which units each shown item is ticked for (one query for the page)."""
+        self._item_units = shared_items.units_of({o.code for o in objs}) if shared_items.is_shared() else None
+
+    def paginate_queryset(self, queryset):
+        page = super().paginate_queryset(queryset)
+        self._with_unit_ticks(page if page is not None else queryset)
+        return page
+
+    def get_object(self):
+        obj = super().get_object()
+        self._with_unit_ticks([obj])
+        return obj
+
+    def _sync(self, serializer, instance, old_code=None):
+        units = getattr(serializer, "_units", None)
+        if not shared_items.is_shared():
+            return
+        may = list(user_companies(self.request.user).values_list("pk", flat=True))
+        try:
+            added, removed = shared_items.sync(instance, old_code=old_code, units=units, may_change=may)
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": " ".join(exc.messages)})
+        if added or removed:
+            audit.record("UPDATE", instance, request=self.request, changes={"units": {"added": added, "removed": removed}})
+        serializer.context["item_units"] = shared_items.units_of([instance.code])
+
+    @transaction.atomic
     def perform_create(self, serializer):
         company = self.get_company()
         # With item authorisation on (legacy S1061 Item Authorization), a new item waits for someone who may approve it.
         instance = serializer.save(company=company, **({"approval_status": "P"} if company.item_authorisation else {}))
         audit.record("CREATE", instance, request=self.request, changes=audit.snapshot(instance))
+        self._sync(serializer, instance)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        old_code = serializer.instance.code
+        super().perform_update(serializer)
+        self._sync(serializer, serializer.instance, old_code=old_code)
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):

@@ -91,7 +91,7 @@ export function ReceiptEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can, company } = useSession()
-  const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', job_work_type: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
+  const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', job_work_type: 'N', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
   const [cancelling, setCancelling] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [notice, setNotice] = useState('')
@@ -207,7 +207,7 @@ export function ReceiptEditor() {
   const err = save.error ?? action.error
   // The rarely used header fields open by themselves when one of them already has something in it.
   const moreFilled = Boolean(form.rrgr_no || form.rrgr_date || form.road_permit_no || Number(form.total_cases) || form.rel_no
-    || form.transporter || form.vehicle_no || form.job_work_type || form.job_work)
+    || form.transporter || form.vehicle_no || form.job_work_type === 'C' || form.job_work)
   const r = receipt.data
 
   return (

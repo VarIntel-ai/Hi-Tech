@@ -420,6 +420,34 @@ Set these in `.env` when the app goes on a server:
 - Keep `SEED_DEMO=0`. `seed_demo` refuses to run without `SEED_DEMO=1` or `--force`, because it adds demo data and resets role permissions.
 - Restrict `/admin/` (Django admin) to your office IP or a VPN in the outer web server.
 
+## Organisations: one app for several clients
+
+Each client is an organisation with its own address (`<slug>.varintel.ai`). Every business table carries its
+organisation, and Postgres row-level security keeps organisations apart even if a query in the app is wrong
+(`backend/apps/core/tenancy.py`, `rls.py`, `routing.py`). An organisation may also live in a database of its own.
+
+**Bringing a server that ran before organisations up to date** (rehearsed on a copy of High Tech's data):
+
+1. On the server, in the app folder (live: `~/hitech-host`), look first; this changes nothing:
+   `python3 scripts/saas_live_settings.py`. It lists the settings below, the database login the app uses and the
+   app users who are superusers. **Every superuser becomes a Varintel platform admin, allowed into every
+   organisation**: keep only Varintel's people as superusers; client staff get the Administrator role.
+2. Add the settings: `python3 scripts/saas_live_settings.py --write` (backs up `.env`, adds only what is missing,
+   makes the secrets on the server and never prints them): `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD`,
+   `FIELD_ENCRYPTION_KEY` (never change it afterwards), `DEFAULT_ORG_SLUG=hitech`, `DEFAULT_ORG_NAME=Hi-Tech`.
+3. Back up the database just before the deploy:
+   `docker compose exec -T db pg_dump -U <POSTGRES_USER> -Fc <POSTGRES_DB> > ~/erp-before-organisations.dump`.
+   Going back means this backup **and** the previous commit: the old code cannot write to the upgraded tables.
+4. Deploy as usual. At start-up the backend upgrades the database as the owner, makes the first organisation from
+   `DEFAULT_ORG_*` (every row already there becomes its), creates the app login and then runs as that login.
+5. Check: `python3 scripts/saas_live_settings.py` shows the organisation and the app connected as `erp_app`;
+   sign in and open a bill.
+
+**Running several organisations:** `manage.py create_organisation` (a new client, optionally `--own-database`),
+`move_organisation --to own|shared` (keeps every id; removes the old rows only if they still match),
+`set_portal_login` (an organisation's e-invoice portal login per GSTIN, encrypted), `migrate_all` (every
+database). Run them as the owner: `docker compose exec -e ERP_DB_OWNER=1 backend python manage.py ...`.
+
 ## Data-safety rules, purchase return print / e-way bill, production plan
 
 - Deleting a company, e-invoice or a document's ledger voucher is refused while records point at it (PROTECT).

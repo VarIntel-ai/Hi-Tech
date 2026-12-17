@@ -164,6 +164,14 @@ def _page(doc, copy, is_invoice):
         code = getattr(line, "customer_item_code", "")
         if code:
             desc += f"<br/><font size=6.5>Part no.: {code}</font>"
+        # Boxes and box breakdown, as CMC prints them (T_CASE, P_SIZE1 / P_SIZE2).
+        boxes = getattr(line, "packets", 0)
+        breakdown = getattr(line, "breakdown", "")
+        if boxes or breakdown:
+            box_text = f"Boxes: {boxes}" if boxes else ""
+            if breakdown:
+                box_text += (" (" + safe_markup(breakdown) + ")") if box_text else safe_markup(breakdown)
+            desc += f"<br/><font size=6.5>{box_text}</font>"
         tax = line.cgst_amount + line.sgst_amount + line.igst_amount + line.cess_amount
         rows.append([
             _p(line.line_no), _p(desc), _p(line.hsn_code), _p(_qty(line.qty)), _p(line.uqc), _p(_rate(line.rate)),
@@ -202,7 +210,9 @@ def _page(doc, copy, is_invoice):
             f"<b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
             + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
             + f"<br/><b>LR no.:</b> {doc.lr_no or '-'}  "
-            f"<b>Packages:</b> {doc.packages or '-'}  <b>Gross weight:</b> {weight}<br/>"
+            f"<b>Packages:</b> {doc.packages or '-'}"
+            + (f" ({safe_markup(doc.packing_note)})" if doc.packing_note else "")
+            + f"  <b>Gross weight:</b> {weight}<br/>"
             f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
             + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
                if ewb_no else "")

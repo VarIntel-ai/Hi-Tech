@@ -30,8 +30,12 @@ const BASE = '/gate/nrgp'
 const PATH = '/sales/nrgp'
 
 interface NrgpLine {
-  receipt_line: number; receipt?: number; receipt_number: string; receipt_date: string; challan_no: string; location_code: string
+  /** Empty only on lines loaded from CMC whose receipt is older than the app's data; they keep the challan no. below. */
+  receipt_line: number | null; receipt?: number | null; receipt_number: string; receipt_date: string | null; challan_no: string; location_code: string
+  source_challan_no?: string; source_challan_date?: string | null
   item?: number; item_code: string; item_name: string; uom: string; hsn_code?: string; qty: string; rate: string; value?: string; balance?: string
+  /** GST % shown for this part: its HSN rate on the challan date unless changed here (CMC takes it per line). */
+  gst_rate?: string | null; cgst_amount?: string; sgst_amount?: string; igst_amount?: string
 }
 interface Nrgp {
   id: number; series: number | null; number: string; date: string; party: number | null; party_code: string; party_name: string
@@ -43,6 +47,7 @@ interface Nrgp {
 interface Pending {
   receipt_line: number; receipt: number; receipt_number: string; receipt_date: string; challan_no: string; item: number
   item_code: string; item_name: string; uom: string; hsn_code?: string; location_code: string; received_qty: string; balance: string; rate: string
+  gst_rate?: string
 }
 interface PartyDetail {
   id: number; code: string; name: string; gstin: string; state: number | null; address1: string; address2: string; city: string; pincode: string
@@ -51,6 +56,20 @@ interface PartyDetail {
 
 const num = (v: string | number | null | undefined) => Number(v || 0)
 const round2 = (v: number) => Math.round(v * 100) / 100
+/** A line's GST, as CMC works it: CGST and SGST each at half the rate, or IGST at the rate, rounded per line. */
+const lineTax = (value: number, rate: number, inter: boolean) => (inter ? round2((value * rate) / 100) : 2 * round2((value * rate) / 200))
+/** Lines' tax added up per rate, for the totals and the print: [[rate, value, tax]]. */
+function taxByRate(lines: { value: number; rate: number }[], inter: boolean): [number, number, number][] {
+  const out = new Map<number, [number, number, number]>()
+  for (const l of lines) {
+    const row = out.get(l.rate) ?? [l.rate, 0, 0]
+    row[1] = round2(row[1] + l.value)
+    row[2] = round2(row[2] + lineTax(l.value, l.rate, inter))
+    out.set(l.rate, row)
+  }
+  return [...out.values()].sort((a, b) => a[0] - b[0])
+}
+const challanOf = (l: NrgpLine) => l.challan_no || l.receipt_number || l.source_challan_no || ''
 
 // ---------------------------------------------------------------- list
 
@@ -134,8 +153,8 @@ export function NrgpEditor() {
 
   const party = useQuery({ queryKey: ['/masters/parties', form.party], queryFn: () => api<PartyDetail>(`/masters/parties/${form.party}/`), enabled: Boolean(form.party) })
   const pending = useQuery({
-    queryKey: [BASE, 'pending', form.party, isNew ? null : id],
-    queryFn: () => api<Pending[]>(`${BASE}/pending-lines/${qs({ party: form.party ?? undefined, exclude: isNew ? undefined : id })}`),
+    queryKey: [BASE, 'pending', form.party, isNew ? null : id, form.date],
+    queryFn: () => api<Pending[]>(`${BASE}/pending-lines/${qs({ party: form.party ?? undefined, exclude: isNew ? undefined : id, date: form.date })}`),
     enabled: Boolean(form.party) && editable,
   })
   const invoices = useQuery({
@@ -160,12 +179,15 @@ export function NrgpEditor() {
   const err = (name: string) => fieldError(save.error, name)
   const seriesId = form.series ?? defaultSeriesId(series.data, form.date) ?? null
 
-  // Live totals: value at the challan rate, GST shown (not charged) — CGST + SGST in our state, IGST outside it.
+  // Live totals: value at the challan rate, GST shown (not charged) per line at its own rate — CGST + SGST in our
+  // state, IGST outside it.
   const totals = useMemo(() => {
-    const value = round2(lines.reduce((t, l) => t + round2(num(l.qty) * num(l.rate)), 0))
-    const tax = round2((value * num(form.gst_rate)) / 100)
     const inter = Boolean(party.data?.state && company?.state && party.data.state !== company.state)
-    return { qty: lines.reduce((t, l) => t + num(l.qty), 0), value, tax, inter }
+    const rated = lines.map((l) => ({ value: round2(num(l.qty) * num(l.rate)), rate: num(l.gst_rate ?? form.gst_rate) }))
+    const rates = taxByRate(rated, inter)
+    const value = round2(rated.reduce((t, l) => t + l.value, 0))
+    const tax = round2(rates.reduce((t, r) => t + r[2], 0))
+    return { qty: lines.reduce((t, l) => t + num(l.qty), 0), value, tax, inter, rates }
   }, [lines, form.gst_rate, party.data, company])
 
   const chosen = new Set(lines.map((l) => l.receipt_line))
@@ -175,7 +197,7 @@ export function NrgpEditor() {
   const add = (p: Pending) => set({
     lines: [...lines, { receipt_line: p.receipt_line, receipt: p.receipt, receipt_number: p.receipt_number, receipt_date: p.receipt_date,
       challan_no: p.challan_no, location_code: p.location_code, item: p.item, item_code: p.item_code, item_name: p.item_name, uom: p.uom, hsn_code: p.hsn_code,
-      qty: p.balance, rate: p.rate }],
+      qty: p.balance, rate: p.rate, gst_rate: p.gst_rate ?? null }],
   })
 
   if (!isNew && doc.isLoading) return <Loading />
@@ -183,7 +205,7 @@ export function NrgpEditor() {
     series: seriesId, date: form.date, party: form.party, consignee: form.consignee || null, invoice: form.invoice || null, reason: form.reason,
     vehicle_no: form.vehicle_no, driver_name: form.driver_name, packages: form.packages || 0, removal_at: form.removal_at || null,
     gst_rate: form.gst_rate || '0', remarks: form.remarks,
-    lines: lines.map((l) => ({ receipt_line: l.receipt_line, qty: l.qty || '0', rate: l.rate || '0' })),
+    lines: lines.map((l) => ({ receipt_line: l.receipt_line, qty: l.qty || '0', rate: l.rate || '0', gst_rate: l.gst_rate === '' || l.gst_rate == null ? null : l.gst_rate })),
   })
   const error = save.error ?? act.error ?? remove.error ?? doc.error
 
@@ -235,7 +257,7 @@ export function NrgpEditor() {
             <Field label="Removal" hint="Empty: the time it is posted">
               <TextInput type="datetime-local" value={form.removal_at ? form.removal_at.slice(0, 16) : ''} onChange={(v) => set({ removal_at: v || null })} />
             </Field>
-            <Field label="GST shown at %" hint="Printed, not charged"><TextInput inputMode="decimal" value={form.gst_rate ?? '18'} onChange={(v) => set({ gst_rate: v })} /></Field>
+            <Field label="GST % if the item has none" hint="Each line takes its item's HSN rate; shown, not charged"><TextInput inputMode="decimal" value={form.gst_rate ?? '18'} onChange={(v) => set({ gst_rate: v })} /></Field>
             <Field label="Remarks" wide><TextInput value={form.remarks ?? ''} onChange={(v) => set({ remarks: v })} maxLength={300} placeholder="Re-work material processing and return" /></Field>
           </FormGrid>
         </Card>
@@ -246,16 +268,19 @@ export function NrgpEditor() {
           <div className="p-2">
             {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
             <Table dense>
-              <thead><tr><Th>Item</Th><Th>Against challan</Th><Th>Store</Th><Th align="right">Pending</Th><Th align="right">Send</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th /></tr></thead>
+              <thead><tr><Th>Item</Th><Th>Against challan</Th><Th>Store</Th><Th align="right">Pending</Th><Th align="right">Send</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th align="right">GST %</Th><Th /></tr></thead>
               <tbody>
-                {lines.length === 0 && <tr><Td colSpan={8} className="py-6 text-center text-text-soft-400">No lines yet. Pick from the customer's pending challans.</Td></tr>}
+                {lines.length === 0 && <tr><Td colSpan={9} className="py-6 text-center text-text-soft-400">No lines yet. Pick from the customer's pending challans.</Td></tr>}
                 {lines.map((l, i) => (
-                  <tr key={l.receipt_line}>
+                  <tr key={l.receipt_line ?? `old${i}`}>
                     <Td><span className="font-medium text-text-strong-950">{l.item_code}</span><span className="block text-paragraph-xs text-text-sub-600">{l.item_name}{l.hsn_code ? ` · HSN ${l.hsn_code}` : ''}</span></Td>
-                    <Td><Link to={`/gate/receipts/${l.receipt}`} className="text-primary-base hover:underline">{l.receipt_number}</Link>
-                      <span className="block text-paragraph-xs text-text-sub-600">{date(l.receipt_date)} · ch. {l.challan_no || '—'}</span></Td>
+                    <Td>{l.receipt
+                      ? <><Link to={`/gate/receipts/${l.receipt}`} className="text-primary-base hover:underline">{l.receipt_number}</Link>
+                        <span className="block text-paragraph-xs text-text-sub-600">{date(l.receipt_date)} · ch. {l.challan_no || '—'}</span></>
+                      : <><span>ch. {l.source_challan_no || '—'}</span>
+                        <span className="block text-paragraph-xs text-text-sub-600">{date(l.source_challan_date)} · received before this system</span></>}</Td>
                     <Td>{l.location_code}</Td>
-                    <Td align="right">{editable ? qty(balanceOf(l.receipt_line)) : '—'}</Td>
+                    <Td align="right">{editable && l.receipt_line ? qty(balanceOf(l.receipt_line)) : '—'}</Td>
                     <Td align="right">{editable
                       ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} aria-label="Quantity" />
                       : `${qty(l.qty)} ${l.uom}`}</Td>
@@ -263,6 +288,10 @@ export function NrgpEditor() {
                       ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v })} aria-label="Rate" />
                       : money(l.rate)}</Td>
                     <Td align="right">{money(round2(num(l.qty) * num(l.rate)))}</Td>
+                    <Td align="right">{editable
+                      ? <TextInput className="w-16" align="right" inputMode="decimal" value={l.gst_rate ?? ''} placeholder={form.gst_rate}
+                          onChange={(v) => setLine(i, { gst_rate: v })} aria-label="GST rate" />
+                      : `${num(l.gst_rate)}%`}</Td>
                     <Td>{editable && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
                   </tr>
                 ))}
@@ -305,7 +334,8 @@ export function NrgpEditor() {
           <Stat label="Quantity" value={qty(totals.qty)} />
           <Stat label="Value of goods" value={`₹${money(totals.value)}`} />
           <Stat label="GST shown, not charged" value={`₹${money(totals.tax)}`}
-            sub={totals.inter ? `IGST ${num(form.gst_rate)}%` : `CGST ${num(form.gst_rate) / 2}% + SGST ${num(form.gst_rate) / 2}%`} />
+            sub={totals.rates.length === 0 ? (totals.inter ? 'IGST' : 'CGST + SGST')
+              : totals.rates.map(([r]) => (totals.inter ? `IGST ${r}%` : `CGST ${r / 2}% + SGST ${r / 2}%`)).join(' · ')} />
           <Stat label="E-way bill" warn={totals.value + totals.tax >= (form.eway_bill_limit ?? 50000)}
             value={totals.value + totals.tax >= (form.eway_bill_limit ?? 50000) ? 'Needed' : 'Not needed'}
             sub={totals.value + totals.tax >= (form.eway_bill_limit ?? 50000) ? 'Value with tax is ₹50,000 or more' : 'Under ₹50,000'} />
@@ -334,6 +364,14 @@ function Stat({ label, value, sub, warn }: { label: string; value: string; sub?:
 function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
   const { company } = useSession()
   const consignee = party?.addresses?.find((a) => a.id === n.consignee)
+  // Per rate, from the lines' own stored tax (as CMC prints a challan that mixes 12% and 18% parts).
+  const inter = num(n.igst_amount) > 0
+  const rates = [...n.lines.reduce((m, l) => {
+    const rate = num(l.gst_rate)
+    const tax = num(l.cgst_amount) + num(l.sgst_amount) + num(l.igst_amount)
+    m.set(rate, round2((m.get(rate) ?? 0) + tax))
+    return m
+  }, new Map<number, number>())].sort((a, b) => a[0] - b[0]).map(([rate, tax]) => [rate, 0, tax] as const)
   return (
     <div className="print-only text-[11pt] text-black">
       <div className="border-b border-black pb-2 text-center">
@@ -361,26 +399,27 @@ function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
       </div>
       <table className="mt-2 w-full border-collapse text-[10pt]">
         <thead><tr className="border-b border-black text-left">
-          <th className="py-1">#</th><th>Item</th><th>HSN/SAC</th><th>Against challan</th><th className="text-right">Qty</th><th className="text-right">Rate</th><th className="text-right">Value</th>
+          <th className="py-1">#</th><th>Item</th><th>HSN/SAC</th><th>Against challan</th><th className="text-right">Qty</th><th className="text-right">Rate</th><th className="text-right">Value</th><th className="text-right">GST %</th>
         </tr></thead>
         <tbody>
           {n.lines.map((l, i) => (
             <tr key={i} className="border-b border-gray-300">
               <td className="py-1">{i + 1}</td><td>{l.item_code} — {l.item_name}</td><td>{l.hsn_code}</td>
-              <td>{l.challan_no || l.receipt_number} · {date(l.receipt_date)}</td>
+              <td>{challanOf(l)} · {date(l.receipt_date ?? l.source_challan_date)}</td>
               <td className="text-right">{qty(l.qty)} {l.uom}</td><td className="text-right">{money(l.rate)}</td><td className="text-right">{money(l.value)}</td>
+              <td className="text-right">{num(l.gst_rate)}%</td>
             </tr>
           ))}
         </tbody>
       </table>
       <div className="mt-2 ml-auto w-72 text-[10pt]">
         <div className="flex justify-between"><span>Value of goods</span><span>{money(n.value)}</span></div>
-        {num(n.igst_amount) > 0
-          ? <div className="flex justify-between"><span>IGST {num(n.gst_rate)}%</span><span>{money(n.igst_amount)}</span></div>
-          : <>
-            <div className="flex justify-between"><span>CGST {num(n.gst_rate) / 2}%</span><span>{money(n.cgst_amount)}</span></div>
-            <div className="flex justify-between"><span>SGST {num(n.gst_rate) / 2}%</span><span>{money(n.sgst_amount)}</span></div>
-          </>}
+        {rates.map(([rate, , tax]) => (inter
+          ? <div key={rate} className="flex justify-between"><span>IGST {rate}%</span><span>{money(tax)}</span></div>
+          : <div key={rate}>
+            <div className="flex justify-between"><span>CGST {rate / 2}%</span><span>{money(tax / 2)}</span></div>
+            <div className="flex justify-between"><span>SGST {rate / 2}%</span><span>{money(tax / 2)}</span></div>
+          </div>))}
         <div className="flex justify-between border-t border-black font-bold"><span>Total (not charged)</span><span>{money(n.total_with_tax)}</span></div>
       </div>
       {n.remarks && <div className="mt-2"><b>Remarks:</b> {n.remarks}</div>}

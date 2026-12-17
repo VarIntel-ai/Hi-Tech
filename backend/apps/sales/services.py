@@ -1289,8 +1289,9 @@ def _check_credit_note(note, inv):
             raise ValidationError(f"{codes[item_id]} is not on invoice {inv.number}.")
         room = billed[item_id] - taken[item_id]
         if qty > room:
-            raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id]}, and {taken[item_id]} is already "
-                                  f"credited; only {max(room, ZERO)} can come back.")
+            raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id].normalize():f}, and "
+                                  f"{taken[item_id].normalize():f} is already credited; only "
+                                  f"{max(room, ZERO).normalize():f} can come back.")
     # And per bill line, for lines that say which one they correct.
     asked = defaultdict(lambda: ZERO)
     for line in note.lines.filter(against_line__isnull=False).select_related("against_line"):

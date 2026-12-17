@@ -340,7 +340,13 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
     def get_total_value(self, obj):
         return str(sum((l.value for l in obj.lines.all()), start=0))
 
+    def validate_job_work_type(self, value):
+        """Not said = normal job work, as CMC stamps "Normal Jobwork" on every receipt (JW_TYPE)."""
+        return value or JobWorkReceipt.JobWorkType.NORMAL
+
     def validate(self, attrs):
+        if self.instance is None and not attrs.get("job_work_type"):
+            attrs["job_work_type"] = JobWorkReceipt.JobWorkType.NORMAL
         if self.instance is not None and self.instance.status != JobWorkReceipt.Status.DRAFT:
             raise serializers.ValidationError("Only receipts awaiting authorisation can be changed.")
         attrs = super().validate(attrs)

@@ -59,7 +59,7 @@ class NextYearTests(_Api):
         # A screen still offering last year's series: the new year's one is used, numbering from 1
         old = NumberSeries.objects.get(company=c, financial_year__name="2026-27", doc_type="IN")
         indent = self._ok(self.client.post("/api/purchase/indents/", {
-            "series": old.pk, "date": "2027-04-02", "department": Department.objects.create(company=c, code="ST01", name="Stores").pk,
+            "series": old.pk, "date": "2027-04-02", "department": Department.objects.get_or_create(company=c, code="ST01", defaults={"name": "Stores"})[0].pk,
             "lines": [{"item": Item.objects.get(company=c, code="RM-CSF").pk, "qty": "5"}]}, format="json"), 201)
         self.assertEqual(indent["number"], "IND/27-28/0001")
         # ... and an invoice posted in the new year

@@ -260,9 +260,6 @@ class Command(BaseCommand):
             NumberSeries.objects.get_or_create(
                 company=company, financial_year=fy, doc_type=doc_type, code=code,
                 defaults={"name": name, "prefix": f"{code}/26-27/", "is_default": True})
-        NumberSeries.objects.get_or_create(
-            company=company, financial_year=fy, doc_type=DocType.INDENT, code="RQ",
-            defaults={"name": "Issue requisition", "prefix": "RQ/26-27/", "is_default": False})
         from apps.masters.models import Department
 
         for code, name in (("AC01", "ACCOUNTS"), ("PR01", "PURCHASE DEPARTMENT"), ("QA01", "QUALITY ASSURANCE"),

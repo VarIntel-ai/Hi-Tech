@@ -62,7 +62,8 @@ class ReturnableApiTests(TestCase):
         cls.dept = Department.objects.get(company=c, code="ST01")
         cls.rg = NumberSeries.objects.get(company=c, doc_type="RG", code="RGP")
         cls.mr = NumberSeries.objects.filter(company=c, doc_type="MR").first()
-        cls.rq = NumberSeries.objects.get(company=c, doc_type="IN", code="RQ")
+        cls.rq = NumberSeries.objects.create(company=c, financial_year=cls.rg.financial_year, doc_type="IN", code="RQ",
+                                             name="Issue requisition", prefix="RQ/26-27/", is_default=False)
         for item in (cls.part, cls.part2, cls.motor):
             StockMovement.objects.create(company=c, item=item, location=cls.store, date=date(2026, 4, 1), qty_in=D("5000"), reference="Opening stock")
 

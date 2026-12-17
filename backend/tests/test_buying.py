@@ -115,7 +115,7 @@ class BuyingTests(TestCase):
         client.force_authenticate(user)
         client.credentials(HTTP_X_COMPANY=str(self.company.pk))
         res = client.post("/api/purchase/indents/", {"series": self.series["IN"].pk, "date": "2026-10-01",
-                                                     "department": Department.objects.create(company=self.company, code="ST01", name="Stores").pk,
+                                                     "department": Department.objects.get_or_create(company=self.company, code="ST01", defaults={"name": "Stores"})[0].pk,
                                                      "lines": [{"item": self.caustic.pk, "qty": "5"}]}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(client.post(f"/api/purchase/indents/{res.data['id']}/approve/").status_code, 403)

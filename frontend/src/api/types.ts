@@ -297,6 +297,13 @@ export interface Party {
   approved_by_name?: string
   approved_at?: string | null
   documents?: PartyDocument[]
+  tds_applicable?: boolean
+  tds_section?: number | null
+  tds_section_code?: string
+  tds_rate?: Decimal | null
+  tds_deductee?: '' | 'C' | 'N'
+  /** The TDS rate a new bill of this supplier starts with ('' = no TDS) */
+  tds_default_rate?: string
 }
 
 export interface PartyDocument {
@@ -1038,6 +1045,25 @@ export interface PurchaseBillLine extends TaxAmounts {
   qty: Decimal
   rate: Decimal
   discount_pct: Decimal
+  /** Ledger debited (service / expense lines); null = the bill's purchase ledger */
+  account?: number | null
+  account_name?: string
+  /** GST % typed on a service / expense line; null = the item's HSN rate */
+  typed_gst_rate?: Decimal | null
+}
+
+export type PurchaseBillType = 'M' | 'S' | 'E'
+
+export interface TdsSection {
+  id: number
+  code: string
+  name: string
+  rate_company: Decimal
+  rate_other: Decimal
+  threshold: Decimal
+  ledger: number
+  ledger_name: string
+  is_active: boolean
 }
 
 export interface PurchaseBill {
@@ -1061,6 +1087,13 @@ export interface PurchaseBill {
   vehicle_no: string
   eway_bill_no: string
   itc_eligible: boolean
+  bill_type?: PurchaseBillType
+  bill_type_display?: string
+  non_gst?: boolean
+  purchase_account?: number | null
+  purchase_account_name?: string
+  tds_section?: number | null
+  tds_section_code?: string
   packing_forwarding: Decimal
   freight: Decimal
   insurance: Decimal
@@ -1326,6 +1359,9 @@ export interface AccountVoucherLine {
   bill_side: '' | 'R' | 'P'
   allocations: Allocation[]
   on_account_amount?: string | null
+  /** Paid / received for another unit of the group; null = this unit */
+  for_company?: number | null
+  for_company_code?: string
 }
 
 export interface AccountVoucher {
@@ -1356,6 +1392,10 @@ export interface AccountVoucher {
   cancel_reason: string
   lines: AccountVoucherLine[]
   created_at: string
+  mirror_of?: number | null
+  mirror_of_number?: string
+  mirror_of_unit?: string
+  mirrors?: { id: number; unit: string; number: string; status: 'D' | 'P' | 'X' }[]
 }
 
 export interface OpenBill {

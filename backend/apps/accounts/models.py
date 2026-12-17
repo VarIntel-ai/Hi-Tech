@@ -64,6 +64,10 @@ class LedgerAccount(models.Model):
     system_key = models.CharField(max_length=20, choices=SystemKey.choices, blank=True)
     opening_balance = models.DecimalField(max_digits=16, decimal_places=2, default=0, help_text="Debit positive")
     is_active = models.BooleanField(default=True)
+    # Legacy ACMAS.IS_BRANCH (e.g. EL "HI-TECH ENTERPRISES UNIT -1"): this ledger is the account of another unit of the
+    # group in this unit's books. Payments one unit makes for the other go through it (see vouchers.post_account_voucher).
+    inter_unit_company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                           help_text="The other unit this ledger stands for")
 
     class Meta:
         ordering = ["name"]
@@ -71,7 +75,11 @@ class LedgerAccount(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["company", "system_key"], condition=~models.Q(system_key=""), name="uniq_system_ledger"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["company", "inter_unit_company"], condition=models.Q(inter_unit_company__isnull=False),
+                name="uniq_inter_unit_ledger",
+            ),
         ]
 
     def __str__(self):
@@ -87,6 +95,35 @@ class LedgerAccount(models.Model):
             lines = lines.filter(voucher__date__lte=upto)
         totals = lines.aggregate(dr=Sum("debit"), cr=Sum("credit"))
         return self.opening_balance + (totals["dr"] or Decimal(0)) - (totals["cr"] or Decimal(0))
+
+
+class TdsSection(models.Model):
+    """Income-tax section TDS is deducted under (legacy: one TDS ledger per section, e.g. DT01T001 'TDS PAYABLE 94C',
+    and the rates of MASTER_TAXRATE). The deduction is credited to the section's own ledger."""
+
+    class Deductee(models.TextChoices):
+        COMPANY = "C", "Company"
+        OTHER = "N", "Individual / firm / other"
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    code = models.CharField(max_length=10, help_text="E.g. 194C")
+    name = models.CharField(max_length=100)
+    rate_company = models.DecimalField(max_digits=6, decimal_places=3, default=0, help_text="Rate % when the deductee is a company")
+    rate_other = models.DecimalField(max_digits=6, decimal_places=3, default=0, help_text="Rate % for individuals, firms and others")
+    threshold = models.DecimalField(max_digits=16, decimal_places=2, default=0,
+                                    help_text="Yearly amount above which TDS applies (reference only)")
+    ledger = models.ForeignKey(LedgerAccount, on_delete=models.PROTECT, related_name="+", help_text="TDS payable ledger of this section")
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def rate_for(self, deductee):
+        return self.rate_company if deductee == self.Deductee.COMPANY else self.rate_other
 
 
 class Voucher(models.Model):
@@ -213,6 +250,9 @@ class AccountVoucher(models.Model):
     posted_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.CharField(max_length=200, blank=True)
+    # Inter-unit settlement: a journal made in another unit when this unit's voucher pays or receives for it. It is
+    # posted and cancelled together with the voucher it mirrors.
+    mirror_of = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="mirrors")
 
     class Meta:
         ordering = ["-date", "-id"]
@@ -241,6 +281,10 @@ class AccountVoucherLine(models.Model):
                                  help_text="For a party that is both customer and supplier")
     on_account_item = models.ForeignKey(OpenItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
                                         help_text="Advance / on-account balance this line created")
+    # Paid or received for another unit of the group (legacy: Unit-1 bank vouchers pushed into this unit's books).
+    # The account is then a ledger of that unit; this unit books the amount to its inter-unit ledger for that unit.
+    for_company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                    help_text="Unit whose party this line pays or receives for; empty = this unit")
 
     class Meta:
         ordering = ["line_no"]

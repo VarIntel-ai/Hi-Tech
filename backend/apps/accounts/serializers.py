@@ -17,6 +17,7 @@ from .models import (
     Allocation,
     LedgerAccount,
     OpenItem,
+    TdsSection,
     Voucher,
     VoucherLine,
 )
@@ -33,11 +34,31 @@ class AccountGroupSerializer(CompanyScopedSerializer):
 
 class LedgerAccountSerializer(CompanyScopedSerializer):
     group_name = serializers.CharField(source="group.name", read_only=True)
+    nature = serializers.CharField(source="group.nature", read_only=True)
 
     class Meta:
         model = LedgerAccount
-        fields = ["id", "code", "name", "group", "group_name", "system_key", "opening_balance", "is_active"]
-        read_only_fields = ["system_key"]
+        fields = ["id", "code", "name", "group", "group_name", "nature", "system_key", "opening_balance", "is_active",
+                  "inter_unit_company"]
+        read_only_fields = ["system_key", "inter_unit_company"]
+
+
+class TdsSectionSerializer(CompanyScopedSerializer):
+    ledger_name = serializers.CharField(source="ledger.name", read_only=True)
+
+    class Meta:
+        model = TdsSection
+        fields = ["id", "code", "name", "rate_company", "rate_other", "threshold", "ledger", "ledger_name", "is_active"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        ledger = attrs.get("ledger")
+        if ledger is not None and ledger.company_id != self.context["company"].pk:
+            raise serializers.ValidationError({"ledger": "This ledger belongs to another unit."})
+        for f in ("rate_company", "rate_other"):
+            if attrs.get(f) is not None and not (0 <= attrs[f] <= 100):
+                raise serializers.ValidationError({f: "Give a rate between 0 and 100."})
+        return attrs
 
 
 class VoucherLineSerializer(serializers.ModelSerializer):
@@ -91,13 +112,14 @@ class AccountVoucherLineSerializer(serializers.ModelSerializer):
     party = serializers.SerializerMethodField()
     party_type = serializers.SerializerMethodField()
     on_account_amount = serializers.SerializerMethodField()
+    for_company_code = serializers.CharField(source="for_company.code", read_only=True, default="")
 
     class Meta:
         model = AccountVoucherLine
         fields = ["id", "line_no", "account", "account_code", "account_name", "party", "party_type", "debit", "credit",
-                  "narration", "bill_side", "allocations", "on_account_amount"]
+                  "narration", "bill_side", "allocations", "on_account_amount", "for_company", "for_company_code"]
         read_only_fields = ["id", "line_no"]
-        extra_kwargs = {"narration": {"required": False}, "bill_side": {"required": False}}
+        extra_kwargs = {"narration": {"required": False}, "bill_side": {"required": False}, "for_company": {"required": False}}
 
     def get_party(self, obj):
         p = voucher_services.party_of(obj.account)
@@ -122,13 +144,21 @@ class AccountVoucherSerializer(CompanyScopedSerializer):
     amount = serializers.SerializerMethodField()
     book_amount = serializers.SerializerMethodField()
     gl_lines = serializers.SerializerMethodField()
+    mirror_of_number = serializers.CharField(source="mirror_of.number", read_only=True, default="")
+    mirror_of_unit = serializers.CharField(source="mirror_of.company.code", read_only=True, default="")
+    mirrors = serializers.SerializerMethodField()
 
     class Meta:
         model = AccountVoucher
         fields = ["id", "series", "series_code", "kind", "kind_display", "number", "date", "book", "book_name", "mode",
                   "cheque_no", "cheque_date", "utr_no", "is_pdc", "narration", "cleared_on", "status", "status_display",
-                  "voucher_type", "amount", "book_amount", "gl_lines", "posted_at", "cancelled_at", "cancel_reason", "lines", "created_at"]
-        read_only_fields = ["number", "cleared_on", "status", "posted_at", "cancelled_at", "cancel_reason"]
+                  "voucher_type", "amount", "book_amount", "gl_lines", "posted_at", "cancelled_at", "cancel_reason", "lines", "created_at",
+                  "mirror_of", "mirror_of_number", "mirror_of_unit", "mirrors"]
+        read_only_fields = ["number", "cleared_on", "status", "posted_at", "cancelled_at", "cancel_reason", "mirror_of"]
+
+    def get_mirrors(self, obj):
+        return [{"id": m.pk, "unit": m.company.code, "number": m.number, "status": m.status}
+                for m in obj.mirrors.select_related("company")]
 
     def get_amount(self, obj):
         return str(max(sum((l.debit for l in obj.lines.all()), Decimal(0)), sum((l.credit for l in obj.lines.all()), Decimal(0))))
@@ -157,11 +187,25 @@ class AccountVoucherSerializer(CompanyScopedSerializer):
             raise serializers.ValidationError({"series": f"Choose a {voucher_services.DOC_TYPE[kind].label.lower()} series."})
         if kind == AccountVoucher.Kind.JOURNAL:
             attrs["book"] = None
+        units = None
         for line in attrs.get("lines", []):
-            if line["account"].company_id != company.pk:
+            unit = line.get("for_company")
+            if unit is not None and unit.pk == company.pk:
+                line["for_company"] = unit = None
+            if unit is not None:
+                # Paying / receiving for another unit of the group: the user must be allowed to work in it too.
+                if units is None:
+                    from apps.core.context import user_companies
+
+                    request = self.context.get("request")
+                    units = set(user_companies(request.user).values_list("pk", flat=True)) if request else set()
+                if unit.pk not in units:
+                    raise serializers.ValidationError({"lines": f"You do not have access to unit {unit.code}."})
+            owner = unit or company
+            if line["account"].company_id != owner.pk:
                 raise serializers.ValidationError({"lines": "An account belongs to another company."})
             for a in line.get("allocations", []):
-                if a["open_item"].company_id != company.pk:
+                if a["open_item"].company_id != owner.pk:
                     raise serializers.ValidationError({"lines": "A bill belongs to another company."})
         return attrs
 

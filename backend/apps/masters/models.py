@@ -350,6 +350,13 @@ class Party(CompanyModel):
     bank_name = models.CharField(max_length=100, blank=True)
     bank_branch = models.CharField(max_length=100, blank=True)
     bank_ifsc = models.CharField(max_length=11, blank=True, validators=[validate_ifsc])
+    # TDS profile (legacy ACMAS.TDS_YN / SEC_CODE / TDS_RATE / DED_CODE / TDS_AC): defaults the TDS on this supplier's bills.
+    tds_applicable = models.BooleanField(default=False, help_text="Deduct TDS on this supplier's bills")
+    tds_section = models.ForeignKey("accounts.TdsSection", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    tds_rate = models.DecimalField(max_digits=6, decimal_places=3, null=True, blank=True,
+                                   help_text="Blank = the section's rate for the deductee type (e.g. lower-deduction certificate)")
+    tds_deductee = models.CharField(max_length=1, choices=[("C", "Company"), ("N", "Individual / firm / other")], blank=True,
+                                    help_text="Blank = from the PAN (4th letter C = company)")
     approval_status = models.CharField(max_length=1, choices=Approval.choices, default=Approval.APPROVED)
     registration_no = models.CharField(max_length=30, blank=True, help_text="Supplier registration no. given on approval")
     approved_items = models.TextField(blank=True, help_text="Items approved from this supplier")
@@ -363,6 +370,19 @@ class Party(CompanyModel):
         unique_together = [("company", "code")]
         verbose_name_plural = "parties"
         permissions = [("approve_party", "Can approve, reject or block suppliers")]
+
+    @property
+    def deductee_type(self):
+        if self.tds_deductee:
+            return self.tds_deductee
+        return "C" if len(self.pan or "") == 10 and self.pan[3].upper() == "C" else "N"
+
+    def default_tds(self):
+        """(section, rate) for a new bill of this supplier, or (None, 0) when no TDS is deducted."""
+        if not self.tds_applicable or self.tds_section_id is None:
+            return None, 0
+        rate = self.tds_rate if self.tds_rate is not None else self.tds_section.rate_for(self.deductee_type)
+        return self.tds_section, rate
 
     @property
     def is_supplier(self):
@@ -383,6 +403,10 @@ class Party(CompanyModel):
             raise ValidationError({"pan": "PAN does not match the GSTIN (characters 3 to 12)."})
         if self.msme and not self.udyam_no:
             raise ValidationError({"udyam_no": "Give the Udyam registration number for an MSME supplier."})
+        if self.tds_applicable and not self.tds_section_id:
+            raise ValidationError({"tds_section": "Pick the TDS section to deduct under."})
+        if self.tds_section_id and self.company_id and self.tds_section.company_id != self.company_id:
+            raise ValidationError({"tds_section": "This TDS section belongs to another unit."})
         if self.organisation_type == self.OrganisationType.OTHER and not self.organisation_other:
             raise ValidationError({"organisation_other": "Say what kind of organisation it is."})
 

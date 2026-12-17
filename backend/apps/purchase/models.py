@@ -281,7 +281,16 @@ class BillStatus(models.TextChoices):
 
 
 class PurchaseBill(Amounts):
-    """Supplier's invoice, passed against material receipts (legacy Purchase Bill Entry (GST))."""
+    """Supplier's invoice, passed against material receipts (legacy Purchase Bill Entry (GST)).
+
+    Legacy MBMAS.MB_TYPE: M = material bill against receipts, R = service / expense bill (72% of High Tech's bills).
+    Service and expense bills have no receipts; each line names its ledger (MBDATA.SAC_CODE) and its own GST rate.
+    """
+
+    class BillType(models.TextChoices):
+        MATERIAL = "M", "Material (against receipts)"
+        SERVICE = "S", "Service"
+        EXPENSE = "E", "Expense / fixed asset"
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
@@ -298,6 +307,12 @@ class PurchaseBill(Amounts):
     vehicle_no = models.CharField(max_length=15, blank=True)
     eway_bill_no = models.CharField(max_length=12, blank=True)
     itc_eligible = models.BooleanField(default=True, help_text="Claim input tax credit (legacy GST MODVAT)")
+    bill_type = models.CharField(max_length=1, choices=BillType.choices, default=BillType.MATERIAL)
+    non_gst = models.BooleanField(default=False, help_text="Non-GST supply: no GST on the bill (GSTR-3B table 5, legacy IS_NONGST)")
+    purchase_account = models.ForeignKey(
+        "accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Ledger for lines that name none (legacy PAC_CODE); empty = Purchase within state / inter-state")
+    tds_section = models.ForeignKey("accounts.TdsSection", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     packing_forwarding = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     freight = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     insurance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -351,6 +366,10 @@ class PurchaseBillLine(LineAmounts):
     )
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     description = models.CharField(max_length=300, blank=True)
+    account = models.ForeignKey("accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                help_text="Expense / asset / purchase ledger debited (legacy MBDATA.SAC_CODE); empty = the bill's")
+    typed_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,
+                                         help_text="GST % typed on a service / expense line; empty = the item's HSN rate")
 
     class Meta:
         ordering = ["line_no"]

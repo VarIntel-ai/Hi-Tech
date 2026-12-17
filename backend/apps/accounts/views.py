@@ -22,7 +22,8 @@ from apps.masters.models import Party
 from . import reports
 from . import serializers as s
 from . import vouchers as voucher_services
-from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
+from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, TdsSection, Voucher, VoucherLine
+from .setup import ensure_tds_sections
 
 
 class AccountGroupViewSet(CompanyScopedViewSet):
@@ -67,6 +68,18 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
                 }
             )
         return Response({"account": str(account), "opening": str(opening), "closing": str(balance), "rows": rows})
+
+
+class TdsSectionViewSet(CompanyScopedViewSet):
+    """TDS sections (194C, 194J, 194I, 194Q ...) with their rates and payable ledger. Seeded on first use."""
+
+    queryset = TdsSection.objects.select_related("ledger")
+    serializer_class = s.TdsSectionSerializer
+    pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        ensure_tds_sections(self.get_company())
+        return super().list(request, *args, **kwargs)
 
 
 class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -356,6 +369,13 @@ def bank_reco(request):
         raise ValidationError({"book": "Choose a bank account."})
     as_on = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
     return Response({"book": book.name, "as_on": as_on, **reports.bank_reconciliation(book, as_on)})
+
+
+@api_view(["GET"])
+def tds_register(request):
+    require_perm(request, "purchase.view_purchasebill")
+    company, start, end = _period(request)
+    return Response({"from": start, "to": end, **reports.tds_register(company, start, end, request.query_params.get("section") or None)})
 
 
 @api_view(["GET"])

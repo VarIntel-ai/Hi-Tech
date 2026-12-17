@@ -44,7 +44,7 @@ import { MaterialShortage, ProductionPlan } from './screens/production/Planning'
 import { PlanVsActual, ProductionRegister, RejectionAnalysis } from './screens/production/Reports'
 import { WorkOrderEditor, WorkOrderList } from './screens/production/WorkOrders'
 import { PaymentAllocation } from './screens/accounts/Allocation'
-import { BalanceSheet, BankReconciliation, DayBook, LedgerStatement, ProfitLoss, TrialBalance } from './screens/accounts/Books'
+import { BalanceSheet, BankReconciliation, DayBook, LedgerStatement, ProfitLoss, TdsRegister, TrialBalance } from './screens/accounts/Books'
 import { AccountVoucherEditor, AccountVoucherList } from './screens/accounts/Vouchers'
 import { Autopack, PackingExpire } from './screens/despatch/Autopack'
 import { PackingListEditor, PackingListList } from './screens/despatch/PackingLists'
@@ -161,6 +161,7 @@ export default function App() {
         <Route path="accounts/bank-reco" element={<BankReconciliation />} />
         <Route path="accounts/ledger" element={<LedgerStatement />} />
         <Route path="accounts/day-book" element={<DayBook />} />
+        <Route path="accounts/tds-register" element={<TdsRegister />} />
         <Route path="accounts/trial-balance" element={<TrialBalance />} />
         <Route path="accounts/profit-loss" element={<ProfitLoss />} />
         <Route path="accounts/balance-sheet" element={<BalanceSheet />} />

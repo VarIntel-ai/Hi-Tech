@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
@@ -330,11 +331,13 @@ class BillLineSerializer(serializers.ModelSerializer):
     mrn_date = serializers.DateField(source="mrn_line.receipt.date", read_only=True, default=None)
     po_number = serializers.CharField(source="mrn_line.po_line.order.number", read_only=True, default="")
     po_date = serializers.DateField(source="mrn_line.po_line.order.date", read_only=True, default=None)
+    account_name = serializers.CharField(source="account.name", read_only=True, default="")
 
     class Meta:
         model = PurchaseBillLine
         fields = ["id", "line_no", "mrn_line", "mrn_number", "mrn_date", "po_number", "po_date", "item", "item_code",
-                  "item_name", "description", "qty", "rate", "discount_pct", *LINE_COMPUTED]
+                  "item_name", "description", "qty", "rate", "discount_pct", "account", "account_name", "typed_gst_rate",
+                  *LINE_COMPUTED]
         read_only_fields = ["id", "line_no", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}, "item": {"required": False}}
 
@@ -356,12 +359,16 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
     supply_kind = serializers.SerializerMethodField()
     rate_differences = serializers.SerializerMethodField()
     voucher_lines = serializers.SerializerMethodField()
+    bill_type_display = serializers.CharField(source="get_bill_type_display", read_only=True)
+    purchase_account_name = serializers.CharField(source="purchase_account.name", read_only=True, default="")
+    tds_section_code = serializers.CharField(source="tds_section.code", read_only=True, default="")
 
     class Meta:
         model = PurchaseBill
         fields = [
             "id", "series", "series_code", "number", "date", "status", "status_display", "party", "party_code",
-            "party_name", "party_gstin", "supply_kind", "bill_no", "bill_date", "rrgr_no", "rrgr_date", "transporter",
+            "party_name", "party_gstin", "supply_kind", "bill_type", "bill_type_display", "non_gst", "purchase_account",
+            "purchase_account_name", "tds_section", "tds_section_code", "bill_no", "bill_date", "rrgr_no", "rrgr_date", "transporter",
             "vehicle_no", "eway_bill_no", "itc_eligible", "packing_forwarding", "freight", "insurance", "charges_tax",
             "other_add", "other_less", "tcs_amount", "round_off", "tds_rate", "tds_basic", "tds_amount",
             "net_payable", "rate_difference_ok", "rate_differences", "due_date", "remarks", "taxable_value",
@@ -374,7 +381,7 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
         ]
 
     def get_supply_kind(self, obj):
-        return services.supply_kind(obj.company, obj.party)
+        return "NIL" if obj.non_gst else services.supply_kind(obj.company, obj.party)
 
     def get_rate_differences(self, obj):
         return services.rate_differences(obj)
@@ -400,6 +407,28 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
         for field in ("packing_forwarding", "freight", "insurance", "other_add", "other_less", "tcs_amount", "tds_rate", "tds_basic"):
             if attrs.get(field) is not None and attrs[field] < 0:
                 raise serializers.ValidationError({field: "Cannot be negative."})
+        bill_type = attrs.get("bill_type") or (self.instance.bill_type if self.instance else PurchaseBill.BillType.MATERIAL)
+        T = PurchaseBill.BillType
+        section = attrs.get("tds_section", self.instance.tds_section if self.instance else None)
+        if section is not None and section.company_id != company.pk:
+            raise serializers.ValidationError({"tds_section": "This TDS section belongs to another unit."})
+        try:
+            services.check_bill_account(attrs.get("purchase_account"), company, "Purchase ledger")
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({"purchase_account": e.message_dict.get("lines", e.messages)})
+        for n, line in enumerate(lines or [], start=1):
+            if bill_type == T.MATERIAL and line.get("typed_gst_rate") is not None:
+                raise serializers.ValidationError({"lines": f"Line {n}: on a material bill the GST rate comes from the item's HSN code."})
+            if bill_type != T.MATERIAL and line.get("mrn_line") is not None:
+                raise serializers.ValidationError({"lines": f"Line {n}: service and expense bills are not passed against receipts."})
+            if bill_type == T.EXPENSE and line.get("account") is None:
+                raise serializers.ValidationError({"lines": f"Line {n}: pick the expense or asset ledger."})
+            if line.get("typed_gst_rate") is not None and line["typed_gst_rate"] not in services.tax_rates():
+                raise serializers.ValidationError({"lines": f"Line {n}: {line['typed_gst_rate']}% is not a GST rate."})
+            try:
+                services.check_bill_account(line.get("account"), company, f"Line {n}")
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({"lines": e.message_dict.get("lines", e.messages)})
         for line in lines or []:
             mrn = line.get("mrn_line")
             if mrn is not None:
@@ -422,6 +451,11 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
         fy = _fy(validated["company"], validated["date"])
         validated["series"] = _check_series(validated["series"], DocType.PURCHASE_BILL, fy)
         validated["financial_year"] = fy
+        if "tds_section" not in self.initial_data and not validated.get("tds_rate"):
+            # The supplier's TDS profile fills in the section and rate (legacy ACMAS TDS_YN / SEC_CODE / TDS_RATE).
+            section, rate = validated["party"].default_tds()
+            if section is not None:
+                validated["tds_section"], validated["tds_rate"] = section, rate
         bill = PurchaseBill.objects.create(**validated)
         _save_bill_lines(bill, lines)
         services.recalculate_bill(bill)
@@ -642,6 +676,28 @@ class PurchaseReturnSerializer(CompanyScopedSerializer):
         lines = attrs.get("lines")
         if lines is not None and not lines:
             raise serializers.ValidationError({"lines": "Add at least one item."})
+        bill_type = attrs.get("bill_type") or (self.instance.bill_type if self.instance else PurchaseBill.BillType.MATERIAL)
+        T = PurchaseBill.BillType
+        section = attrs.get("tds_section", self.instance.tds_section if self.instance else None)
+        if section is not None and section.company_id != company.pk:
+            raise serializers.ValidationError({"tds_section": "This TDS section belongs to another unit."})
+        try:
+            services.check_bill_account(attrs.get("purchase_account"), company, "Purchase ledger")
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({"purchase_account": e.message_dict.get("lines", e.messages)})
+        for n, line in enumerate(lines or [], start=1):
+            if bill_type == T.MATERIAL and line.get("typed_gst_rate") is not None:
+                raise serializers.ValidationError({"lines": f"Line {n}: on a material bill the GST rate comes from the item's HSN code."})
+            if bill_type != T.MATERIAL and line.get("mrn_line") is not None:
+                raise serializers.ValidationError({"lines": f"Line {n}: service and expense bills are not passed against receipts."})
+            if bill_type == T.EXPENSE and line.get("account") is None:
+                raise serializers.ValidationError({"lines": f"Line {n}: pick the expense or asset ledger."})
+            if line.get("typed_gst_rate") is not None and line["typed_gst_rate"] not in services.tax_rates():
+                raise serializers.ValidationError({"lines": f"Line {n}: {line['typed_gst_rate']}% is not a GST rate."})
+            try:
+                services.check_bill_account(line.get("account"), company, f"Line {n}")
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({"lines": e.message_dict.get("lines", e.messages)})
         for line in lines or []:
             mrn = line.get("mrn_line")
             if mrn is not None:

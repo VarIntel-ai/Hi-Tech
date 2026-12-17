@@ -264,6 +264,7 @@ class CalcLine(serializers.Serializer):
     rate = serializers.DecimalField(max_digits=14, decimal_places=4, default=Decimal(0))
     discount_pct = serializers.DecimalField(max_digits=5, decimal_places=2, default=Decimal(0))
     line_type = serializers.CharField(required=False, allow_blank=True, default="G")
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True, default=None)
 
 
 class CalcInput(serializers.Serializer):
@@ -279,6 +280,7 @@ class CalcInput(serializers.Serializer):
     round_off = serializers.DecimalField(max_digits=6, decimal_places=2, default=Decimal(0))
     tds_rate = serializers.DecimalField(max_digits=5, decimal_places=3, default=Decimal(0))
     tds_basic = serializers.DecimalField(max_digits=16, decimal_places=2, default=Decimal(0))
+    non_gst = serializers.BooleanField(default=False)
 
 
 @api_view(["POST"])
@@ -298,7 +300,7 @@ def calculate(request):
             raise ValidationError({"lines": "Unknown item."})
         lines.append({**line, "item": items[line["item"]]})
     charges = d["packing_forwarding"] + d["freight"] + d["insurance"]
-    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges)
+    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges, non_gst=d["non_gst"])
     extra = services.bill_totals(d, totals)
     return Response({
         "supply_kind": kind,

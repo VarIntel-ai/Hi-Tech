@@ -37,6 +37,8 @@ class LicenceMiddleware:
 
             if licence()["state"] == "read_only":
                 user = _user(request)
-                if user is None or not user.is_superuser:
+                from .usernames import is_platform_admin
+
+                if not is_platform_admin(user):
                     return JsonResponse({"detail": MESSAGE, "code": "licence_read_only"}, status=403)
         return self.get_response(request)

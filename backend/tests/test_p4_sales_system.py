@@ -8,6 +8,7 @@ import tempfile
 from datetime import date, timedelta
 from decimal import Decimal as D
 from io import StringIO
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -415,6 +416,7 @@ class AuthorisationTests(TestCase):
 
 
 # --- SYS-09 ---------------------------------------------------------------------------------------------------------
+@mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "admin"})  # the seeded superuser stands for Varintel here
 class LicenceTests(TestCase):
     @classmethod
     def setUpTestData(cls):

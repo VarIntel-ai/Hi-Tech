@@ -235,3 +235,46 @@ class OrganisationTests(TestCase):
         with fence.working_for(cached) as current:
             self.assertFalse(current.is_active)
         self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="other.localhost").status_code, 403)
+
+    # ------------------------------------------------------------------ second review, round 2 (Codex)
+
+    def test_django_admin_needs_a_named_platform_admin_even_at_the_first_address(self):
+        from unittest import mock
+
+        from django.test import RequestFactory
+
+        from django.contrib import admin
+
+        request = RequestFactory().get("/admin/")
+        request.user = self.admin
+        self.assertTrue(self.admin.is_superuser and self.admin.is_staff)
+        self.assertFalse(admin.site.has_permission(request))
+        with mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "admin"}):
+            self.assertTrue(admin.site.has_permission(request))
+
+    def test_only_a_named_platform_admin_changes_the_plan(self):
+        from unittest import mock
+
+        token = Token.objects.get_or_create(user=self.admin)[0].key
+        auth = {"HTTP_HOST": "hitech.localhost", "HTTP_AUTHORIZATION": f"Token {token}", "HTTP_X_COMPANY": str(self.ht1.pk)}
+        r = self.client.put("/api/companies/limits/", {"max_users": 50}, content_type="application/json", **auth)
+        self.assertEqual(r.status_code, 403, r.content)
+        with mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "admin"}):
+            r = self.client.put("/api/companies/limits/", {"max_users": 50}, content_type="application/json", **auth)
+            self.assertEqual(r.status_code, 200, r.content)
+
+    def test_changes_at_the_platform_address_wait_while_an_organisation_moves(self):
+        from unittest import mock
+
+        from django.db import connections
+
+        from apps.core import fence
+
+        mover = connections.create_connection("default")
+        try:
+            with mover.cursor() as c:
+                c.execute("SELECT pg_advisory_lock(%s, %s)", [fence.SPACE, self.other.pk])
+            with mock.patch.dict("os.environ", {"PLATFORM_HOSTS": "admin.localhost"}):
+                self.assertEqual(self.client.post("/admin/login/", {}, HTTP_HOST="admin.localhost").status_code, 503)
+        finally:
+            mover.close()

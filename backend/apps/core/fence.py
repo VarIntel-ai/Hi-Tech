@@ -19,13 +19,13 @@ class Moving(Exception):
     """The organisation is being moved right now."""
 
 
-def _lock_and_state(cursor, org_id):
-    """One query: the shared lock, and what the control database says about the organisation now."""
-    cursor.execute("SELECT pg_try_advisory_lock_shared(%s, %s), o.id, o.is_active, o.database, d.id, d.updated_at "
-                   "FROM (SELECT 1) one LEFT JOIN core_organisation o ON o.id = %s "
-                   "LEFT JOIN core_orgdatabase d ON d.organisation_id = o.id", [SPACE, org_id, org_id])
-    got, found, *state = cursor.fetchone()
-    return got, (state if found is not None else None)
+def _state(cursor, org_id):
+    """What the control database says about the organisation now. Its own statement, run once the lock is held: a
+    statement's snapshot is taken when it starts, so reading this in the locking statement could see the state
+    from just before a move committed and let go."""
+    cursor.execute("SELECT o.is_active, o.database, d.id, d.updated_at FROM core_organisation o "
+                   "LEFT JOIN core_orgdatabase d ON d.organisation_id = o.id WHERE o.id = %s", [org_id])
+    return cursor.fetchone()
 
 
 def _fresh(org, state):
@@ -54,11 +54,11 @@ def working_for(org):
     conn = connections["default"]
     conn.ensure_connection()
     with conn.cursor() as c:
-        got, state = _lock_and_state(c, org.pk)
-        if not got:
+        c.execute("SELECT pg_try_advisory_lock_shared(%s, %s)", [SPACE, org.pk])
+        if not c.fetchone()[0]:
             raise Moving(org.name)
         try:
-            current = _fresh(org, state)
+            current = _fresh(org, _state(c, org.pk))
         except Exception:
             c.execute("SELECT pg_advisory_unlock_shared(%s, %s)", [SPACE, org.pk])
             raise
@@ -93,3 +93,34 @@ def moving(org, wait):
     finally:
         with conn.cursor() as c:
             c.execute("SELECT pg_advisory_unlock(%s, %s)", [SPACE, org.pk])
+
+
+@contextmanager
+def working_for_all():
+    """For a change made at the platform addresses (Django admin), which may touch any organisation's rows: holds
+    every organisation's shared lock, so none is being moved meanwhile. Raises Moving if one is."""
+    conn = connections["default"]
+    conn.ensure_connection()
+    with conn.cursor() as c:
+        c.execute("SELECT id FROM core_organisation ORDER BY id")
+        ids = [r[0] for r in c.fetchall()]
+        held = []
+        try:
+            for pk in ids:
+                c.execute("SELECT pg_try_advisory_lock_shared(%s, %s)", [SPACE, pk])
+                if not c.fetchone()[0]:
+                    raise Moving(f"organisation {pk}")
+                held.append(pk)
+        except Exception:
+            for pk in held:
+                c.execute("SELECT pg_advisory_unlock_shared(%s, %s)", [SPACE, pk])
+            raise
+    try:
+        yield
+    finally:
+        try:
+            with conn.cursor() as c:
+                for pk in held:
+                    c.execute("SELECT pg_advisory_unlock_shared(%s, %s)", [SPACE, pk])
+        except Exception:  # noqa: BLE001 - closing the session releases them
+            conn.close()

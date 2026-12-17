@@ -65,9 +65,17 @@ class Command(BaseCommand):
             raise CommandError(f"No organisation '{o['roles_from']}' to copy roles from.")
         roles = []
         if source is not None:
-            # Read the source's roles before switching to the new organisation (and maybe its own database).
-            for group in Group.objects.using("default").filter(org_role__organisation=source).prefetch_related("permissions"):
-                roles.append((group.display_name, [(p.content_type.app_label, p.codename) for p in group.permissions.all()]))
+            # Read the source's roles before switching to the new organisation: from where it lives now (its own
+            # database, after a move), holding its lock so a move can't change that meanwhile.
+            from apps.core import fence
+
+            source = Organisation.objects.using("default").select_related("own_database").get(pk=source.pk)
+            with fence.working_for(source) as now, use_org(now):
+                for group in Group.objects.filter(org_role__organisation=now).prefetch_related("permissions__content_type"):
+                    roles.append((group.display_name, [(p.content_type.app_label, p.codename) for p in group.permissions.all()]))
+            if o["admin_role"] not in {name for name, _ in roles}:
+                raise CommandError(f"{source.name} has no role '{o['admin_role']}' to give the new administrator "
+                                   "(--admin-role, --roles-from). Nothing was made.")
 
         with transaction.atomic(using="default"):
             org = Organisation.objects.using("default").create(

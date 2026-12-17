@@ -168,9 +168,18 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                 names = [col.name for col in s.description]
                 fix = special.get(table, {})
                 index = {n: i for i, n in enumerate(names)}
+                if table in shared_people and table != User._meta.db_table:
+                    # The users' links (roles, rights, sign-in token) are made exactly as in the source: any the
+                    # target still has from before (a platform admin kept there) go first.
+                    d.execute(f"DELETE FROM {_q(table)} WHERE user_id = ANY(%s)", [list(users)])
+                conflict = ""
+                if table == User._meta.db_table:
+                    # Same id and name (checked above) is the same person: take the source's current details, so a
+                    # password or switch-off changed since the earlier move is not undone.
+                    conflict = " ON CONFLICT (id) DO UPDATE SET " + ", ".join(
+                        f"{_q(n)} = EXCLUDED.{_q(n)}" for n in names if n != "id")
                 sql = (f"INSERT INTO {_q(table)} ({', '.join(_q(n) for n in names)}) "
-                       f"VALUES ({', '.join(['%s'] * len(names))})"
-                       + (" ON CONFLICT DO NOTHING" if table in shared_people else ""))
+                       f"VALUES ({', '.join(['%s'] * len(names))})" + conflict)
                 total = 0
                 while True:
                     batch = s.fetchmany(2000)
@@ -204,7 +213,7 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
             for table, where, params in steps:  # same number of rows on both sides
                 d.execute(f"SELECT count(*) FROM {_q(table)} WHERE {where}", params)
                 found = d.fetchone()[0]
-                if found < counts[table] or (found != counts[table] and table not in shared_people):
+                if found != counts[table]:
                     raise MoveError(f"{table}: {counts[table]} rows read but a different number in the target.")
     log(f"Copied {sum(counts.values())} rows in {sum(1 for v in counts.values() if v)} tables.")
     return counts

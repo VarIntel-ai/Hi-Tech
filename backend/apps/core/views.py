@@ -154,7 +154,9 @@ class CompanyViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.
         from .models import PlatformLimits
 
         if request.method == "PUT":
-            if not request.user.is_superuser:
+            from .usernames import is_platform_admin
+
+            if not is_platform_admin(request.user):
                 raise PermissionDenied("Only Varintel can change the plan's limits.")
             limits = PlatformLimits.get()
             before = audit.snapshot(limits) if limits.pk else {}

@@ -104,8 +104,17 @@ class TenantMiddleware:
 
                 logout(request)
                 return JsonResponse({"detail": "Only Varintel's platform admins work at this address."}, status=403)
-            with platform():
-                return self.get_response(request)
+            if request.method in ("GET", "HEAD", "OPTIONS"):
+                with platform():
+                    return self.get_response(request)
+            from . import fence
+
+            try:
+                with fence.working_for_all(), platform():  # a change: not while any organisation is being moved
+                    return self.get_response(request)
+            except fence.Moving:
+                return JsonResponse({"detail": "An organisation is being moved. Try again in a minute."}, status=503,
+                                    headers={"Retry-After": "30"})
         org = org_for_host(host)
         if org is None:
             return JsonResponse({"detail": "No organisation works at this address."}, status=404)

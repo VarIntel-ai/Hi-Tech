@@ -18,6 +18,25 @@ interface Props {
   party?: number | null
   date?: string
   showCustomerCode?: boolean
+  /** Bill lines: pieces per box, boxes and the box breakdown (CMC AVG_QTY, T_CASE, P_SIZE1/P_SIZE2). */
+  showBoxes?: boolean
+}
+
+const num = (v: number) => String(Number(v.toFixed(3)))
+
+/** Boxes for qty at pieces per box, as CMC counts them: ceil(qty / per box). */
+export function boxesFor(qty: string | number | undefined, perBox: string | number | undefined) {
+  const q = Number(qty || 0), p = Number(perBox || 0)
+  return p > 0 && q > 0 ? Math.ceil(q / p - 1e-9) : 0
+}
+
+/** CMC's box breakdown: "<per box> X <full boxes>", then the odd box "<rest> X 1" (e.g. 300 X 4 + 61 X 1). */
+export function breakdownText(qty: string | number | undefined, perBox: string | number | undefined) {
+  const q = Number(qty || 0), p = Number(perBox || 0)
+  if (!(p > 0 && q > 0)) return ''
+  const full = Math.floor(q / p + 1e-9)
+  const rest = Number((q - p * full).toFixed(3))
+  return [full ? `${num(p)} X ${full}` : '', rest > 0 ? `${num(rest)} X 1` : ''].filter(Boolean).join(' + ')
 }
 
 let seq = 0
@@ -37,7 +56,7 @@ function ReadBox({ children, className, align, strong, label }: { children: Reac
   )
 }
 
-export function LinesGrid({ lines, onChange, readOnly, computed, party, date, showCustomerCode }: Props) {
+export function LinesGrid({ lines, onChange, readOnly, computed, party, date, showCustomerCode, showBoxes }: Props) {
   // Always the newest rows, so an answer that arrives late never rebuilds the grid from an old copy.
   const latest = useRef(lines)
   latest.current = lines
@@ -46,6 +65,11 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
     onChange(next)
   }
   const set = (i: number, patch: Partial<DocLine>) => emit(latest.current.map((l, j) => (j === i ? { ...l, ...patch } : l)))
+  /** A new quantity or pieces per box counts the boxes again (they can still be typed over). */
+  const setCount = (i: number, patch: Partial<DocLine>) => {
+    const l = { ...latest.current[i], ...patch }
+    set(i, Number(l.pack_qty) > 0 ? { ...patch, packets: boxesFor(l.qty, l.pack_qty) } : patch)
+  }
 
   async function pickItem(i: number, id: number | null, record: Item | null) {
     if (!id || !record) {
@@ -53,7 +77,8 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
       return
     }
     const key = rowKey(latest.current[i], i)
-    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null })
+    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null,
+      ...(showBoxes ? { pack_qty: record.pack_qty, packets: boxesFor(latest.current[i].qty, record.pack_qty), box_breakdown: '' } : {}) })
     if (!party) return
     try {
       const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(
@@ -78,6 +103,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
             <col style={{ width: '9%' }} />
             <col style={{ width: '8.5%' }} />
             <col style={{ width: '5.5%' }} />
+            {showBoxes && <><col style={{ width: '5%' }} /><col style={{ width: '4%' }} /><col style={{ width: '8.5%' }} /></>}
             <col style={{ width: '11.5%' }} />
             <col style={{ width: '8.5%' }} />
             <col style={{ width: '7%' }} />
@@ -93,6 +119,11 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
             <Th align="right">Qty</Th>
             <Th align="right">Rate</Th>
             <Th align="right">Disc. %</Th>
+            {showBoxes && <>
+              <Th align="right" title="Pieces per box (from the order or the item's standard pack)">Per box</Th>
+              <Th align="right">Boxes</Th>
+              <Th title="Printed on the bill; leave empty to work it out from qty and pieces per box">Box breakdown</Th>
+            </>}
             <Th className={cn(!readOnly && 'calc-start')}>HSN · GST</Th>
             <Th align="right">Taxable</Th>
             <Th align="right">Tax</Th>
@@ -133,7 +164,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
                   <Td>{readOnly ? line.customer_item_code : <TextInput size="xsmall" aria-label="Customer part no." value={line.customer_item_code ?? ''} onChange={(v) => set(i, { customer_item_code: v })} />}</Td>
                 )}
                 <Td align="right">
-                  {readOnly ? <>{fmtQty(line.qty)}{line.uqc && <span className="ml-1 text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span>}</> : <TextInput size="xsmall" align="right" className="w-full" placeholder="0" aria-label="Quantity" type="number" step="any" value={line.qty} onChange={(v) => set(i, { qty: v })}
+                  {readOnly ? <>{fmtQty(line.qty)}{line.uqc && <span className="ml-1 text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span>}</> : <TextInput size="xsmall" align="right" className="w-full" placeholder="0" aria-label="Quantity" type="number" step="any" value={line.qty} onChange={(v) => (showBoxes ? setCount(i, { qty: v }) : set(i, { qty: v }))}
                     suffix={line.uqc ? <span className="text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span> : undefined} />}
                 </Td>
                 <Td align="right">
@@ -143,6 +174,22 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
                 <Td align="right">
                   {readOnly ? Number(line.discount_pct) : <TextInput size="xsmall" align="right" className="w-full" aria-label="Discount percent" type="number" step="any" value={line.discount_pct} onChange={(v) => set(i, { discount_pct: v })} />}
                 </Td>
+                {showBoxes && (readOnly ? (
+                  <>
+                    <Td align="right" muted>{Number(line.pack_qty) ? fmtQty(line.pack_qty!) : ''}</Td>
+                    <Td align="right">{line.packets || ''}</Td>
+                    <Td muted className="whitespace-nowrap text-paragraph-xs">{line.breakdown ?? (line.box_breakdown || breakdownText(line.qty, line.pack_qty))}</Td>
+                  </>
+                ) : (
+                  <>
+                    <Td><TextInput size="xsmall" align="right" className="w-full" aria-label="Pieces per box" type="number" step="any" min={0} placeholder="0"
+                      value={Number(line.pack_qty) ? line.pack_qty : ''} onChange={(v) => setCount(i, { pack_qty: v || '0' })} /></Td>
+                    <Td><TextInput size="xsmall" align="right" className="w-full" aria-label="Boxes" type="number" min={0} step={1} placeholder="0"
+                      value={line.packets ? String(line.packets) : ''} onChange={(v) => set(i, { packets: Math.max(0, Math.round(Number(v) || 0)) })} /></Td>
+                    <Td><TextInput size="xsmall" className="w-full" aria-label="Box breakdown" maxLength={60}
+                      placeholder={breakdownText(line.qty, line.pack_qty)} value={line.box_breakdown ?? ''} onChange={(v) => set(i, { box_breakdown: v })} /></Td>
+                  </>
+                ))}
                 {readOnly ? (
                   <>
                     <Td muted>{c.hsn_code}{c.gst_rate != null ? ` · ${Number(c.gst_rate)}%` : ''}</Td>
@@ -172,7 +219,12 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
             <tr className="lines-total text-label-sm text-text-strong-950">
               <td colSpan={showCustomerCode ? 3 : 2} className="px-3 py-2 text-text-sub-600">Total</td>
               <td className="px-3 py-2 text-right tabular-nums">{fmtQty(lines.reduce((s, l) => s + (l.item ? Number(l.qty || 0) : 0), 0))}</td>
+              {/* Rate, discount and HSN; with boxes: rate, discount, per box, then the boxes total, breakdown and HSN. */}
               <td colSpan={3} />
+              {showBoxes && <>
+                <td className="px-3 py-2 text-right tabular-nums">{lines.reduce((s, l) => s + (l.item ? Number(l.packets || 0) : 0), 0) || ''}</td>
+                <td colSpan={2} />
+              </>}
               <td className="px-3 py-2 text-right tabular-nums">{money(computed.reduce((s, c) => s + Number(c.taxable_value ?? 0), 0))}</td>
               <td className="px-3 py-2 text-right tabular-nums">
                 {money(computed.reduce((s, c) => s + ['cgst_amount', 'sgst_amount', 'igst_amount', 'cess_amount'].reduce((t, k) => t + Number((c as any)[k] ?? 0), 0), 0))}

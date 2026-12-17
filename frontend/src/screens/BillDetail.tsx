@@ -144,7 +144,7 @@ export function BillDetail({ invoice, onShowForm, onOpened }: { invoice: SalesIn
 
       <Card title={`Items · ${invoice.lines.length}`} icon={RiShoppingCart2Line} bodyClassName="p-2">
         <Table>
-          <thead><tr><Th>#</Th><Th>Item</Th><Th>HSN</Th><Th align="right">Qty</Th><Th align="right">Rate (₹)</Th><Th align="right">Taxable (₹)</Th><Th align="right">GST (₹)</Th><Th align="right">Total (₹)</Th></tr></thead>
+          <thead><tr><Th>#</Th><Th>Item</Th><Th>HSN</Th><Th align="right">Qty</Th><Th align="right">Boxes</Th><Th align="right">Rate (₹)</Th><Th align="right">Taxable (₹)</Th><Th align="right">GST (₹)</Th><Th align="right">Total (₹)</Th></tr></thead>
           <tbody>
             {invoice.lines.map((l, i) => (
               <Tr key={l.id ?? i}>
@@ -153,6 +153,8 @@ export function BillDetail({ invoice, onShowForm, onOpened }: { invoice: SalesIn
                   {l.customer_item_code && <span className="block text-paragraph-xs text-text-sub-600">Part {l.customer_item_code}</span>}</Td>
                 <Td muted className="font-mono">{l.hsn_code}</Td>
                 <Td align="right" className="whitespace-nowrap tabular-nums">{qty(l.qty)} <span className="text-paragraph-xs text-text-soft-400">{l.uqc}</span></Td>
+                <Td align="right" className="whitespace-nowrap tabular-nums">{l.packets || ''}
+                  {l.breakdown && <span className="block text-paragraph-xs text-text-sub-600">{l.breakdown}</span>}</Td>
                 <Td align="right" className="tabular-nums">{money(l.rate)}</Td>
                 <Td align="right" className="tabular-nums">{money(l.taxable_value ?? 0)}</Td>
                 <Td align="right" className="whitespace-nowrap tabular-nums">{money(Number(l.cgst_amount ?? 0) + Number(l.sgst_amount ?? 0) + Number(l.igst_amount ?? 0))} <span className="text-paragraph-xs text-text-soft-400">{Number(l.gst_rate ?? 0)}%</span></Td>

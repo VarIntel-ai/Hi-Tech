@@ -13,7 +13,7 @@ import type { DocLine, EInvoiceBrief, EwayBillDoc, EwayPlace, Location, NumberSe
 import { useSession } from '../auth/session'
 import { AddressBox } from '../components/AddressBox'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, GEN_STEP_MS, EwbRoute, IRN_TEXT, showAnswer, type GenPhase } from '../components/EwbMotion'
-import { blankLine, LinesGrid } from '../components/LinesGrid'
+import { blankLine, boxesFor, LinesGrid } from '../components/LinesGrid'
 import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
 import { BillDetail } from './BillDetail'
@@ -22,7 +22,7 @@ import { EWB_PORTAL_PRINT, InvoiceEwayBills } from './EwayBills'
 import * as ACheckbox from '../alignui/checkbox'
 import {
   Button, ButtonLink, Card, Checkbox, cn, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, TextArea,
-  StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  StatusBadge, Table, Td, TextButton, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
 import { ProcessChain } from '../components/ProcessChain'
@@ -66,8 +66,12 @@ function toPayload(form: Form) {
     tcs_rate: rest.tcs_rate || '0',
     lines: lines
       .filter((l) => l.item)
-      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line }) => ({
+      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line, pack_qty, packets, box_breakdown }) => ({
         item, description, customer_item_code, qty, rate, discount_pct: discount_pct || '0', order_line: order_line ?? null,
+        // Boxes: sent when known; a line without them gets the order's or item's pieces per box on saving.
+        ...(pack_qty !== undefined ? { pack_qty: pack_qty || '0' } : {}),
+        ...(packets !== undefined ? { packets: packets || 0 } : {}),
+        box_breakdown: (box_breakdown ?? '').trim(),
       })),
   }
 }
@@ -369,6 +373,7 @@ export function InvoiceEditor() {
       ...blankLine(),
       item: r.item, item_code: r.item_code, description: r.item_name, qty: r.open_ended ? '' : r.balance_qty, rate: r.rate,
       discount_pct: r.discount_pct, order_line: r.order_line, customer_item_code: '',
+      pack_qty: r.pack_qty ?? '0', packets: boxesFor(r.open_ended ? 0 : r.balance_qty, r.pack_qty), box_breakdown: '',
     }))
     const first = rows[0]
     set({
@@ -429,6 +434,8 @@ export function InvoiceEditor() {
       <ErrorBanner error={err instanceof Error ? gridLineNumbers(err.message, form.lines) : err} />
       {notice && !err && <Notice tone="success">{notice}</Notice>}
       {preview.error && editable && <Notice tone="warning">Totals preview: {(preview.error as Error).message}</Notice>}
+      {/* An order past its valid-until date: CMC warns and bills anyway, so do we. */}
+      {(invoice.data?.order_warnings ?? []).map((w) => <Notice key={w} tone="warning">{w} You can still bill it.</Notice>)}
 
       <StageTabs stage={shownStage} onChange={setStage} invoice={status === 'P' ? invoice.data ?? null : null}
         cancelled={status === 'X' ? invoice.data ?? null : null} />
@@ -531,7 +538,8 @@ export function InvoiceEditor() {
             <Notice tone="warning">Pick the customer first. GST, taxable value and totals are worked out from the customer's state.</Notice>
           )}
           <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={computed}
-            party={form.party} date={form.date} showCustomerCode />
+            party={form.party} date={form.date} showCustomerCode showBoxes />
+          <PackingRow form={form} editable={editable} set={set} />
         </Card>
 
         {form.job_work && invoice.data && <JobWorkAnnexure invoice={invoice.data} editable={editable} />}
@@ -887,6 +895,27 @@ export function Totals({ t }: { t?: TotalsData }) {
   )
 }
 
+/** Packing note and total packages under the lines: packages add up the lines' boxes unless typed. */
+function PackingRow({ form, editable, set }: { form: Form; editable: boolean; set: (patch: Partial<Form>) => void }) {
+  const fromLines = form.lines.reduce((s, l) => s + (l.item ? Number(l.packets || 0) : 0), 0)
+  const manual = Boolean(form.packages_manual) || (!fromLines && Number(form.packages) > 0)
+  const shown = manual ? form.packages ?? 0 : fromLines
+  return (
+    <FormGrid as="fieldset" disabled={!editable} className="mt-3 px-2">
+      <Field label="Packages" hint={manual ? 'Typed by hand' : 'The boxes on the lines added up'}>
+        <TextInput type="number" min={0} step={1} value={String(shown)}
+          onChange={(v) => set({ packages: Math.max(0, Math.round(Number(v) || 0)), packages_manual: true })}
+          suffix={manual && fromLines && editable
+            ? <TextButton tone="gray" onClick={() => set({ packages: fromLines, packages_manual: false })}>Use {fromLines}</TextButton>
+            : undefined} />
+      </Field>
+      <Field label="Packing" hint="Printed with the packages, e.g. 13 BIN">
+        <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
+      </Field>
+    </FormGrid>
+  )
+}
+
 function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () => void; onPick: (rows: PendingOrderLine[]) => void }) {
   const pending = useQuery({
     queryKey: ['pending-lines', party],
@@ -926,7 +955,8 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
                       setChosen(next)
                     }} />
                 </Td>
-                <Td className="whitespace-nowrap">{r.order_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.order_date)}</span></Td>
+                <Td className="whitespace-nowrap">{r.order_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.order_date)}</span>
+                  {r.expired && <span className="ml-1.5" title="The order's validity has ended; you can still bill it"><StatusBadge status="PENDING" label={`Valid until ${fmtDate(r.valid_upto)}`} /></span>}</Td>
                 <Td>{r.customer_po_no}</Td>
                 <Td>{r.item_code} - {r.item_name}</Td>
                 <Td align="right">{r.open_ended ? 'Open' : qty(r.ordered_qty)}</Td>
@@ -2060,7 +2090,7 @@ function IrnStep({ invoice, onChanged, onEnterDistance, onGoStage, onCancel }: {
             ['Transporter', [invoice.transporter_name, invoice.transporter_gstin].filter(Boolean).join(' · ') || '—'],
             ['Driver', [invoice.driver_name, invoice.driver_mobile].filter(Boolean).join(' · ') || '—'],
             ['LR', invoice.lr_no ? `${invoice.lr_no}${invoice.lr_date ? ` · ${fmtDate(invoice.lr_date)}` : ''}` : '—'],
-            ['Packages', invoice.packages ? `${invoice.packages}${Number(invoice.gross_weight_kg) ? ` · ${invoice.gross_weight_kg} kg` : ''}` : '—'],
+            ['Packages', invoice.packages ? `${invoice.packages}${invoice.packing_note ? ` (${invoice.packing_note})` : ''}${Number(invoice.gross_weight_kg) ? ` · ${invoice.gross_weight_kg} kg` : ''}` : '—'],
           ]} />
         </Card>
       </div>

@@ -87,7 +87,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
     receipt.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
     GateEntry.objects.filter(pk=receipt.gate_entry_id).update(status=GateEntry.Status.RECEIVED)
     _refresh_drafts(receipt)
-    audit.record("POST", receipt, user=user, request=request, changes={"authorised": True})
+    audit.record("AUTHORISE", receipt, user=user, request=request, changes={"authorised": True, "screen": "Job work receipt"})
     return receipt
 
 
@@ -161,7 +161,7 @@ def unauthorise_receipt(receipt, *, user=None, request=None):
     receipt.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
     GateEntry.objects.filter(pk=receipt.gate_entry_id, status=GateEntry.Status.RECEIVED).update(status=GateEntry.Status.OPEN)
     _refresh_drafts(receipt)
-    audit.record("UPDATE", receipt, user=user, request=request, changes={"authorised": False})
+    audit.record("UNAUTHORISE", receipt, user=user, request=request, changes={"authorised": False, "screen": "Job work receipt"})
     return receipt
 
 

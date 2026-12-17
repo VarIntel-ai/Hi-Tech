@@ -89,6 +89,9 @@ export interface NumberSeries {
   /** Only for documents under this GSTIN; empty = any. */
   gstin?: string
   no_back_date?: boolean
+  /** When numbering restarts: Y = every financial year, M = every month, D = every day (legacy SERIES.YMD). */
+  reset_period?: 'Y' | 'M' | 'D'
+  reset_period_display?: string
   preview: string
 }
 
@@ -647,6 +650,25 @@ export interface AuditEntry {
   object_repr: string
   changes: Record<string, unknown>
   ip_address: string | null
+  /** Documents only: the revision (full copy of header and lines) this action left. */
+  revision: number | null
+}
+
+export interface FieldChange { field: string; old: unknown; new: unknown }
+export interface LineChange { change: 'changed' | 'added' | 'removed'; line?: number; fields: FieldChange[] }
+export interface DocumentRevision {
+  revision: number
+  /** First copy of a document made before history was kept */
+  baseline: boolean
+  doc_no: string
+  doc_date: string | null
+  action: string
+  at: string | null
+  user_name: string
+  header: { field: string; value: unknown }[]
+  lines: Record<string, Record<string, unknown>[]>
+  header_changes?: FieldChange[]
+  line_changes?: Record<string, LineChange[]>
 }
 
 export interface GateEntryLine {

@@ -174,7 +174,7 @@ def unapprove_work_order(wo, *, user=None, request=None):
         raise ValidationError("Production is entered against this work order; it cannot be changed.")
     wo.status, wo.approved_by, wo.approved_at = WorkOrder.Status.DRAFT, None, None
     wo.save()
-    audit.record("UPDATE", wo, user=user, request=request, changes={"status": "unapproved"})
+    audit.record("UNAPPROVE", wo, user=user, request=request, changes={"status": "unapproved", "screen": "Work order"})
     return wo
 
 
@@ -294,7 +294,7 @@ def post_entry(entry, *, user=None, request=None):
     list(WorkOrderLine.objects.select_for_update().filter(production_lines__entry=entry))
     check_entry(entry)
     qs = quality_settings(entry.company)
-    entry.number = NumberSeries.allocate(entry.series_id)
+    entry.number = NumberSeries.allocate(entry.series_id, entry.date)
     ref = f"Production {entry.number}"
     for l in entry.lines.select_related("item", "to_location", "entry__from_location"):
         fill_consumption(l)

@@ -15,7 +15,7 @@ def _allocate(validated, doc_type):
     fy.check_date(validated["date"])
     series = validated["series"] = NumberSeries.in_year(series, fy)
     validated["financial_year"] = fy
-    validated["number"] = NumberSeries.allocate(series.pk)
+    validated["number"] = NumberSeries.allocate(series.pk, validated["date"])
 
 
 def _draft_only(instance):

@@ -142,7 +142,7 @@ class CustomerOrderSerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         validated["financial_year"] = FinancialYear.for_date(validated["company"], validated["date"])
         validated["financial_year"].check_date(validated["date"])
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         # CMC: effective from the order date and valid to the year end unless typed.
         validated.setdefault("valid_from", None)
         validated["valid_from"] = validated["valid_from"] or validated["date"]

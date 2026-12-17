@@ -66,7 +66,8 @@ def plan(company):
         target = existing or FinancialYear(company=company, name=name, start_date=start, end_date=end)
         prefix, changed = next_prefix(s.prefix, current, target)
         new = NumberSeries(company=company, financial_year=target, doc_type=s.doc_type, code=s.code, name=s.name,
-                           prefix=prefix, padding=s.padding, next_number=1 if changed else s.next_number)
+                           prefix=prefix, padding=s.padding, next_number=1 if changed else s.next_number,
+                           reset_period=s.reset_period)
         problem = ""
         if len(new.format(max(new.next_number, 9999))) > 16:
             problem = "The number would be longer than 16 characters. Shorten the prefix first."

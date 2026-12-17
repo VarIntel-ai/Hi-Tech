@@ -146,7 +146,7 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
         fy = _fy(validated["company"], validated["date"])
         validated["series"] = _check_series(validated["series"], DocType.PURCHASE_ORDER, fy)
         validated["financial_year"] = fy
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         validated.setdefault("valid_from", validated["date"])
         order = PurchaseOrder.objects.create(**validated)
         _save_order_lines(order, lines)
@@ -294,7 +294,7 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
                 if not validated.get(field):
                     validated[field] = getattr(entry, field)
             validated.setdefault("transporter", entry.transporter_name)
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         receipt = MaterialReceipt.objects.create(**validated)
         _save_receipt_lines(receipt, lines)
         return receipt
@@ -521,7 +521,7 @@ class IndentSerializer(CompanyScopedSerializer):
         fy = _fy(validated["company"], validated["date"])
         validated["series"] = _check_series(validated["series"], DocType.INDENT, fy)
         validated["financial_year"] = fy
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         indent = Indent.objects.create(**validated)
         self._lines(indent, lines)
         return indent

@@ -192,7 +192,7 @@ def authorise_order(order, *, user=None, request=None):
     order.save(update_fields=["status", "authorised_by", "authorised_at", "updated_at"])
     _close_or_reopen(order)
     refresh_order_indents(order)
-    audit.record("POST", order, user=user, request=request, changes={"authorised": True, "revision": order.revision_no})
+    audit.record("AUTHORISE", order, user=user, request=request, changes={"authorised": True, "revision": order.revision_no, "screen": "Purchase order"})
     return order
 
 
@@ -328,7 +328,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
         GateEntry.objects.filter(pk=receipt.gate_entry_id).update(status=GateEntry.Status.RECEIVED)
     for order in {l.po_line.order for l in lines if l.po_line_id}:
         _close_or_reopen(order)
-    audit.record("POST", receipt, user=user, request=request, changes={"authorised": True})
+    audit.record("AUTHORISE", receipt, user=user, request=request, changes={"authorised": True, "screen": "Material receipt"})
     return receipt
 
 
@@ -459,7 +459,7 @@ def post_bill(bill, *, user=None, request=None):
 
     ensure_company_ledgers(company)
     supplier = ensure_party_ledger(party)
-    bill.number = NumberSeries.allocate(bill.series_id)
+    bill.number = NumberSeries.allocate(bill.series_id, bill.date)
     kind = supply_kind(company, party)
     purchase = LedgerAccount.system(company, K.PURCHASE_IGST if kind == tax.INTER else K.PURCHASE)
     goods_value = bill.taxable_value - bill.charges + bill.other_add - bill.other_less
@@ -641,7 +641,7 @@ def create_orders_from_sheet(company, rows, *, when, user=None, request=None):
     orders = []
     for (party, po_type, s), group in groups.items():
         order = PurchaseOrder.objects.create(
-            company=company, financial_year=fy, series=s, number=NumberSeries.allocate(s.pk), date=when,
+            company=company, financial_year=fy, series=s, number=NumberSeries.allocate(s.pk, when), date=when,
             po_type=po_type, party=party, created_by=user, valid_from=when, remarks="Uploaded from Excel",
         )
         for n, row in enumerate(group, start=1):

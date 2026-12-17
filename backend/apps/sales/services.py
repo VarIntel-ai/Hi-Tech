@@ -544,7 +544,7 @@ def post_invoice(invoice, *, user=None, request=None):
 
     # A bill opened again for correction keeps the number it was posted with.
     if not invoice.number:
-        invoice.number = NumberSeries.allocate(invoice.series_id)
+        invoice.number = NumberSeries.allocate(invoice.series_id, invoice.date)
 
     # Stock issue; stock packed for other customers' packing lists is not free to bill
     for line in invoice.lines.select_related("item"):
@@ -1278,7 +1278,7 @@ def post_note(note, *, user=None, request=None):
     note.gst_reason = note.get_gst_reason()
 
     company, party = note.company, note.party
-    note.number = NumberSeries.allocate(note.series_id)
+    note.number = NumberSeries.allocate(note.series_id, note.date)
     is_credit = note.note_type == SalesNote.NoteType.CREDIT
     sign = -1 if is_credit else +1
 

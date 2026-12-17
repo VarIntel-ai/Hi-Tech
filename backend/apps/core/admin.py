@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AuditLog, Company, CompanyMembership, FinancialYear, NumberSeries, PlatformLimits, State
+from .models import AuditLog, Company, CompanyMembership, DocumentRevision, FinancialYear, NumberSeries, PlatformLimits, State
 
 
 class MembershipInline(admin.TabularInline):
@@ -22,7 +22,7 @@ class FinancialYearAdmin(admin.ModelAdmin):
 
 @admin.register(NumberSeries)
 class NumberSeriesAdmin(admin.ModelAdmin):
-    list_display = ["company", "financial_year", "doc_type", "code", "prefix", "next_number", "is_default"]
+    list_display = ["company", "financial_year", "doc_type", "code", "prefix", "next_number", "reset_period", "is_default"]
     list_filter = ["company", "doc_type"]
 
 
@@ -61,6 +61,23 @@ class PlatformLimitsAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(DocumentRevision)
+class DocumentRevisionAdmin(admin.ModelAdmin):
+    list_display = ["model", "doc_no", "doc_date", "revision", "company"]
+    list_filter = ["model"]
+    search_fields = ["doc_no", "object_id"]
+    readonly_fields = [f.name for f in DocumentRevision._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False

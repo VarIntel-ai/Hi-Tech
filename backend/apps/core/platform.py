@@ -130,7 +130,8 @@ def plant_series(plant, *, user=None, request=None):
         if NumberSeries.objects.filter(financial_year=year, doc_type=s.doc_type, code=code, gstin=plant.gstin).exists():
             continue
         new = NumberSeries(company=company, financial_year=year, doc_type=s.doc_type, code=code, gstin=plant.gstin,
-                           name=f"{s.name} - {plant.name}"[:60], padding=s.padding, next_number=1, is_default=False)
+                           name=f"{s.name} - {plant.name}"[:60], padding=s.padding, next_number=1, is_default=False,
+                           reset_period=s.reset_period)
         for prefix in _plant_prefixes(s.prefix, company.code, plant.code):
             new.prefix = prefix
             if len(prefix) <= 12 and len(new.format(10 ** s.padding - 1)) <= 16:

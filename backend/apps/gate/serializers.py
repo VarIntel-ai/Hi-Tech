@@ -18,7 +18,7 @@ def _allocate(validated, doc_type, when):
     fy.check_date(when)
     series = validated["series"] = NumberSeries.in_year(series, fy)
     validated["financial_year"] = fy
-    validated["number"] = NumberSeries.allocate(series.pk)
+    validated["number"] = NumberSeries.allocate(series.pk, when)
 
 
 class GateEntryLineSerializer(serializers.ModelSerializer):

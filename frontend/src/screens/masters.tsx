@@ -389,6 +389,7 @@ const series: MasterConfig<NumberSeries> = {
     { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
     { key: 'name', label: 'Name', width: 200, filter: 'text', render: (r) => r.name },
     { key: 'year', label: 'Year', width: 100, filter: 'text', render: (r) => r.financial_year_name },
+    { key: 'reset', label: 'Restarts', width: 120, render: (r) => r.reset_period_display ?? '' },
     { key: 'next', label: 'Next number', width: 150, text: (r) => r.preview, render: (r) => <code className="font-mono text-paragraph-xs">{r.preview}</code> },
     { key: 'default', label: 'Default', width: 90, filter: YES_NO, render: (r) => (r.is_default ? 'Yes' : '') },
   ],
@@ -400,12 +401,17 @@ const series: MasterConfig<NumberSeries> = {
     { name: 'prefix', label: 'Prefix', hint: 'Letters, digits, / and - only; total number at most 16 characters', maxLength: 12 },
     { name: 'next_number', label: 'Next number', type: 'number' },
     { name: 'padding', label: 'Digits', type: 'number' },
+    {
+      name: 'reset_period', label: 'Numbering starts again', type: 'select',
+      options: [{ value: 'Y', label: 'Every financial year' }, { value: 'M', label: 'Every month' }, { value: 'D', label: 'Every day' }],
+      hint: 'Monthly adds the month after the prefix (P4/06/0001), daily the day and month (P3/1705/0001), so numbers never repeat in the year',
+    },
     { name: 'gstin', label: 'Only for GSTIN', maxLength: 15, hint: "Empty = any. Set it when a plant has its own GSTIN: GST wants a separate number run per GSTIN" },
     { name: 'is_default', label: 'Default for this document type', type: 'checkbox' },
     { name: 'no_back_date', label: "No back dates: a new document can't be dated before the latest one", type: 'checkbox' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { gstin: '', doc_type: 'SI', next_number: 1, padding: 4, is_default: false, is_active: true, prefix: '', financial_year: null },
+  blank: { gstin: '', doc_type: 'SI', reset_period: 'Y', next_number: 1, padding: 4, is_default: false, is_active: true, prefix: '', financial_year: null },
 }
 
 const years: MasterConfig<any> = {

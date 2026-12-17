@@ -183,13 +183,30 @@ class NumberSeriesViewSet(CompanyScopedViewSet):
 
 
 class AuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
-    queryset = AuditLog.objects.select_related("user")
+    queryset = AuditLog.objects.select_related("user", "revision")
     serializer_class = AuditLogSerializer
     filterset_fields = ["action", "model", "object_id", "user"]
-    search_fields = ["object_repr", "model", "user__username"]
+    search_fields = ["object_repr", "model", "user__username", "revision__doc_no"]
 
     def get_queryset(self):
         return super().get_queryset().filter(company__in=get_companies(self.request))
+
+    @action(detail=False)
+    def history(self, request):
+        """Every kept copy of one document (header and lines), each with what changed since the one before."""
+        from rest_framework.exceptions import ValidationError as ApiError
+
+        from .models import DocumentRevision
+
+        model, object_id = request.query_params.get("model", ""), request.query_params.get("object_id", "")
+        if not model or not object_id:
+            raise ApiError({"model": "Give the document's model and object_id."})
+        if model not in audit.DOCUMENTS:
+            return Response({"kept": False, "revisions": []})
+        mine = DocumentRevision.objects.filter(model=model, object_id=object_id, company__in=get_companies(request))
+        if not mine.exists():
+            return Response({"kept": True, "revisions": []})
+        return Response({"kept": True, "revisions": audit.history(model, object_id)})
 
     def list(self, request, *args, **kwargs):
         return with_units(super().list(request, *args, **kwargs), request, AuditLog)

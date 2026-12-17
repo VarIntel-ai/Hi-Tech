@@ -277,7 +277,7 @@ class WorkOrderSerializer(CompanyScopedSerializer):
         fy = FinancialYear.for_date(validated["company"], validated["date"])
         fy.check_date(validated["date"])
         validated["financial_year"] = fy
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         wo = WorkOrder.objects.create(**validated)
         self._save_lines(wo, lines)
         return wo

@@ -90,11 +90,15 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
         model = NumberSeries
         fields = [
             "id", "financial_year", "financial_year_name", "doc_type", "doc_type_display", "code", "name",
-            "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "no_back_date", "preview",
+            "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "no_back_date", "reset_period",
+            "reset_period_display", "preview",
         ]
 
+    reset_period_display = serializers.CharField(source="get_reset_period_display", read_only=True)
+
     def get_preview(self, obj):
-        return obj.format(obj.next_number)
+        # A monthly / daily series shows the number the next document dated today would get.
+        return obj.format(obj.next_for(), None)
 
     def validate_gstin(self, value):
         from apps.core.seller import gstins_of
@@ -108,10 +112,12 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
 
 class AuditLogSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source="user.username", read_only=True, default="")
+    # The document copy this action left (documents only): its revision number.
+    revision = serializers.IntegerField(source="revision.revision", read_only=True, default=None)
 
     class Meta:
         model = AuditLog
-        fields = ["id", "created_at", "user_name", "action", "model", "object_id", "object_repr", "changes", "ip_address"]
+        fields = ["id", "created_at", "user_name", "action", "model", "object_id", "object_repr", "changes", "ip_address", "revision"]
 
 
 class UserSerializer(serializers.ModelSerializer):

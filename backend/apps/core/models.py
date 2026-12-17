@@ -6,6 +6,7 @@ becomes `AuditLog`; `PANS`/`OPR` user rights become Django users, groups and
 model permissions plus `CompanyMembership`.
 """
 
+import datetime
 import re
 import uuid
 from pathlib import Path
@@ -224,6 +225,16 @@ class NumberSeries(models.Model):
     # Legacy SERIES.YMD = 'Y': a new document may not be dated before the latest one already in the series.
     no_back_date = models.BooleanField(default=False, help_text="A new document can't be dated before the latest one in this series")
 
+    class Reset(models.TextChoices):
+        YEARLY = "Y", "Every financial year"
+        MONTHLY = "M", "Every month"
+        DAILY = "D", "Every day"
+
+    # Legacy SERIES.YMD: when numbering starts again from 1. A monthly or daily series keeps one counter per month or
+    # day (NumberSeriesCounter) and puts the month (MM/) or day (DDMM/) after the prefix, so P4/05/0001 and
+    # P4/06/0001 stay two different numbers within the year. A yearly series counts on next_number, as before.
+    reset_period = models.CharField(max_length=1, choices=Reset.choices, default=Reset.YEARLY)
+
     class Meta:
         ordering = ["doc_type", "code"]
         unique_together = [("company", "financial_year", "doc_type", "code")]
@@ -246,8 +257,30 @@ class NumberSeries(models.Model):
         if self.financial_year_id and self.company_id and self.financial_year.company_id != self.company_id:
             raise ValidationError({"financial_year": "Financial year belongs to another company."})
 
-    def format(self, number):
-        return f"{self.prefix}{str(number).zfill(self.padding)}"
+    def format(self, number, on_date=None):
+        return f"{self.prefix}{self.period_tag(on_date)}{str(number).zfill(self.padding)}"
+
+    def period_start(self, on_date):
+        """First day of the numbering period holding `on_date` (None for a yearly series)."""
+        if self.reset_period == self.Reset.MONTHLY:
+            return on_date.replace(day=1)
+        if self.reset_period == self.Reset.DAILY:
+            return on_date
+        return None
+
+    def period_tag(self, on_date=None):
+        """What a monthly / daily series puts after the prefix: 'MM/' or 'DDMM/'. With no date (a preview) today's."""
+        if self.reset_period == self.Reset.YEARLY:
+            return ""
+        on_date = on_date or datetime.date.today()
+        return f"{on_date:%m}/" if self.reset_period == self.Reset.MONTHLY else f"{on_date:%d%m}/"
+
+    def next_for(self, on_date=None):
+        """The number the next document dated `on_date` would get (no lock, for display)."""
+        if self.reset_period == self.Reset.YEARLY or not self.pk:
+            return self.next_number
+        start = self.period_start(on_date or datetime.date.today())
+        return self.counters.filter(period_start=start).values_list("next_number", flat=True).first() or 1
 
     @classmethod
     def in_year(cls, series, fy):
@@ -264,17 +297,48 @@ class NumberSeries(models.Model):
         return twin
 
     @classmethod
-    def allocate(cls, series_id):
-        """Return the next number and advance the counter. Call inside transaction.atomic()."""
+    def allocate(cls, series_id, on_date=None):
+        """Return the next number for a document dated `on_date` and advance the counter. Call inside
+        transaction.atomic(). The series row is locked, so two people saving at once never get the same number; a
+        monthly / daily series counts in its period's NumberSeriesCounter row."""
         series = cls.objects.select_for_update().get(pk=series_id)
         if not series.is_active:
             raise ValidationError({"series": f"Series {series.code} is inactive."})
-        number = series.format(series.next_number)
+        if series.reset_period == cls.Reset.YEARLY:
+            number = series.format(series.next_number)
+            if len(number) > 16:
+                raise ValidationError({"series": "Document number exceeds 16 characters."})
+            series.next_number += 1
+            series.save(update_fields=["next_number"])
+            return number
+        if on_date is None:
+            raise ValidationError({"series": f"Series {series.code} restarts every {'month' if series.reset_period == 'M' else 'day'}; "
+                                             "the document date is needed to number it."})
+        if isinstance(on_date, datetime.datetime):
+            on_date = on_date.date()
+        counter, _ = NumberSeriesCounter.objects.select_for_update().get_or_create(
+            series=series, period_start=series.period_start(on_date))
+        number = series.format(counter.next_number, on_date)
         if len(number) > 16:
             raise ValidationError({"series": "Document number exceeds 16 characters."})
-        series.next_number += 1
-        series.save(update_fields=["next_number"])
+        counter.next_number += 1
+        counter.save(update_fields=["next_number"])
         return number
+
+
+class NumberSeriesCounter(models.Model):
+    """Next number of a monthly / daily series in one month or day (legacy SERIES.YMD = M / D)."""
+
+    series = models.ForeignKey(NumberSeries, on_delete=models.CASCADE, related_name="counters")
+    period_start = models.DateField(help_text="First day of the month, or the day, this counter is for")
+    next_number = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["series", "period_start"]
+        constraints = [models.UniqueConstraint(fields=["series", "period_start"], name="uniq_series_period")]
+
+    def __str__(self):
+        return f"{self.series.code} {self.period_start}: next {self.next_number}"
 
 
 class AuditLog(models.Model):
@@ -291,11 +355,19 @@ class AuditLog(models.Model):
         EINVOICE = "EINVOICE"
         EWAYBILL = "EWAYBILL"
         EMAIL = "EMAIL"
+        AUTHORISE = "AUTHORISE"
+        UNAUTHORISE = "UNAUTHORISE"
+        APPROVE = "APPROVE"
+        UNAPPROVE = "UNAPPROVE"
+        REJECT = "REJECT"
+        REOPEN = "REOPEN"
+        CLOSE = "CLOSE"
+        EXPORT = "EXPORT"
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.SET_NULL)
-    action = models.CharField(max_length=10, choices=Action.choices)
+    action = models.CharField(max_length=12, choices=Action.choices)
     model = models.CharField(max_length=60, blank=True)
     object_id = models.CharField(max_length=40, blank=True)
     object_repr = models.CharField(max_length=200, blank=True)
@@ -308,6 +380,56 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.user} {self.action} {self.model} {self.object_repr}"
+
+
+class _AppendOnlyQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise PermissionError("Document history can't be changed.")
+
+    def delete(self):
+        raise PermissionError("Document history can't be deleted.")
+
+
+class DocumentRevision(models.Model):
+    """A full copy of a document, header and lines, after each add / edit / post / authorise / cancel, and as it
+    was when deleted (legacy VMAS_LOG + VDATA_LOG). Revision 1, 2, 3... per document; the screen compares one
+    revision with the one before it. Written by audit.record() for every document in audit.DOCUMENTS, so it can't
+    be switched off, and rows can't be changed or deleted through the app.
+
+    Only the state after each action is kept (the state before is the previous revision), which halves the size of
+    CMC's before-and-after log; a save that changes nothing adds no revision."""
+
+    # The audit entry of the action this copy follows (none for a baseline copy).
+    log = models.OneToOneField(AuditLog, null=True, blank=True, on_delete=models.PROTECT, related_name="revision")
+    # History outlives the company row: nothing here is ever updated or cascaded.
+    company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.DO_NOTHING, db_constraint=False)
+    model = models.CharField(max_length=60)
+    object_id = models.CharField(max_length=40)
+    revision = models.PositiveIntegerField()
+    doc_no = models.CharField(max_length=30, blank=True, db_index=True)
+    doc_date = models.DateField(null=True, blank=True)
+    # {"header": {field: value}, "lines": {relation: [{field: value}, ...]}}
+    snapshot = models.JSONField(default=dict)
+    # True when this is the first copy kept of a document that was made before history was kept.
+    baseline = models.BooleanField(default=False)
+
+    objects = _AppendOnlyQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["model", "object_id", "revision"]
+        constraints = [models.UniqueConstraint(fields=["model", "object_id", "revision"], name="uniq_document_revision")]
+        indexes = [models.Index(fields=["company", "model", "object_id"])]
+
+    def __str__(self):
+        return f"{self.model} {self.doc_no or self.object_id} rev {self.revision}"
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise PermissionError("Document history can't be changed.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Document history can't be deleted.")
 
 
 class PlatformLimits(models.Model):

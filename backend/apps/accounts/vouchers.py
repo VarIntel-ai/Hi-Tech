@@ -152,7 +152,7 @@ def post_account_voucher(voucher, *, user=None, request=None):
         balance = ledger_balance(voucher.book, voucher.date)
         if balance + amount < 0:
             raise ValidationError(f"Cash in hand on {voucher.date:%d-%m-%Y} is {balance}; it cannot pay {-amount}.")
-    voucher.number = NumberSeries.allocate(voucher.series_id)
+    voucher.number = NumberSeries.allocate(voucher.series_id, voucher.date)
 
     gl = [(l.account, l.debit, l.credit, l.narration) for l in lines]
     if voucher.book_id:

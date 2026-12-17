@@ -106,7 +106,7 @@ class CustomerOrderSerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         validated["financial_year"] = FinancialYear.for_date(validated["company"], validated["date"])
         validated["financial_year"].check_date(validated["date"])
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         order = CustomerOrder.objects.create(**validated)
         _replace_lines(order.lines, CustomerOrderLine, "order", order, lines)
         return order

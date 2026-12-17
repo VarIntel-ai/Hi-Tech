@@ -216,7 +216,7 @@ def make_work_orders(company, *, series, when, lines, party=None, remarks="", us
         if party_id and not Party.objects.filter(company=company, pk=party_id).exists():
             raise ValidationError({"lines": "Unknown customer."})
         wo = WorkOrder.objects.create(
-            company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk), date=when,
+            company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk, when), date=when,
             wo_type=WorkOrder.Type.JOBWORK if is_jobwork else WorkOrder.Type.INHOUSE,
             party_id=party_id, location_id=location_id, remarks=(remarks or "From customer schedule")[:200],
             created_by=user,

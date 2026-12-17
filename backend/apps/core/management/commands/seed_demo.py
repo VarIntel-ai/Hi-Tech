@@ -288,7 +288,7 @@ class Command(BaseCommand):
 
         so_series = NumberSeries.objects.get(company=company, financial_year=fy, doc_type=DocType.CUSTOMER_ORDER)
         order = CustomerOrder.objects.create(
-            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk),
+            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk, date(2026, 4, 10)),
             date=date(2026, 4, 10), party=party, customer_po_no="DC/26-27/049", customer_po_date=date(2026, 4, 8),
             remarks="Job work order (demo)",
         )

@@ -54,7 +54,7 @@ def approve_indent(indent, *, user=None, request=None):
         raise ValidationError("Add at least one item.")
     indent.status, indent.approved_by, indent.approved_at = Indent.Status.APPROVED, user, timezone.now()
     indent.save(update_fields=["status", "approved_by", "approved_at", "updated_at"])
-    audit.record("POST", indent, user=user, request=request, changes={"approved": True})
+    audit.record("APPROVE", indent, user=user, request=request, changes={"approved": True, "screen": "Indent"})
     return indent
 
 
@@ -163,7 +163,7 @@ def order_from_indent(company, *, party, series, date, lines, user=None):
     if party.company_id != company.pk:
         raise ValidationError({"party": "Unknown supplier."})
     order = PurchaseOrder.objects.create(
-        company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk), date=date, party=party,
+        company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk, date), date=date, party=party,
         valid_from=date, created_by=user,
     )
     for n, row in enumerate(lines, start=1):
@@ -357,7 +357,7 @@ def post_return(ret, *, user=None, request=None):
         available = stock_on_hand(item, location, lock=True)
         if not company.allow_negative_stock and available < qty:
             raise ValidationError(f"Not enough {item.code} at {location.code}: {_q(available)} available, {_q(qty)} to return.")
-    ret.number = NumberSeries.allocate(ret.series_id)
+    ret.number = NumberSeries.allocate(ret.series_id, ret.date)
     for l in lines:
         if l.item.is_stocked:
             _move(company, l.item, l.location, ret.date, qty_out=l.qty, rate=l.net_rate, reference=f"Purchase return {ret.number}", source=ret)

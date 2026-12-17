@@ -490,23 +490,35 @@ class NrgpLineSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="item.code", read_only=True)
     item_name = serializers.CharField(source="item.name", read_only=True)
     uom = serializers.CharField(source="item.uom.code", read_only=True, default="")
-    hsn_code = serializers.CharField(source="item.hsn.code", read_only=True, default="")
-    receipt = serializers.IntegerField(source="receipt_line.receipt_id", read_only=True)
-    receipt_number = serializers.CharField(source="receipt_line.receipt.number", read_only=True)
-    receipt_date = serializers.DateField(source="receipt_line.receipt.date", read_only=True)
-    challan_no = serializers.CharField(source="receipt_line.receipt.challan_no", read_only=True)
-    location_code = serializers.CharField(source="receipt_line.location.code", read_only=True)
+    receipt = serializers.IntegerField(source="receipt_line.receipt_id", read_only=True, default=None)
+    receipt_number = serializers.CharField(source="receipt_line.receipt.number", read_only=True, default="")
+    receipt_date = serializers.DateField(source="receipt_line.receipt.date", read_only=True, default=None)
+    challan_no = serializers.CharField(source="receipt_line.receipt.challan_no", read_only=True, default="")
+    location_code = serializers.CharField(source="receipt_line.location.code", read_only=True, default="")
     rate = serializers.DecimalField(max_digits=14, decimal_places=4, required=False)
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True,
+                                       help_text="Leave out to take the item's HSN rate on the challan date")
 
     class Meta:
         model = NrgpLine
-        fields = ["id", "line_no", "receipt_line", "receipt", "receipt_number", "receipt_date", "challan_no", "location_code",
-                  "item", "item_code", "item_name", "uom", "hsn_code", "qty", "rate", "value", "order_line"]
-        read_only_fields = ["id", "line_no", "item", "value", "order_line"]
+        fields = ["id", "line_no", "receipt_line", "receipt", "receipt_number", "receipt_date", "challan_no", "source_challan_no",
+                  "source_challan_date", "location_code", "item", "item_code", "item_name", "uom", "hsn_code", "qty", "rate",
+                  "value", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount", "order_line"]
+        read_only_fields = ["id", "line_no", "item", "value", "order_line", "hsn_code", "cgst_amount", "sgst_amount",
+                            "igst_amount", "source_challan_no", "source_challan_date"]
+        # Lines made on the screen always come from one of the customer's challan lines.
+        extra_kwargs = {"receipt_line": {"required": True, "allow_null": False}}
 
     def validate_qty(self, value):
         if value <= 0:
             raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+    def validate_gst_rate(self, value):
+        from apps.masters.models import GST_RATES
+
+        if value is not None and value not in GST_RATES:
+            raise serializers.ValidationError(f"GST rate must be one of {', '.join(str(r) for r in GST_RATES)}.")
         return value
 
 
@@ -564,15 +576,20 @@ class NrgpChallanSerializer(CompanyScopedSerializer):
         return attrs
 
     def _lines(self, challan, lines):
+        from .services import nrgp_line_tax
+
         challan.lines.all().delete()
-        NrgpLine.objects.bulk_create(
-            NrgpLine(
-                challan=challan, line_no=n, receipt_line=data["receipt_line"], item_id=data["receipt_line"].item_id,
-                qty=data["qty"], rate=data.get("rate", data["receipt_line"].rate),
-                order_line_id=data["receipt_line"].gate_line.order_line_id if data["receipt_line"].gate_line_id else None,
-            )
-            for n, data in enumerate(lines, start=1)
-        )
+        out = []
+        for n, data in enumerate(lines, start=1):
+            rl = data["receipt_line"]
+            hsn_code, gst_rate = nrgp_line_tax(rl.item, challan.date, challan.gst_rate)
+            if data.get("gst_rate") is not None:
+                gst_rate = data["gst_rate"]
+            out.append(NrgpLine(
+                challan=challan, line_no=n, receipt_line=rl, item_id=rl.item_id, qty=data["qty"], rate=data.get("rate", rl.rate),
+                hsn_code=hsn_code, gst_rate=gst_rate, order_line_id=rl.gate_line.order_line_id if rl.gate_line_id else None,
+            ))
+        NrgpLine.objects.bulk_create(out)
 
     @transaction.atomic
     def create(self, validated):

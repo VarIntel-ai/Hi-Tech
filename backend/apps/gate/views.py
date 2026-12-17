@@ -1,4 +1,5 @@
 import mimetypes
+from decimal import Decimal
 
 import django_filters
 from django.db import transaction
@@ -6,6 +7,7 @@ from django.db.models import Count, DecimalField, Exists, ExpressionWrapper, F, 
 from django.db.models.functions import Coalesce, NullIf
 from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
+from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import serializers as drf, viewsets
 from rest_framework.decorators import action, api_view
@@ -429,11 +431,13 @@ class NrgpChallanViewSet(CompanyScopedViewSet):
             raise Http404
         exclude = request.query_params.get("exclude", "")
         exclude = NrgpChallan.objects.filter(company=company, pk=exclude).first() if exclude.isdigit() else None
+        on = parse_date(request.query_params.get("date", "")) or timezone.localdate()
         rows = [{
             "receipt_line": rl.pk, "receipt": rl.receipt_id, "receipt_number": rl.receipt.number, "receipt_date": rl.receipt.date,
             "challan_no": rl.receipt.challan_no, "item": rl.item_id, "item_code": rl.item.code, "item_name": rl.item.name,
             "uom": rl.item.uom.code if rl.item.uom_id else "", "hsn_code": rl.item.hsn.code if rl.item.hsn_id else "",
             "location_code": rl.location.code,
             "received_qty": str(rl.received_qty), "balance": str(balance), "rate": str(rl.rate),
+            "gst_rate": str(services.nrgp_line_tax(rl.item, on, Decimal(18))[1]),
         } for rl, balance in services.nrgp_pending_lines(company, party, exclude_nrgp=exclude)]
         return Response(rows)

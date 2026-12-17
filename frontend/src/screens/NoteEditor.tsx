@@ -1,6 +1,6 @@
 import { ShareMenu } from '../components/ShareMenu'
 import {
-  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
+  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -11,8 +11,8 @@ import type { DocLine, Location, NumberSeries, Party, SalesInvoice, SalesNote } 
 import { useSession } from '../auth/session'
 import { blankLine, LinesGrid } from '../components/LinesGrid'
 import { Lookup } from '../components/Lookup'
-import { Button, ButtonLink, Card, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, TextInput } from '../components/ui'
-import { dateTime, date as fmtDate, money, today } from '../format'
+import { Button, ButtonLink, Card, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th } from '../components/ui'
+import { dateTime, date as fmtDate, money, qty as fmtQty, today } from '../format'
 import { Totals } from './InvoiceEditor'
 import { SeriesSelect, useDocSeries } from '../series'
 
@@ -21,9 +21,25 @@ type Form = Omit<Partial<SalesNote>, 'lines'> & { lines: DocLine[] }
 const REASONS = [
   { value: 'RATE', label: 'Rate difference' },
   { value: 'REJ', label: 'Rejection / return (goods come back into stock)' },
+  { value: 'WRONG', label: 'Wrong bill / correction (job work parts go back on the challans)' },
   { value: 'SHORT', label: 'Short supply' },
   { value: 'OTHER', label: 'Other' },
 ]
+
+/** The reason the GST return asks for; left empty, the usual one for the note's reason is used. */
+const GST_REASONS = [
+  { value: '', label: 'Usual for the reason' },
+  { value: '01', label: '01 Sales return' },
+  { value: '02', label: '02 Post sale discount' },
+  { value: '03', label: '03 Deficiency in service' },
+  { value: '04', label: '04 Correction in invoice' },
+  { value: '05', label: '05 Change in place of supply' },
+  { value: '06', label: '06 Finalization of provisional assessment' },
+  { value: '07', label: '07 Others' },
+]
+
+/** Reasons where the quantity is what is credited back, so a line takes the bill line's rate. */
+const QTY_REASONS = ['REJ', 'WRONG', 'SHORT']
 
 /** Debit and credit notes against sales (legacy S7055 DC_GST). */
 /** A new credit note and a new debit note (?type=DN) are separate editors, so switching between the two shortcuts while one
@@ -42,7 +58,7 @@ function NoteForm() {
   const { can } = useSession()
   // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
   const [params] = useSearchParams()
-  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null })
+  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -64,7 +80,7 @@ function NoteForm() {
   // A note is issued under the GSTIN of the invoice it corrects (else its store's): offer only that GSTIN's series.
   const againstInvoice = useQuery({
     queryKey: ['/sales/invoices', form.against_invoice],
-    queryFn: () => api<{ seller_gstin?: string }>(`/sales/invoices/${form.against_invoice}/`),
+    queryFn: () => api<SalesInvoice & { seller_gstin?: string }>(`/sales/invoices/${form.against_invoice}/`),
     enabled: Boolean(form.against_invoice),
   })
   const sellerGstin = (form.against_invoice ? againstInvoice.data?.seller_gstin : undefined)
@@ -77,10 +93,21 @@ function NoteForm() {
 
   const editable = status === 'D' && (isNew ? can('sales.add_salesnote') : can('sales.change_salesnote'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
+  const billLines = againstInvoice.data?.lines ?? []
+  const setLine = (i: number, patch: Partial<DocLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  // Add a bill line to the note: same item, the billed quantity, and the bill's rate (zero for a rate difference).
+  const addBillLine = (b: DocLine) => set({
+    lines: [...form.lines.filter((l) => l.item), {
+      ...blankLine(), item: b.item, item_code: b.item_code, description: b.description, qty: b.qty,
+      rate: QTY_REASONS.includes(form.reason ?? '') ? b.rate : '0', discount_pct: b.discount_pct, hsn_code: b.hsn_code, uqc: b.uqc,
+      against_line: b.id ?? null,
+    }],
+  })
 
   const payload = () => ({
     ...form,
-    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct }) => ({ item, description, qty, rate, discount_pct: discount_pct || '0' })),
+    customer_ref_date: form.customer_ref_date || null,
+    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct, against_line }) => ({ item, description, qty, rate, discount_pct: discount_pct || '0', against_line: against_line ?? null })),
   })
   const save = useMutation({
     mutationFn: () =>
@@ -139,7 +166,13 @@ function NoteForm() {
                 <Lookup<SalesInvoice> endpoint="/sales/invoices/" value={form.against_invoice ?? null} disabled={!form.party}
                   params={{ party: form.party, status: 'P' }}
                   display={(i) => `${i.number} · ${fmtDate(i.date)} · ₹${money(i.grand_total)}`}
-                  onChange={(iid) => set({ against_invoice: iid })} aria-label="Against invoice" />
+                  onChange={(iid) => set({ against_invoice: iid, lines: form.lines.map((l) => ({ ...l, against_line: null })) })} aria-label="Against invoice" />
+              </Field>
+              <Field label="Customer's debit note no." hint="The number on the customer's own debit note">
+                <TextInput value={form.customer_ref_no ?? ''} onChange={(v) => set({ customer_ref_no: v })} maxLength={30} />
+              </Field>
+              <Field label="Debit note date">
+                <TextInput type="date" value={form.customer_ref_date ?? ''} onChange={(v) => set({ customer_ref_date: v || null })} />
               </Field>
               <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
             </FormGrid>
@@ -156,6 +189,7 @@ function NoteForm() {
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
               <Field label="Reason"><Select value={form.reason ?? 'RATE'} options={REASONS} onChange={(v) => set({ reason: v as SalesNote['reason'] })} /></Field>
+              <Field label="GST reason"><Select value={form.gst_reason ?? ''} options={GST_REASONS} onChange={(v) => set({ gst_reason: v as SalesNote['gst_reason'] })} /></Field>
               {form.reason === 'REJ' && form.note_type === 'CN' && (
                 <Field label="Receive goods into" error={fieldError(err, 'location')} wide>
                   <Select value={form.location ?? ''} placeholder="Select location" onChange={(v) => set({ location: v ? Number(v) : null })}
@@ -170,6 +204,49 @@ function NoteForm() {
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
           <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines} />
         </Card>
+
+        {Boolean(form.against_invoice) && (
+          <Card title="Bill lines corrected" icon={RiFileTextLine} bodyClassName="p-3"
+            description="Which line of the invoice each note line corrects. A wrong-bill or rejection note on a job work bill puts the parts back on the challans that bill line took them from.">
+            <Table dense>
+              <thead><tr><Th>Note line</Th><Th>Item</Th><Th align="right">Qty</Th><Th>Against bill line</Th></tr></thead>
+              <tbody>
+                {form.lines.filter((l) => l.item).length === 0 && <tr><Td colSpan={4} className="py-4 text-center text-text-soft-400">No lines yet. Add them from the bill below.</Td></tr>}
+                {form.lines.map((l, i) => l.item ? (
+                  <tr key={l._k ?? l.id ?? i}>
+                    <Td>{i + 1}</Td>
+                    <Td>{l.item_code}</Td>
+                    <Td align="right">{fmtQty(l.qty)}</Td>
+                    <Td>{editable
+                      ? <Select aria-label={`Bill line for note line ${i + 1}`} value={l.against_line ? String(l.against_line) : ''} placeholder="Not linked"
+                          onChange={(v) => setLine(i, { against_line: v ? Number(v) : null })}
+                          options={billLines.filter((b) => b.item === l.item).map((b) => ({ value: String(b.id), label: `Line ${b.line_no} · ${fmtQty(b.qty)} @ ₹${money(b.rate)}` }))} />
+                      : (l.against_line_no ? `Line ${l.against_line_no}` : '—')}</Td>
+                  </tr>
+                ) : null)}
+              </tbody>
+            </Table>
+            {editable && billLines.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-2 px-2 text-label-sm text-text-strong-950">Invoice {againstInvoice.data?.number} lines</p>
+                <Table dense>
+                  <thead><tr><Th>Line</Th><Th>Item</Th><Th align="right">Billed</Th><Th align="right">Rate</Th><Th /></tr></thead>
+                  <tbody>
+                    {billLines.map((b) => (
+                      <tr key={b.id}>
+                        <Td>{b.line_no}</Td>
+                        <Td><span className="font-medium">{b.item_code}</span><span className="block text-paragraph-xs text-text-sub-600">{b.description}</span></Td>
+                        <Td align="right">{fmtQty(b.qty)}</Td>
+                        <Td align="right">{money(b.rate)}</Td>
+                        <Td align="right"><Button icon={RiAddLine} onClick={() => addBillLine(b)}>Add to note</Button></Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
+            )}
+          </Card>
+        )}
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
           <div className="flex min-w-0 flex-col gap-6">

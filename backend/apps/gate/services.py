@@ -1,5 +1,5 @@
 from collections import defaultdict
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -30,6 +30,19 @@ def tag_unit(row, unit_id, units):
 
 def _q3(value):
     return str(Decimal(value).quantize(Decimal("0.001")))
+
+
+def _number_key(no):
+    no = (no or "").strip()
+    return (0, int(no), "") if no.isdigit() else (1, 0, no.upper())
+
+
+def challan_order(line):
+    """The order bills knock parts off a customer's challans, as CMC does: oldest customer challan (F57) date first,
+    then F57 number, then the receipt and its line. CMC follows the F57 date on every one of 14,363 consecutive
+    knock-offs, where the date the parts were received breaks on 334."""
+    r = line.receipt
+    return (r.f57_date or r.challan_date or r.date, _number_key(r.f57_no or r.challan_no), r.pk, line.line_no)
 
 
 @transaction.atomic
@@ -208,14 +221,16 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
         lines = JobWorkReceiptLine.objects.filter(
             receipt__company__in=units, receipt__status=JobWorkReceipt.Status.AUTHORISED,
             receipt__party_id__in=party_ids, item_id__in=item_ids,
-        ).select_related("receipt").order_by("receipt__date", "receipt_id", "line_no")
-        for line in lines:
+        ).select_related("receipt")
+        for line in sorted(lines, key=challan_order):
             by_key[(line.receipt.party_id, line.item_id)].append(line)
         for row in pending:
             left = row["q"] or ZERO
             for line in by_key[(row["invoice__party_id"], row["item_id"])]:
-                if left <= 0 or line.receipt.date > row["invoice__date"]:
+                if left <= 0:
                     break
+                if line.receipt.date > row["invoice__date"]:
+                    continue
                 room = max(line.received_qty - line.rejected_qty - returned[line.pk], ZERO)
                 used = min(left, room)
                 if used:
@@ -225,21 +240,28 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
 
 
 def _less_credited(company, returned, *, party_ids, item_ids, as_on=None):
-    """Parts a customer sent back on a rejection credit note are with us again: undo that much of the job work
-    invoice's challan matching, newest challan first."""
+    """Parts credited back on a job work invoice count as with us again: undo that much of the invoice's challan
+    matching.
+
+    Wrong-bill notes do it as CMC does (96 of 96 knock-off rows checked): each challan line the bill line took parts
+    from gets back its share, the bill line's quantity on it x the note quantity / the bill line's total, rounded to
+    2 decimals. Rejection notes (an app rule; CMC's J / L notes do not touch the challans) take back newest challan
+    first."""
     from apps.sales.models import JobWorkReturn, SalesNote, SalesNoteLine
 
     notes = SalesNoteLine.objects.filter(
         note__company__in=units_of(company), note__status=DocStatus.POSTED, note__note_type=SalesNote.NoteType.CREDIT,
-        note__reason=SalesNote.Reason.REJECTION, note__party_id__in=party_ids, item_id__in=item_ids,
-        note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
+        note__reason__in=[SalesNote.Reason.REJECTION, SalesNote.Reason.WRONG], note__party_id__in=party_ids,
+        item_id__in=item_ids, note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
     )
     if as_on:
         notes = notes.filter(note__date__lte=as_on)
-    for row in notes.values("note__against_invoice_id", "item_id").annotate(q=Sum("qty")):
+
+    for row in (notes.filter(note__reason=SalesNote.Reason.REJECTION)
+                .values("note__against_invoice_id", "item_id").annotate(q=Sum("qty"))):
         left = row["q"] or ZERO
-        rows = (JobWorkReturn.objects.filter(invoice_id=row["note__against_invoice_id"], invoice_line__item_id=row["item_id"])
-                .order_by("-receipt_line__receipt__date", "-receipt_line_id"))
+        rows = sorted(JobWorkReturn.objects.filter(invoice_id=row["note__against_invoice_id"], invoice_line__item_id=row["item_id"])
+                      .select_related("receipt_line__receipt"), key=lambda r: challan_order(r.receipt_line), reverse=True)
         for jwr in rows:
             if left <= 0:
                 break
@@ -247,14 +269,33 @@ def _less_credited(company, returned, *, party_ids, item_ids, as_on=None):
             returned[jwr.receipt_line_id] -= back
             left -= back
 
+    cents = Decimal("0.01")
+    for line in notes.filter(note__reason=SalesNote.Reason.WRONG).values("note__against_invoice_id", "item_id", "against_line_id", "qty"):
+        rows = JobWorkReturn.objects.filter(invoice_id=line["note__against_invoice_id"])
+        if line["against_line_id"]:
+            rows = rows.filter(invoice_line_id=line["against_line_id"])
+        else:
+            rows = rows.filter(invoice_line__item_id=line["item_id"])
+        rows = list(rows.values_list("receipt_line_id", "qty"))
+        billed = sum((q for _, q in rows), start=ZERO)
+        if not billed:
+            continue
+        credited = min(line["qty"], billed)
+        for receipt_line_id, qty in rows:
+            back = qty if credited == billed else (qty * credited / billed).quantize(cents, rounding=ROUND_HALF_UP)
+            back = min(back, returned[receipt_line_id])
+            returned[receipt_line_id] -= back
+
 
 def open_challan_lines(company, party, item, *, as_on, exclude_invoice=None):
-    """Authorised challan lines of this customer and item with parts still to send back, oldest first."""
-    lines = list(
+    """Authorised challan lines of this customer and item with parts still to send back, in the order a bill
+    knocks them off (`challan_order`: oldest customer challan date first)."""
+    lines = sorted(
         JobWorkReceiptLine.objects.filter(
             receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__party=party,
             item=item, receipt__date__lte=as_on,
-        ).select_related("receipt").order_by("receipt__date", "receipt_id", "line_no")
+        ).select_related("receipt"),
+        key=challan_order,
     )
     returned = returned_by_receipt_line(company, party_ids=[party.pk], item_ids=[item.pk], exclude_invoice=exclude_invoice)
     out = []
@@ -366,11 +407,13 @@ def waiting_at_gate(entries):
 # ---------------------------------------------------------------------------------------------------- NRGP challan
 
 def nrgp_pending_lines(company, party, *, exclude_nrgp=None):
-    """The customer's authorised challan lines with goods still with us, oldest first: [(receipt line, balance)]."""
-    lines = list(
+    """The customer's authorised challan lines with goods still with us, oldest customer challan first:
+    [(receipt line, balance)]."""
+    lines = sorted(
         JobWorkReceiptLine.objects.filter(
             receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__party=party,
-        ).select_related("receipt", "item__uom", "item__hsn", "gate_line", "location").order_by("receipt__date", "receipt_id", "line_no")
+        ).select_related("receipt", "item__uom", "item__hsn", "gate_line", "location"),
+        key=challan_order,
     )
     if not lines:
         return []
@@ -383,21 +426,34 @@ def nrgp_pending_lines(company, party, *, exclude_nrgp=None):
     return out
 
 
+def nrgp_line_tax(item, on, fallback):
+    """HSN code and GST rate of a part going back on an NRGP: the item's HSN rate on the challan date, as CMC takes
+    the rate from the item's tax code; `fallback` (the challan's rate) when the HSN has no rate set."""
+    hsn = item.hsn if item.hsn_id else None
+    if hsn is None:
+        return "", fallback
+    rate = hsn.rates.filter(effective_from__lte=on).order_by("-effective_from").first()
+    return hsn.code, rate.gst_rate if rate is not None else fallback
+
+
 def recalculate_nrgp(challan):
-    """Line values, the goods' value and the GST shown on the print (not charged): CGST + SGST inside the
-    company's state, IGST outside it."""
-    total = ZERO
+    """Line values, and the GST shown on the print (not charged), worked out per line as CMC does: value = qty x the
+    customer challan's rate; CGST and SGST each = value x half the line's rate (IGST = value x rate outside the
+    company's state), rounded to paise per line; the challan's totals are the sums of its lines."""
+    interstate = bool(challan.party.state_id and challan.party.state_id != challan.company.state_id)
+    cents = Decimal("0.01")
+    total = cgst = sgst = igst = ZERO
     for line in challan.lines.all():
-        line.value = (line.qty * line.rate).quantize(Decimal("0.01"))
-        line.save(update_fields=["value"])
+        line.value = (line.qty * line.rate).quantize(cents)
+        if interstate:
+            line.igst_amount, line.cgst_amount, line.sgst_amount = (line.value * line.gst_rate / 100).quantize(cents), ZERO, ZERO
+        else:
+            half = (line.value * line.gst_rate / 200).quantize(cents)
+            line.igst_amount, line.cgst_amount, line.sgst_amount = ZERO, half, half
+        line.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount"])
         total += line.value
-    challan.value = total
-    tax = (total * challan.gst_rate / 100).quantize(Decimal("0.01"))
-    if challan.party.state_id and challan.party.state_id != challan.company.state_id:
-        challan.igst_amount, challan.cgst_amount, challan.sgst_amount = tax, ZERO, ZERO
-    else:
-        half = (total * challan.gst_rate / 200).quantize(Decimal("0.01"))
-        challan.igst_amount, challan.cgst_amount, challan.sgst_amount = ZERO, half, half
+        cgst, sgst, igst = cgst + line.cgst_amount, sgst + line.sgst_amount, igst + line.igst_amount
+    challan.value, challan.cgst_amount, challan.sgst_amount, challan.igst_amount = total, cgst, sgst, igst
     challan.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount", "updated_at"])
 
 
@@ -420,6 +476,8 @@ def post_nrgp(challan, *, user=None, request=None):
         asked[line.receipt_line_id] += line.qty
     for line in lines:
         rl = line.receipt_line
+        if rl is None:
+            raise ValidationError(f"Line {line.line_no}: pick the customer challan the goods came in on.")
         if rl.receipt.party_id != challan.party_id:
             raise ValidationError(f"Line {line.line_no}: challan {rl.receipt.number} is another customer's.")
         if rl.receipt.date > challan.date:

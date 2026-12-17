@@ -286,7 +286,8 @@ class NrgpChallan(models.Model):
     packages = models.PositiveIntegerField(default=0)
     removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time the goods leave")
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=18,
-                                   help_text="Rate the GST is shown at on the challan (not charged)")
+                                   help_text="GST rate for a line whose item's HSN has no rate on the challan date; each line "
+                                             "carries its own rate (shown on the challan, not charged)")
     value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
@@ -315,14 +316,28 @@ class NrgpChallan(models.Model):
 
 
 class NrgpLine(models.Model):
+    """One part going back. GST is worked out per line, as CMC does (GPDATA SED_AMT / SHE_AMT / BED_AMT): each part
+    at its own rate, so one challan can carry 12% and 18% lines.
+
+    `receipt_line` is the customer challan line the goods came in on. It is empty only for lines loaded from CMC whose
+    receipt is older than the app's data (before Apr-2025); those keep the customer's challan number and date here."""
+
     challan = models.ForeignKey(NrgpChallan, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
-    receipt_line = models.ForeignKey(JobWorkReceiptLine, on_delete=models.PROTECT, related_name="nrgp_lines",
+    receipt_line = models.ForeignKey(JobWorkReceiptLine, null=True, blank=True, on_delete=models.PROTECT, related_name="nrgp_lines",
                                      help_text="The customer challan line these goods came in on")
+    source_challan_no = models.CharField(max_length=30, blank=True,
+                                         help_text="Customer challan (F57) no. when the receipt is not in the app")
+    source_challan_date = models.DateField(null=True, blank=True)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
     rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Value per unit from the customer's challan")
     value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    hsn_code = models.CharField(max_length=8, blank=True)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    igst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     order_line = models.ForeignKey("sales.CustomerOrderLine", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:

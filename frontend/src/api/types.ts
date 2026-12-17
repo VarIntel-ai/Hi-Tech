@@ -354,6 +354,9 @@ export interface DocLine {
   rate: Decimal
   discount_pct: Decimal
   order_line?: number | null
+  /** On a debit / credit note: the bill line it corrects. */
+  against_line?: number | null
+  against_line_no?: number | null
   hsn_code?: string
   uqc?: string
   discount_amount?: Decimal
@@ -476,8 +479,14 @@ export interface SalesNote extends TaxDocument {
   note_type_display: string
   against_invoice: number | null
   against_invoice_number: string
-  reason: 'RATE' | 'REJ' | 'SHORT' | 'OTHER'
+  reason: 'RATE' | 'REJ' | 'WRONG' | 'SHORT' | 'OTHER'
   reason_display: string
+  /** GST return reason code (01 sales return ... 07 others); empty = the usual one for the reason. */
+  gst_reason: '' | '01' | '02' | '03' | '04' | '05' | '06' | '07'
+  gst_reason_display?: string
+  /** The customer's own debit note this note answers (CMC DNCN_NO / DNCN_DT). */
+  customer_ref_no: string
+  customer_ref_date: string | null
   location: number | null
 }
 

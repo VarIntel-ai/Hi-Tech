@@ -53,7 +53,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
       return
     }
     const key = rowKey(latest.current[i], i)
-    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null })
+    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null, against_line: null })
     if (!party) return
     try {
       const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(

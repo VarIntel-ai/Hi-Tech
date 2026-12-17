@@ -285,7 +285,7 @@ class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     def get_queryset(self):
         # Each row says how far it has got (stage dots on the list) without a query per row.
         return services.with_stage(super().get_queryset(), notes=True)
-    search_fields = ["number", "bill_name", "bill_gstin"]
+    search_fields = ["number", "bill_name", "bill_gstin", "customer_ref_no"]
     grid_columns = {**DOCUMENT_GRID, "type": Col("note_type", CHOICE)}
 
     @action(detail=True, methods=["post"], url_path="post")

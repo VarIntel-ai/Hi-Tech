@@ -17,6 +17,15 @@ from apps.sales.models import SalesInvoice
 PASSWORD = "Second-Org-Pass!42"
 
 
+def postgres_only(test):
+    """Move locks are Postgres advisory locks; on SQLite (development) they are skipped by design."""
+    from unittest import skipUnless
+
+    from django.db import connection
+
+    return skipUnless(connection.vendor == "postgresql", "move locks need PostgreSQL")(test)
+
+
 class OrganisationTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -209,6 +218,7 @@ class OrganisationTests(TestCase):
             self.assertEqual(self.client.get("/admin/", HTTP_HOST="hitech.localhost").status_code, 404)
             self.assertEqual(self.client.get("/admin/", HTTP_HOST="admin.localhost").status_code, 302)
 
+    @postgres_only
     def test_while_an_organisation_is_being_moved_its_requests_wait_outside(self):
         from django.db import connections
 
@@ -225,6 +235,7 @@ class OrganisationTests(TestCase):
             mover.close()  # ends the session: the lock goes with it
         self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="other.localhost").status_code, 200)
 
+    @postgres_only
     def test_a_request_sees_where_the_organisation_lives_now_not_a_cached_list(self):
         from apps.core import fence, tenant
 
@@ -263,6 +274,7 @@ class OrganisationTests(TestCase):
             r = self.client.put("/api/companies/limits/", {"max_users": 50}, content_type="application/json", **auth)
             self.assertEqual(r.status_code, 200, r.content)
 
+    @postgres_only
     def test_changes_at_the_platform_address_wait_while_an_organisation_moves(self):
         from unittest import mock
 
@@ -306,6 +318,7 @@ class OrganisationTests(TestCase):
                                  content_type="application/json", **auth)
             self.assertEqual(r.status_code, 403, r.content)
 
+    @postgres_only
     def test_a_django_admin_change_at_the_first_address_waits_while_another_organisation_moves(self):
         from unittest import mock
 
@@ -322,3 +335,26 @@ class OrganisationTests(TestCase):
                 self.assertEqual(self.client.get("/admin/", HTTP_HOST="hitech.localhost").status_code, 302)
         finally:
             mover.close()
+
+    def test_a_failed_setup_leaves_no_organisation_and_can_be_run_again(self):
+        from django.core.management.base import CommandError
+
+        with self.assertRaises(CommandError):
+            call_command("create_organisation", slug="third", name="Third Co", admin="boss", admin_password=PASSWORD,
+                         unit_code="TC1", unit_name="THIRD", unit_state="99", unit_city="X", unit_pincode="122001",
+                         unit_address="Plot 3", stdout=StringIO())
+        self.assertFalse(Organisation.objects.filter(slug="third").exists())
+        from unittest import mock
+
+        from apps.core.models import FinancialYear
+
+        with mock.patch.object(FinancialYear.objects, "create", side_effect=RuntimeError("disk full")), \
+                self.assertRaises(CommandError):  # fails half-way, after the unit is made
+            call_command("create_organisation", slug="third", name="Third Co", admin="boss", admin_password=PASSWORD,
+                         unit_code="TC1", unit_name="THIRD", unit_state="06", unit_city="X", unit_pincode="122001",
+                         unit_address="Plot 3", stdout=StringIO())
+        self.assertFalse(Organisation.objects.filter(slug="third").exists())
+        call_command("create_organisation", slug="third", name="Third Co", admin="boss", admin_password=PASSWORD,
+                     unit_code="TC1", unit_name="THIRD", unit_state="06", unit_city="X", unit_pincode="122001",
+                     unit_address="Plot 3", stdout=StringIO())
+        self.assertTrue(Organisation.objects.get(slug="third").is_active)

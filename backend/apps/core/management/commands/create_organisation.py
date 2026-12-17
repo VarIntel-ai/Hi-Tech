@@ -77,18 +77,54 @@ class Command(BaseCommand):
                 raise CommandError(f"{source.name} has no role '{o['admin_role']}' to give the new administrator "
                                    "(--admin-role, --roles-from). Nothing was made.")
 
+        # Everything that can be checked first is checked before anything is made.
+        if o["own_database"]:
+            for key in ("db_host", "db_name", "db_user"):
+                if not o[key]:
+                    raise CommandError(f"--{key.replace('_', '-')} is needed with --own-database.")
+        if not State.objects.using("default").filter(code=o["unit_state"]).exists():
+            raise CommandError(f"No state with GST code {o['unit_state']}. Nothing was made.")
+
+        # Made switched off: nobody can use it until every step below has worked; on any failure it is taken away
+        # again, so the same command can simply be run again.
         with transaction.atomic(using="default"):
             org = Organisation.objects.using("default").create(
-                slug=slug, name=o["name"], domains=o["domain"],
+                slug=slug, name=o["name"], domains=o["domain"], is_active=False,
                 database=Organisation.Storage.OWN if o["own_database"] else Organisation.Storage.SHARED)
             if o["own_database"]:
-                for key in ("db_host", "db_name", "db_user"):
-                    if not o[key]:
-                        raise CommandError(f"--{key.replace('_', '-')} is needed with --own-database.")
                 target = OrgDatabase(organisation=org, hosted_by=o["db_hosted_by"], host=o["db_host"], port=o["db_port"],
                                      name=o["db_name"], user=o["db_user"], sslmode=o["db_sslmode"])
                 target.set_password(o["db_password"])
                 target.save(using="default")
+
+        try:
+            company, made_roles, alias = self._fill(org, o, roles)
+        except Exception as exc:
+            OrgDatabase.objects.using("default").filter(organisation=org).delete()
+            Organisation.objects.using("default").filter(pk=org.pk).delete()
+            forget_cache()
+            extra = (" Its own database may already have the app's tables: empty it (drop and create it again) before "
+                     "running this again.") if o["own_database"] else ""
+            if isinstance(exc, CommandError):
+                raise CommandError(f"{exc} Nothing was kept.{extra}") from exc
+            raise CommandError(f"Not made, nothing was kept: {exc}.{extra}") from exc
+        Organisation.objects.using("default").filter(pk=org.pk).update(is_active=True)
+        forget_cache()
+        self.stdout.write(self.style.SUCCESS(
+            f"Organisation {org.name} ({org.slug}) made in the {'own' if alias != 'default' else 'shared'} database: "
+            f"{len(made_roles)} roles, unit {company.code}, administrator '{o['admin']}' (changes the password at first sign-in)."))
+
+    def _fill(self, org, o, roles):
+        """The organisation's structure (own database), roles, first unit and administrator."""
+        import datetime
+
+        from django.utils import timezone
+
+        from apps.core.models import (Company, CompanyMembership, FinancialYear, OrgRole, State, UserSecurity)
+        from apps.core.moving import copy_reference_lists, offset_sequences
+        from apps.core.routing import alias_for
+        from apps.core.tenancy import migrating, use_org
+        from apps.core.usernames import internal_username
 
         alias = alias_for(org)
         if alias != "default":
@@ -129,8 +165,5 @@ class Command(BaseCommand):
             role = made_roles.get(o["admin_role"])
             if role is not None:
                 admin.groups.add(role)
-        forget_cache()
-        self.stdout.write(self.style.SUCCESS(
-            f"Organisation {org.name} ({org.slug}) made in the {'own' if alias != 'default' else 'shared'} database: "
-            f"{len(made_roles)} roles, unit {company.code}, administrator '{o['admin']}' (changes the password at first sign-in)."))
+        return company, made_roles, alias
 

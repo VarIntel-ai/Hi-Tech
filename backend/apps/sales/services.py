@@ -106,7 +106,7 @@ def filter_stage(docs, stage, *, notes=False):
 
 
 def allocate_job_work(invoice):
-    """Match each line of a job work invoice to the customer's challans, oldest first.
+    """Match each line of a job work invoice to the customer's challans, oldest customer challan (F57) date first, as CMC.
 
     Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered."""
     from apps.gate.services import open_challan_lines
@@ -1038,12 +1038,27 @@ def reopen_invoice(invoice, *, user=None, request=None):
 
 
 def _gives_parts_back(note):
-    """A rejection credit note on a job work invoice: the customer's parts are with us again."""
-    return (note.returns_stock and note.against_invoice_id is not None
+    """A rejection or wrong-bill credit note on a job work invoice: the parts count as with us again, on the customer's
+    challans (gate.services._less_credited)."""
+    return (note.puts_parts_back and note.against_invoice_id is not None
             and JobWorkReturn.objects.filter(invoice_id=note.against_invoice_id).exists())
 
 
-QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.SHORT)
+QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.WRONG, SalesNote.Reason.SHORT)
+
+
+def _link_bill_lines(note, inv):
+    """Point each note line at the bill line it corrects (CMC REF_BILLDATAID) when the bill has just one line of
+    that item; with several, the user picks it on the screen."""
+    if inv is None:
+        return
+    by_item = defaultdict(list)
+    for line in inv.lines.all():
+        by_item[line.item_id].append(line)
+    for line in note.lines.filter(against_line__isnull=True):
+        if len(by_item[line.item_id]) == 1:
+            line.against_line = by_item[line.item_id][0]
+            line.save(update_fields=["against_line"])
 
 
 def _check_credit_note(note, inv):
@@ -1077,6 +1092,19 @@ def _check_credit_note(note, inv):
         if qty > room:
             raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id]}, and {taken[item_id]} is already "
                                   f"credited; only {max(room, ZERO)} can come back.")
+    # And per bill line, for lines that say which one they correct.
+    asked = defaultdict(lambda: ZERO)
+    for line in note.lines.filter(against_line__isnull=False).select_related("against_line"):
+        if line.against_line.invoice_id != inv.pk or line.against_line.item_id != line.item_id:
+            raise ValidationError(f"Line {line.line_no}: the bill line is not this item on invoice {inv.number}.")
+        asked[line.against_line] += line.qty
+    for bill_line, qty in asked.items():
+        before = SalesNoteLine.objects.filter(
+            note__in=earlier.filter(reason__in=QTY_REASONS), against_line=bill_line,
+        ).aggregate(q=Sum("qty"))["q"] or ZERO
+        if before + qty > bill_line.qty:
+            raise ValidationError(f"Bill line {bill_line.line_no}: {bill_line.qty} billed and {before} already credited; "
+                                  f"only {max(bill_line.qty - before, ZERO)} can be credited.")
 
 
 @transaction.atomic
@@ -1094,8 +1122,12 @@ def post_note(note, *, user=None, request=None):
         raise ValidationError({"location": "Choose the location that receives the returned goods."})
     recalculate(note)
     _check_einvoice_rates(note)
+    _link_bill_lines(note, inv)
+    if note.lines.filter(against_line__isnull=False).exclude(against_line__invoice=inv).exists():
+        raise ValidationError({"lines": "A line points at a bill line of another invoice: pick it again."})
     if note.note_type == SalesNote.NoteType.CREDIT:
         _check_credit_note(note, inv)
+    note.gst_reason = note.get_gst_reason()
 
     company, party = note.company, note.party
     note.number = NumberSeries.allocate(note.series_id)

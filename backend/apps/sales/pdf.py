@@ -142,6 +142,9 @@ def _page(doc, copy, is_invoice):
     elif doc.against_invoice_id:
         inv = doc.against_invoice
         meta.append(["Against invoice", f"{inv.number} dt. {inv.date:%d-%m-%Y}", "Reason", doc.get_reason_display()])
+    if not is_invoice and doc.customer_ref_no:
+        ref_date = f" dt. {doc.customer_ref_date:%d-%m-%Y}" if doc.customer_ref_date else ""
+        meta.append(["Your debit note", f"{doc.customer_ref_no}{ref_date}", "GST reason", doc.get_gst_reason_display() or "-"])
     meta_t = Table([[_p(a, SMALL_B), _p(b), _p(c, SMALL_B), _p(d)] for a, b, c, d in meta],
                    colWidths=[width * 0.16, width * 0.34, width * 0.16, width * 0.34])
     meta_t.setStyle(GRID)

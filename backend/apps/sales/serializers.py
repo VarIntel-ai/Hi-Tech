@@ -155,12 +155,14 @@ def _check_discount(attrs):
 
 class NoteLineSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="item.code", read_only=True)
+    against_line_no = serializers.IntegerField(source="against_line.line_no", read_only=True, default=None)
 
     class Meta:
         model = SalesNoteLine
-        fields = ["id", "line_no", "item", "item_code", "description", "qty", "rate", "discount_pct", *LINE_COMPUTED]
+        fields = ["id", "line_no", "item", "item_code", "description", "qty", "rate", "discount_pct", "against_line",
+                  "against_line_no", *LINE_COMPUTED]
         read_only_fields = ["id", "line_no", *LINE_COMPUTED]
-        extra_kwargs = {"description": {"required": False}}
+        extra_kwargs = {"description": {"required": False}, "against_line": {"required": False}}
 
     def validate(self, attrs):
         # A rate-only note has quantity 0; nothing may be negative.
@@ -458,6 +460,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
 
     note_type_display = serializers.CharField(source="get_note_type_display", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+    gst_reason_display = serializers.CharField(source="get_gst_reason_display", read_only=True)
     against_invoice_number = serializers.CharField(source="against_invoice.number", read_only=True, default="")
     line_model = SalesNoteLine
     parent_field = "note"
@@ -468,7 +471,8 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "id", "note_type", "note_type_display", "series", "series_code", "number", "date", "status",
             "status_display", "invoice_type", "invoice_type_display", "party", "party_name", "bill_name",
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
-            "against_invoice", "against_invoice_number", "reason", "reason_display", "location", "remarks",
+            "against_invoice", "against_invoice_number", "reason", "reason_display", "gst_reason", "gst_reason_display",
+            "customer_ref_no", "customer_ref_date", "location", "remarks",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
             "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]
@@ -484,6 +488,16 @@ class SalesNoteSerializer(TaxDocumentSerializer):
         party = attrs.get("party") or (self.instance and self.instance.party)
         if inv and (inv.company_id != self.context["company"].pk or inv.party_id != party.pk):
             raise serializers.ValidationError({"against_invoice": "Pick an invoice of the same party."})
+        if "against_invoice" not in attrs and self.instance is not None:
+            inv = self.instance.against_invoice
+        for n, line in enumerate(attrs.get("lines", []), start=1):
+            bill_line = line.get("against_line")
+            if bill_line is None:
+                continue
+            if inv is None or bill_line.invoice_id != inv.pk:
+                raise serializers.ValidationError({"lines": f"Line {n}: the bill line must be on the invoice the note is against."})
+            if bill_line.item_id != line["item"].pk:
+                raise serializers.ValidationError({"lines": f"Line {n}: bill line {bill_line.line_no} is for another item."})
         return attrs
 
 

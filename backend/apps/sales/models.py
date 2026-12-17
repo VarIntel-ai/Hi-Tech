@@ -290,12 +290,27 @@ class SalesNote(TaxDocument):
     class Reason(models.TextChoices):
         RATE = "RATE", "Rate difference"
         REJECTION = "REJ", "Rejection / return"
+        WRONG = "WRONG", "Wrong bill / correction"
         SHORT = "SHORT", "Short supply"
         OTHER = "OTHER", "Other"
+
+    class GstReason(models.TextChoices):
+        """The reason the GST return asks for (CMC BILLMAS_DC.REASON_FOR)."""
+        SALES_RETURN = "01", "01 Sales return"
+        DISCOUNT = "02", "02 Post sale discount"
+        DEFICIENCY = "03", "03 Deficiency in service"
+        CORRECTION = "04", "04 Correction in invoice"
+        POS_CHANGE = "05", "05 Change in place of supply"
+        FINALIZATION = "06", "06 Finalization of provisional assessment"
+        OTHERS = "07", "07 Others"
 
     note_type = models.CharField(max_length=2, choices=NoteType.choices)
     against_invoice = models.ForeignKey(SalesInvoice, null=True, blank=True, on_delete=models.PROTECT, related_name="notes")
     reason = models.CharField(max_length=5, choices=Reason.choices, default=Reason.RATE)
+    gst_reason = models.CharField(max_length=2, choices=GstReason.choices, blank=True)
+    customer_ref_no = models.CharField(max_length=30, blank=True,
+                                       help_text="The customer's own debit note number this note answers (CMC DNCN_NO)")
+    customer_ref_date = models.DateField(null=True, blank=True, help_text="Date of the customer's debit note (CMC DNCN_DT)")
     location = models.ForeignKey(
         "masters.Location", null=True, blank=True, on_delete=models.PROTECT, help_text="Receive returned goods into"
     )
@@ -315,6 +330,27 @@ class SalesNote(TaxDocument):
     def returns_stock(self):
         return self.note_type == self.NoteType.CREDIT and self.reason == self.Reason.REJECTION
 
+    @property
+    def puts_parts_back(self):
+        """On a job work bill, the parts it credits count as still with us, on the challans the bill took them from.
+        CMC does this for wrong-bill notes (D_TYPE S: 96 knock-off rows, 87,751 parts) without any stock entry; the
+        app also does it for rejection returns, whose parts come back into stock."""
+        return self.note_type == self.NoteType.CREDIT and self.reason in (self.Reason.REJECTION, self.Reason.WRONG)
+
+    def get_gst_reason(self):
+        """The GST reason, or the usual one for the note's reason when none was picked."""
+        if self.gst_reason:
+            return self.gst_reason
+        if self.reason == self.Reason.REJECTION:
+            return self.GstReason.SALES_RETURN
+        if self.reason == self.Reason.WRONG:
+            return self.GstReason.CORRECTION
+        return self.GstReason.OTHERS
+
 
 class SalesNoteLine(TaxLine):
     note = models.ForeignKey(SalesNote, on_delete=models.CASCADE, related_name="lines")
+    against_line = models.ForeignKey(
+        SalesInvoiceLine, null=True, blank=True, on_delete=models.PROTECT, related_name="note_lines",
+        help_text="The bill line this line corrects (CMC REF_BILLDATAID)",
+    )

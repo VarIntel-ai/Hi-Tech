@@ -189,3 +189,67 @@ class LostReplyTests(StandaloneEwayBillTests):
         with mock.patch.object(MockProvider, "generate_bill", autospec=True, side_effect=ProviderError("timed out")):
             res = self.client.post(f"/api/gst/eway-bills/{other['id']}/generate/")
         self.assertEqual(res.status_code, 400)
+
+
+@override_settings(MEDIA_ROOT="/tmp/erp-test-media", EINVOICE_PROVIDER="mock")
+class GoodsHsnTests(StandaloneEwayBillTests):
+    """A customer's part carries a service SAC; its e-way bill takes the goods HSN from the item master, can be
+    changed on the bill's e-way bill draft, and a part with none is named."""
+
+    test_job_work_invoice_prefill_and_generate = test_checks_before_sending = test_service_hsn_item_reuses_last_goods_hsn = None
+    test_cancelling_invoice_cancels_its_eway_bill = test_old_bill_cannot_be_cancelled = None
+    test_challan_from_party_and_permissions = test_sandbox_generate_bill = None
+
+    def _service_part(self, goods_hsn=""):
+        Hsn.objects.filter(pk=self.plate.hsn_id).update(is_service=True)
+        self.plate.goods_hsn = goods_hsn
+        self.plate.save()
+        self.plate.refresh_from_db()
+
+    def test_goods_hsn_comes_first(self):
+        self._service_part("76169990")
+        self.assertEqual(ewaybill._goods_hsn(self.plate), "76169990")
+
+    def test_item_master_checks_goods_hsn(self):
+        for bad in ("998898", "12A4", "123"):
+            res = self.client.patch(f"/api/masters/items/{self.plate.pk}/", {"goods_hsn": bad}, format="json")
+            self.assertEqual(res.status_code, 400, bad)
+            self.assertIn("goods_hsn", res.data)
+        res = self.client.patch(f"/api/masters/items/{self.plate.pk}/", {"goods_hsn": "7616"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_missing_goods_hsn_names_the_part(self):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError
+        from apps.sales import services
+        from apps.sales.models import SalesInvoice
+
+        inv = self._posted_job_work_invoice()
+        self._service_part("")
+        invoice = SalesInvoice.objects.get(pk=inv["id"])
+        invoice.vehicle_no, invoice.distance_km = "HR55AB1234", 18
+        invoice.save()
+        with self.assertRaises((ValidationError, DjangoValidationError)) as ctx:
+            services.make_eway_bill(invoice)
+        self.assertIn("no goods HSN", str(ctx.exception))
+        self.assertIn(self.plate.code, str(ctx.exception))
+        self._service_part("7616")
+        self.assertTrue(services.make_eway_bill(invoice))
+
+    def test_need_counts_the_parts_and_notes_services_left_out(self):
+        """Over Rs 50,000 is judged on the goods that move: the customer's parts plus the bill, not the bill alone;
+        the e-way bill says the services on the invoice and IRN were left out."""
+        from apps.sales.models import SalesInvoice
+
+        inv = self._posted_job_work_invoice()
+        invoice = SalesInvoice.objects.get(pk=inv["id"])
+        need = ewaybill.ewb_need(invoice)
+        self.assertTrue(need["needed"])
+        self.assertEqual(D(need["goods_value"]), D("108000.00") + D(inv["grand_total"]))
+        res = self.client.get(f"/api/sales/invoices/{inv['id']}/")
+        self.assertEqual(res.data["ewb_need"]["needed"], True)
+        self._service_part("7616")
+        pre = self.client.get(f"/api/gst/eway-bills/prefill/?invoice={inv['id']}").data
+        self.assertIn("left out", pre["remarks"])
+        self.assertIn("only for goods, not for services", pre["remarks"])
+        self.assertLessEqual(len(pre["remarks"]), 200)

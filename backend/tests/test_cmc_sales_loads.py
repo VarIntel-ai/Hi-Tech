@@ -116,11 +116,11 @@ class CmcArithmeticTests(SimpleTestCase):
         self.assertEqual(line_rate(D("3892.25"), D("0.5"), D("1946.12"))[0], D("0.5000"))
 
     def test_app_tax_code_on_cmc_lines(self):
-        # B2/26-27/00337 line 1: 12386.50 x 9% = 1114.785 -> CMC 1114.79 (its bills mostly round half a paise to even,
-        # this one up): the app's half-even gives 1114.78, so CMC's own amount is kept.
+        # B2/26-27/00337 line 1: 12386.50 x 9 / 100 = 1114.785 is 1114.78500..01 as a double, so CMC shows 1114.79
+        # (exact half to even would give 1114.78); the app works it out as CMC does, so nothing needs keeping.
         row = BILL_LINES[1]
-        self.assertEqual(tax.compute_line(tax.LineIn(D(1), D("12386.50"), D(18)), tax.INTRA, tax.BILL_TAX_ROUNDING).cgst_amount, D("1114.78"))
-        self.assertEqual(line_amounts(row, tax.BILL_TAX_ROUNDING)[2:7], (D("12386.50"), D("1114.79"), D("1114.79"), D("0"), True))
+        self.assertEqual(tax.compute_line(tax.LineIn(D(1), D("12386.50"), D(18)), tax.INTRA, tax.BILL_TAX_ROUNDING).cgst_amount, D("1114.79"))
+        self.assertEqual(line_amounts(row, tax.BILL_TAX_ROUNDING)[2:7], (D("12386.50"), D("1114.79"), D("1114.79"), D("0"), False))
         # Line 2 matches the app exactly.
         self.assertFalse(line_amounts(BILL_LINES[2], tax.BILL_TAX_ROUNDING)[6])
         # H2/26-27/00118 line 4: 8602.50 x 9% = 774.225; notes round half up (774.23) but CMC wrote 774.22.

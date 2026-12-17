@@ -52,25 +52,32 @@ def quality_settings(company):
 # ---------------------------------------------------------------- stock helpers
 
 
-def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, reference, source):
+def _line_owner(line):
+    """Whose parts a production line makes: the work order's customer for job work, else own stock."""
+    return line.wo_line.work_order.party if line.wo_line.work_order.party_id else None
+
+
+def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, reference, source, owner=None):
     if not item.is_stocked or not (qty_in or qty_out):
         return
     if qty_out and not company.allow_negative_stock:
-        available = stock_on_hand(item, location, lock=True)
+        available = stock_on_hand(item, location, lock=True, owner=owner)
         if available < qty_out:
-            raise ValidationError(f"Not enough {item.code} at {location.code}: {available} in stock, {qty_out} needed.")
+            whose = f"{owner.name}'s own parts" if owner else "own stock"
+            raise ValidationError(f"Not enough {item.code} at {location.code}: {available} in stock ({whose}), {qty_out} needed.")
     StockMovement.objects.create(company=company, item=item, location=location, date=when, qty_in=qty_in, qty_out=qty_out,
-                                 reference=reference[:60], source_model=source._meta.label, source_id=source.pk)
+                                 reference=reference[:60], source_model=source._meta.label, source_id=source.pk, owner=owner)
 
 
 def _reverse(source, reference):
     """Undo every stock movement a document made (newest first), refusing if the parts have moved on."""
     for m in StockMovement.objects.filter(source_model=source._meta.label, source_id=source.pk).select_related("item", "location").order_by("-id"):
-        if m.qty_in and not m.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
+        if m.qty_in and not m.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True, owner=m.owner) < m.qty_in:
             raise ValidationError(f"{m.item.code} from this document has already left {m.location.code}; it cannot be taken back.")
     for m in list(StockMovement.objects.filter(source_model=source._meta.label, source_id=source.pk).order_by("-id")):
         StockMovement.objects.create(company=m.company, item=m.item, location=m.location, date=m.date, qty_in=m.qty_out,
-                                     qty_out=m.qty_in, reference=reference[:60], source_model=m.source_model, source_id=m.source_id)
+                                     qty_out=m.qty_in, reference=reference[:60], source_model=m.source_model, source_id=m.source_id,
+                                     owner_id=m.owner_id)
 
 
 # ---------------------------------------------------------------- BOM / check sheet approval and revisions
@@ -296,18 +303,23 @@ def post_entry(entry, *, user=None, request=None):
     qs = quality_settings(entry.company)
     entry.number = NumberSeries.allocate(entry.series_id, entry.date)
     ref = f"Production {entry.number}"
-    for l in entry.lines.select_related("item", "to_location", "entry__from_location"):
+    for l in entry.lines.select_related("item", "to_location", "entry__from_location", "wo_line__work_order__party"):
         fill_consumption(l)
+        owner = _line_owner(l)
         for c in l.consumption.select_related("item", "location"):
-            _move(entry.company, c.item, c.location, entry.date, qty_out=c.qty, reference=ref, source=entry)
+            # the customer's own parts are used from their stock; chemicals and other material from own stock
+            _move(entry.company, c.item, c.location, entry.date, qty_out=c.qty, reference=ref, source=entry,
+                  owner=owner if c.is_customer_supplied else None)
         l.needs_qc = l.item.needs_inspection
         if l.needs_qc and qs.qc_hold_location is None:
             raise ValidationError(f"{l.item.code} needs inspection: set the QC hold store in Production settings first.")
         if l.rej_qty and qs.rejection_location is None:
             raise ValidationError("Set the rejection store in Production settings first.")
-        _move(entry.company, l.item, qs.qc_hold_location if l.needs_qc else l.to_location, entry.date, qty_in=l.ok_qty, reference=ref, source=entry)
+        _move(entry.company, l.item, qs.qc_hold_location if l.needs_qc else l.to_location, entry.date, qty_in=l.ok_qty, reference=ref,
+              source=entry, owner=owner)
         if l.rej_qty:
-            _move(entry.company, l.item, qs.rejection_location, entry.date, qty_in=l.rej_qty, reference=f"{ref} rejected", source=entry)
+            _move(entry.company, l.item, qs.rejection_location, entry.date, qty_in=l.rej_qty, reference=f"{ref} rejected", source=entry,
+                  owner=owner)
         l.save(update_fields=["needs_qc"])
     entry.status, entry.posted_by, entry.posted_at = ProductionEntry.Status.POSTED, user, timezone.now()
     entry.save()
@@ -406,10 +418,11 @@ def inspect(company, *, line, when, accepted, rejected, hold, reject_reason=None
         row.inspection = insp
     InspectionReading.objects.bulk_create(rows)
     ref = f"QC {line.entry.number}"
-    _move(company, line.item, qs.qc_hold_location, when, qty_out=accepted + rejected, reference=ref, source=insp)
-    _move(company, line.item, line.to_location, when, qty_in=accepted, reference=ref, source=insp)
+    owner = _line_owner(line)
+    _move(company, line.item, qs.qc_hold_location, when, qty_out=accepted + rejected, reference=ref, source=insp, owner=owner)
+    _move(company, line.item, line.to_location, when, qty_in=accepted, reference=ref, source=insp, owner=owner)
     if rejected:
-        _move(company, line.item, qs.rejection_location, when, qty_in=rejected, reference=f"{ref} rejected", source=insp)
+        _move(company, line.item, qs.rejection_location, when, qty_in=rejected, reference=f"{ref} rejected", source=insp, owner=owner)
     audit.record("CREATE", insp, user=user, request=request, changes={"result": result})
     return insp
 
@@ -448,12 +461,13 @@ def decide(insp, *, ok, reject, rework, remarks, reject_reason=None, user=None, 
     line = insp.production_line
     when = timezone.localdate()
     ref = f"Hold decision QC {insp.pk}"
-    _move(insp.company, line.item, qs.qc_hold_location, when, qty_out=insp.hold_qty, reference=ref, source=insp)
-    _move(insp.company, line.item, line.to_location, when, qty_in=ok, reference=ref, source=insp)
+    owner = _line_owner(line)
+    _move(insp.company, line.item, qs.qc_hold_location, when, qty_out=insp.hold_qty, reference=ref, source=insp, owner=owner)
+    _move(insp.company, line.item, line.to_location, when, qty_in=ok, reference=ref, source=insp, owner=owner)
     if reject:
-        _move(insp.company, line.item, qs.rejection_location, when, qty_in=reject, reference=ref, source=insp)
+        _move(insp.company, line.item, qs.rejection_location, when, qty_in=reject, reference=ref, source=insp, owner=owner)
     if rework:
-        _move(insp.company, line.item, qs.rework_location, when, qty_in=rework, reference=ref, source=insp)
+        _move(insp.company, line.item, qs.rework_location, when, qty_in=rework, reference=ref, source=insp, owner=owner)
     insp.dev_ok_qty, insp.dev_reject_qty, insp.dev_rework_qty = ok, reject, rework
     if reject and reject_reason is not None and insp.reject_reason_id is None:
         insp.reject_reason = reject_reason

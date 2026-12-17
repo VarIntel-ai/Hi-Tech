@@ -498,12 +498,14 @@ class NrgpLineSerializer(serializers.ModelSerializer):
     rate = serializers.DecimalField(max_digits=14, decimal_places=4, required=False)
     gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True,
                                        help_text="Leave out to take the item's HSN rate on the challan date")
+    # The rate starts as the receipt's; a line whose rate was changed by hand shows the receipt's rate beside it.
+    receipt_rate = serializers.DecimalField(source="receipt_line.rate", max_digits=14, decimal_places=4, read_only=True, default=None)
 
     class Meta:
         model = NrgpLine
         fields = ["id", "line_no", "receipt_line", "receipt", "receipt_number", "receipt_date", "challan_no", "source_challan_no",
                   "source_challan_date", "location_code", "item", "item_code", "item_name", "uom", "hsn_code", "qty", "rate",
-                  "value", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount", "order_line"]
+                  "value", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount", "order_line", "receipt_rate"]
         read_only_fields = ["id", "line_no", "item", "value", "order_line", "hsn_code", "cgst_amount", "sgst_amount",
                             "igst_amount", "source_challan_no", "source_challan_date"]
         # Lines made on the screen always come from one of the customer's challan lines.
@@ -512,6 +514,12 @@ class NrgpLineSerializer(serializers.ModelSerializer):
     def validate_qty(self, value):
         if value <= 0:
             raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+    def validate_rate(self, value):
+        # 0 is allowed (a part sent back with no value given); a negative value is not.
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Rate cannot be negative; give 0 if the part has no value.")
         return value
 
     def validate_gst_rate(self, value):

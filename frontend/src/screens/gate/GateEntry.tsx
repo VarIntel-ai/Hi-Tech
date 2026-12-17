@@ -219,7 +219,7 @@ const blank = (): Form => ({
   vehicle_no: '', lr_no: '', delivery_person: '', contact_no: '', eway_bill_no: '', no_eway_bill: false, no_eway_bill_reason: '', remarks: '',
   consignee: null, lr_date: null, driver_licence_no: '', vehicle_insurance_no: '', is_service: false,
   original_invoice: null, original_invoice_no: '', original_invoice_date: null,
-  bill_date: today(), challan_date: null, eway_bill_date: null,
+  bill_date: null, challan_date: null, eway_bill_date: null,
 })
 
 export function GateEntryEditor() {

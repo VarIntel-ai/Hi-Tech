@@ -84,6 +84,30 @@ class JobWorkInvoiceTests(test_gate.GateFlowTests):
         nxt = self._invoice("100", date="2026-06-21")
         self.assertEqual([(r["f57_no"], r["previous_qty"]) for r in nxt["annexure"]], [("2146", "0.000")])
 
+    def test_deleting_a_draft_frees_its_challans_and_numbers_nothing(self):
+        """The bill screen's Delete draft: a never-numbered draft goes, its challan picks are freed, the series
+        is untouched; a posted bill, or one that was numbered before, is refused."""
+        from apps.sales.models import SalesInvoice
+
+        self._two_challans()
+        draft = self._invoice("900")
+        res = self.client.delete(f"/api/sales/invoices/{draft['id']}/")
+        self.assertEqual(res.status_code, 204, getattr(res, "data", None))
+        self.assertFalse(SalesInvoice.objects.filter(pk=draft["id"]).exists())
+        nxt = self._invoice("900", date="2026-06-21")
+        self.assertEqual([(r["f57_no"], r["previous_qty"]) for r in nxt["annexure"]], [("2146", "0.000"), ("2147", "0.000")])
+        posted = self.client.post(f"/api/sales/invoices/{nxt['id']}/post/")
+        self.assertEqual(posted.status_code, 200, posted.data)
+        self.assertTrue(posted.data["number"].endswith("1") or posted.data["number"].endswith("0001"), posted.data["number"])
+        res = self.client.delete(f"/api/sales/invoices/{nxt['id']}/")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Only drafts", str(res.data))
+        # a bill that was numbered and then reopened keeps its number: it cannot be deleted either
+        SalesInvoice.objects.filter(pk=nxt["id"]).update(status="D")
+        res = self.client.delete(f"/api/sales/invoices/{nxt['id']}/")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("keeps its number", str(res.data))
+
     def test_normal_invoice_has_no_annexure(self):
         self._two_challans()
         inv = self._invoice("100", job_work=False)

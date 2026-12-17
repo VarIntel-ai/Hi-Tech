@@ -215,6 +215,8 @@ export function TextInput({ value, onChange, size = 'small', icon: Icon, suffix,
           onChange={(e) => onChange?.(e.target.value)}
           className={cn(align === 'right' && 'text-right tabular-nums', inputClassName)}
           {...rest}
+          // A number box selects what it holds on focus, so typing 120 over the default 1 gives 120, not 1201.
+          onFocus={(e) => { if (rest.type === 'number') e.currentTarget.select(); rest.onFocus?.(e) }}
         />
         {suffix && <Input.InlineAffix>{suffix}</Input.InlineAffix>}
       </Input.Wrapper>

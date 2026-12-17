@@ -80,8 +80,10 @@ class HsnRateHistoryTests(_Seeded):
         self.assertEqual(rate(self.sac, "2025-09-21"), 12)
         self.assertEqual(rate(self.sac, "2025-09-22"), 18)
         self.assertEqual(rate(self.sac, "2026-12-10"), 18)
-        # 9988: CMC charged 12% (revision 5, Mar-2021) where the app said 18% from 2017
-        self.assertEqual(rate(self.jw, "2025-09-27"), 12)
+        # 9988: CMC charged 12% (revision 5, Mar-2021) where the app said 18% from 2017, and 18% from 22-Sep-2025
+        # (its bills of 9988 parts: 12% up to May-2025, 18% from Oct-2025; CMC's tax master was never revised)
+        self.assertEqual(rate(self.jw, "2025-09-21"), 12)
+        self.assertEqual(rate(self.jw, "2025-09-22"), 18)
         self.assertEqual(rate(self.alu, "2025-04-01"), 18)
 
     def test_running_again_changes_nothing_and_dry_run_saves_nothing(self):
@@ -133,6 +135,15 @@ class HalfPaiseTests(TestCase):
     def test_note_line_half_up(self):
         cgst, total = self._cgst(CN_02_72, tax.NOTE_TAX_ROUNDING)
         self.assertEqual((cgst, total), (["3009.29"], "39455.08"))
+
+    def test_bill_line_as_a_double(self):
+        # CJ 237 of 7-Apr-2026, CGST 9%: 1525.50 x 9 / 100 is 137.29499.. as a double, so CMC shows 137.29 (exact
+        # half to even would give 137.30) and the bill's CGST is 228.04
+        t = tax.compute_document([tax.LineIn(D("84"), D("8.29"), D(18)), tax.LineIn(D("96"), D("3.25"), D(18)),
+                                  tax.LineIn(D("270"), D("5.65"), D(18))], tax.INTRA, round_off=False,
+                                 tax_rounding=tax.BILL_TAX_ROUNDING)
+        self.assertEqual([str(o.cgst_amount) for o in t.lines], ["62.67", "28.08", "137.29"])
+        self.assertEqual(t.cgst_amount, D("228.04"))
 
     def test_igst_half_to_even(self):
         # IGST 18% on 1012.25 = 182.205: CMC bills give 182.20

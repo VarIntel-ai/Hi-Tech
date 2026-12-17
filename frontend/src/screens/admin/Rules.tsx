@@ -10,9 +10,9 @@ import { Button, Card, Checkbox, ErrorBanner, Notice, PageHeader } from '../../c
 /** The switches that change how this company works (the legacy company settings). Only rules the system
  *  enforces are listed here; each one says what it changes. */
 type Rules = Pick<Company, 'einvoice_enabled' | 'round_off_invoice' | 'allow_negative_stock' | 'f57_mandatory' | 'allow_over_order_invoice' | 'purchase_receipt_needs_po'
-  | 'gate_entry_required' | 'multi_po_receipt' | 'item_authorisation' | 'order_authorisation'>
+  | 'gate_entry_required' | 'multi_po_receipt' | 'item_authorisation' | 'order_authorisation' | 'nrgp_default_reason' | 'receipt_store'>
 const KEYS: (keyof Rules)[] = ['einvoice_enabled', 'round_off_invoice', 'allow_negative_stock', 'f57_mandatory', 'allow_over_order_invoice', 'purchase_receipt_needs_po',
-  'gate_entry_required', 'multi_po_receipt', 'item_authorisation', 'order_authorisation']
+  'gate_entry_required', 'multi_po_receipt', 'item_authorisation', 'order_authorisation', 'nrgp_default_reason', 'receipt_store']
 
 function Rule({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -34,7 +34,7 @@ export function CompanyRules() {
     onSuccess: () => void refresh(),
   })
   const editable = can('core.change_company')
-  const dirty = company ? KEYS.some((k) => Boolean(form[k]) !== Boolean(company[k])) : false
+  const dirty = company ? KEYS.some((k) => (typeof company[k] === 'string' ? (form[k] ?? '') !== company[k] : Boolean(form[k]) !== Boolean(company[k]))) : false
   const rule = (key: keyof Rules, label: string, hint: string) => (
     <Rule label={label} hint={hint} checked={Boolean(form[key])} onChange={(v) => setForm((f) => ({ ...f, [key]: v }))} />
   )
@@ -49,6 +49,24 @@ export function CompanyRules() {
         <Card title="Gate and job work receipts">
           {rule('f57_mandatory', 'F57 no. is compulsory on job work receipts',
             "Stores must type the F57 no. from the principal's challan, digits only, before a receipt can be saved.")}
+          <div className="flex flex-col gap-1 border-b border-stroke-soft-200 py-3">
+            <label htmlFor="nrgp-reason" className="text-label-sm text-text-strong-950">Usual NRGP reason</label>
+            <select id="nrgp-reason" className="w-64 rounded-md border border-stroke-soft-200 bg-bg-white-0 px-2 py-1.5 text-paragraph-sm text-text-strong-950"
+              value={form.nrgp_default_reason ?? 'BIN'} onChange={(e) => setForm((f) => ({ ...f, nrgp_default_reason: e.target.value }))}>
+              <option value="BIN">Empty bins return</option>
+              <option value="RWK">Re-work return</option>
+              <option value="REJ">Rejection return</option>
+              <option value="ASIS">As-is return</option>
+              <option value="OTH">Other</option>
+            </select>
+            <p className="text-paragraph-xs text-text-sub-600">A new NRGP challan starts with this reason; it can still be changed on the challan.</p>
+          </div>
+          <div className="flex flex-col gap-1 border-b border-stroke-soft-200 py-3">
+            <label htmlFor="receipt-store" className="text-label-sm text-text-strong-950">Store for job work receipts</label>
+            <input id="receipt-store" className="w-64 rounded-md border border-stroke-soft-200 bg-bg-white-0 px-2 py-1.5 text-paragraph-sm text-text-strong-950"
+              placeholder="JWS" maxLength={10} value={form.receipt_store ?? ''} onChange={(e) => setForm((f) => ({ ...f, receipt_store: e.target.value.toUpperCase() }))} />
+            <p className="text-paragraph-xs text-text-sub-600">Store code a new receipt line starts in; blank means JWS. It can still be changed on the receipt.</p>
+          </div>
           <div className="py-3 text-paragraph-xs text-text-sub-600">
             <p className="text-label-sm text-text-strong-950">Always on, for every company</p>
             <ul className="mt-1 list-disc pl-5">

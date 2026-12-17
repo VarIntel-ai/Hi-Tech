@@ -177,7 +177,7 @@ class InvoiceLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = SalesInvoiceLine
         fields = ["id", "line_no", "item", "item_code", "description", "customer_item_code", "qty", "rate",
-                  "discount_pct", "order_line", *BOX_FIELDS, *LINE_COMPUTED]
+                  "discount_pct", "order_line", "challan_picks", *BOX_FIELDS, *LINE_COMPUTED]
         read_only_fields = ["id", "line_no", "breakdown", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}, "customer_item_code": {"required": False}}
 
@@ -188,7 +188,34 @@ class InvoiceLineSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"rate": "Rate cannot be negative."})
         _check_discount(attrs)
         _check_boxes(attrs)
+        if "challan_picks" in attrs:
+            attrs["challan_picks"] = _clean_picks(attrs["challan_picks"], attrs.get("qty"))
         return attrs
+
+
+def _clean_picks(picks, line_qty):
+    """The challans chosen for a job work line: a list of {receipt_line, qty}, each challan once, adding up to no
+    more than the line's quantity."""
+    if picks in (None, ""):
+        return []
+    if not isinstance(picks, list):
+        raise serializers.ValidationError({"challan_picks": "Send a list of chosen challans."})
+    out, seen, total = [], set(), Decimal(0)
+    for p in picks:
+        try:
+            rl, q = int(p["receipt_line"]), Decimal(str(p["qty"]))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            raise serializers.ValidationError({"challan_picks": "Each chosen challan needs a receipt line and a quantity."})
+        if q <= 0:
+            continue
+        if rl in seen:
+            raise serializers.ValidationError({"challan_picks": "A challan is chosen twice on one line."})
+        seen.add(rl)
+        total += q
+        out.append({"receipt_line": rl, "qty": f"{q.normalize():f}"})
+    if line_qty is not None and total > line_qty:
+        raise serializers.ValidationError({"challan_picks": f"The chosen challans add up to {total.normalize():f}, more than the line's {line_qty.normalize():f}."})
+    return out
 
 
 def _check_boxes(attrs):
@@ -341,6 +368,7 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     eway_route = serializers.SerializerMethodField()
     job_work_short = serializers.SerializerMethodField()
     irn_info = serializers.SerializerMethodField()
+    ewb_need = serializers.SerializerMethodField()
     ewb_numbers = serializers.SerializerMethodField()
     stage = serializers.SerializerMethodField()
     cancel_info = serializers.SerializerMethodField()
@@ -367,7 +395,7 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
             "manual_ewb_no", "manual_ewb_date", "sale_type", "sale_type_shown", "credit_days",
-            "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
+            "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_need", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
         read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
 
@@ -451,6 +479,12 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
         from apps.sales import services
 
         return services.cancel_preview(obj)
+
+    def get_ewb_need(self, obj):
+        if not obj.pk or self._listing() or obj.status != "P":
+            return None
+        from apps.gst.ewaybill import ewb_need
+        return ewb_need(obj)
 
     def get_irn_info(self, obj):
         if not obj.pk or self._listing():

@@ -15,7 +15,8 @@ How the CSV was built:
 - A code with revisions: the rate of the highest REV_NO on each effective date, the first revision also covering
   1-Jul-2017; consecutive equal rates are merged. A code without revisions: its current EXCISE rate from 1-Jul-2017.
 - Checked on CMC bills (Apr-2025 to Dec-2026): 998898 billed at 12% on 9,268 lines up to 21-Sep-2025 and 18% on
-  34,068 lines from 22-Sep-2025; 9988 at 12% (CMC revision 5, Mar-2021); 76169910/76169990/998719/9987 at 18%.
+  34,068 lines from 22-Sep-2025; 9988 at 12% (CMC revision 5, Mar-2021) up to 21-Sep-2025 and 18% from 22-Sep-2025 (CMC's tax master was never
+  revised, but its bills of 9988 parts carry 18% from Oct-2025); 76169910/76169990/998719/9987 at 18%.
 
 For each code in the CSV that exists in the company, the code's rate history is made exactly the CSV's (rows added,
 changed or removed). Codes not in the CSV are left alone. Running it again changes nothing. At the end it lists the

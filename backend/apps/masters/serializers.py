@@ -257,12 +257,18 @@ class ItemSerializer(CompanyScopedSerializer):
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
-            "hsn", "hsn_code", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
+            "hsn", "hsn_code", "goods_hsn", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
             "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "department", "department_code", "is_active",
             "approval_status", "approved_at", "units",
         ]
         read_only_fields = ["approval_status", "approved_at"]
         extra_kwargs = {"code": {"required": False, "allow_blank": True}}
+
+    def validate_goods_hsn(self, value):
+        value = (value or "").strip()
+        if value and (not value.isdigit() or len(value) not in (4, 6, 8) or value.startswith("99")):
+            raise serializers.ValidationError("A goods HSN of 4, 6 or 8 digits (not a 99... service code).")
+        return value
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

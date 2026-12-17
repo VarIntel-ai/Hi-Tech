@@ -82,6 +82,14 @@ class Company(models.Model):
     purchase_receipt_needs_po = models.BooleanField(
         default=False, help_text="Every purchase receipt line must come from a purchase order (legacy NCHECK_PO)")
     round_off_invoice = models.BooleanField(default=True)
+    # The reason a new NRGP challan starts with (gate NrgpChallan.Reason); High Tech sends back rejections.
+    nrgp_default_reason = models.CharField(
+        max_length=4, default="BIN",
+        choices=[("BIN", "Empty bins return"), ("RWK", "Re-work return"), ("REJ", "Rejection return"), ("ASIS", "As-is return"), ("OTH", "Other")],
+        help_text="Reason a new NRGP challan starts with")
+    # The store new job work receipt lines start in (a masters Location code); blank = JWS. High Tech keeps them in STR.
+    receipt_store = models.CharField(max_length=10, blank=True, default="",
+                                     help_text="Store code a new job work receipt line starts in; blank = JWS")
     # Legacy company settings (appsettings).
     signatory_name = models.CharField(max_length=100, blank=True, help_text="Authorised signatory, printed under the signature (legacy AU_NAME)")
     signatory_designation = models.CharField(max_length=60, blank=True, help_text="e.g. ACCOUNT MANAGER (legacy AU_STAT)")

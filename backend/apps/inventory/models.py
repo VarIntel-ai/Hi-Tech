@@ -21,12 +21,17 @@ class StockMovement(models.Model):
     reference = models.CharField(max_length=60, blank=True)
     source_model = models.CharField(max_length=60, blank=True)
     source_id = models.PositiveBigIntegerField(null=True, blank=True)
+    # Whose goods these are: the customer for parts they sent for job work, blank for High Tech's own stock.
+    # Balances and stock checks are kept per owner, so one customer's pieces are never counted or used for another.
+    owner = models.ForeignKey("masters.Party", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                              help_text="Customer who owns these goods (job work); blank = own stock")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["date", "id"]
         indexes = [
             models.Index(fields=["company", "item", "location", "date"]),
+            models.Index(fields=["item", "location", "owner"]),
             models.Index(fields=["source_model", "source_id"]),
         ]
         constraints = [
@@ -47,10 +52,17 @@ def lock_stock(item, location):
             cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [item.pk % 2147483647, location.pk % 2147483647])
 
 
-def stock_on_hand(item, location=None, upto=None, lock=False):
+ANY_OWNER = object()  # stock_on_hand(owner=...) left out: every owner's stock together (reports, totals)
+
+
+def stock_on_hand(item, location=None, upto=None, lock=False, owner=ANY_OWNER):
+    """Balance of an item. owner=None is High Tech's own stock, owner=<party> that customer's goods; leave it out
+    for everyone's together. Checks before taking stock out always pass the owner."""
     if lock and location is not None:
         lock_stock(item, location)
     qs = StockMovement.objects.filter(item=item)
+    if owner is not ANY_OWNER:
+        qs = qs.filter(owner=owner)
     if location is not None:
         qs = qs.filter(location=location)
     if upto is not None:

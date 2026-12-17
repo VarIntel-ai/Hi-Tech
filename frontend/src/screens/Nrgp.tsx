@@ -42,7 +42,7 @@ interface NrgpLine {
 interface Nrgp {
   id: number; series: number | null; number: string; date: string; party: number | null; party_code: string; party_name: string
   party_gstin: string; consignee: number | null; invoice: number | null; invoice_number: string; reason: string; reason_display: string
-  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; vendor_code?: string; created_at?: string; doc_through?: string; gst_rate: string; value: string
+  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; vendor_code?: string; created_at?: string; doc_through?: string; packing_note?: string; gross_weight_kg?: string; gst_rate: string; value: string
   cgst_amount: string; sgst_amount: string; igst_amount: string; total_with_tax: string; remarks: string; status: string
   status_display: string; cancel_reason: string; total_qty: string; eway_bill_limit: number; lines: NrgpLine[]
 }
@@ -209,7 +209,7 @@ export function NrgpEditor() {
   const body = () => ({
     series: seriesId, date: form.date, party: form.party, consignee: form.consignee || null, invoice: form.invoice || null, reason: form.reason,
     vehicle_no: form.vehicle_no, driver_name: form.driver_name, packages: form.packages || 0, removal_at: form.removal_at || null,
-    doc_through: form.doc_through ?? '', gst_rate: form.gst_rate || '0', remarks: form.remarks,
+    doc_through: form.doc_through ?? '', packing_note: form.packing_note ?? '', gross_weight_kg: form.gross_weight_kg || '0', gst_rate: form.gst_rate || '0', remarks: form.remarks,
     lines: lines.map((l) => ({ receipt_line: l.receipt_line, qty: l.qty || '0', rate: l.rate || '0', gst_rate: l.gst_rate === '' || l.gst_rate == null ? null : l.gst_rate })),
   })
   const error = save.error ?? act.error ?? remove.error ?? doc.error
@@ -259,6 +259,13 @@ export function NrgpEditor() {
             <Field label="Vehicle no."><TextInput value={form.vehicle_no ?? ''} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} maxLength={15} /></Field>
             <Field label="Driver"><TextInput value={form.driver_name ?? ''} onChange={(v) => set({ driver_name: v })} maxLength={60} /></Field>
             <Field label="Packages"><TextInput inputMode="numeric" value={String(form.packages ?? 0)} onChange={(v) => set({ packages: Number(v.replace(/\D/g, '')) || 0 })} /></Field>
+            <Field label="Packing" hint="Printed with the packages, e.g. 13 BIN" error={err('packing_note')}>
+              <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
+            </Field>
+            <Field label="Gross weight (kg)" error={err('gross_weight_kg')}>
+              <TextInput inputMode="decimal" value={form.gross_weight_kg && Number(form.gross_weight_kg) ? form.gross_weight_kg : ''} placeholder="0"
+                onChange={(v) => set({ gross_weight_kg: v.replace(/[^\d.]/g, '') })} />
+            </Field>
             <DocThroughField base={BASE} isNew={isNew} kind="NRGP" value={form.doc_through} error={err('doc_through')}
               onChange={(v) => set({ doc_through: v })} />
             <Field label="Removal" hint="Empty: the time it is posted">
@@ -407,7 +414,7 @@ function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
           <div><b>Date:</b> {date(n.date)}</div>
           {n.invoice_number && <div><b>With bill:</b> {n.invoice_number}</div>}
           <div><b>Vehicle:</b> {n.vehicle_no || '—'} {n.driver_name && `· ${n.driver_name}`}</div>
-          <div><b>Packages:</b> {n.packages || '—'}</div>
+          <div><b>Packages:</b> {n.packages || '—'}{n.packing_note ? ` (${n.packing_note})` : ''}{Number(n.gross_weight_kg) ? ` · ${qty(n.gross_weight_kg)} kg` : ''}</div>
           <div><b>Vendor code:</b> {n.vendor_code || '—'}</div>
           <div><b>Prepared:</b> {n.created_at ? dateTime(n.created_at) : '—'}</div>
           <div><b>Removal:</b> {n.removal_at ? dateTime(n.removal_at) : '—'}</div>

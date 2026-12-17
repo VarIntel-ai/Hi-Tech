@@ -284,6 +284,8 @@ class NrgpChallan(models.Model):
     vehicle_no = models.CharField(max_length=15, blank=True)
     driver_name = models.CharField(max_length=60, blank=True)
     packages = models.PositiveIntegerField(default=0)
+    packing_note = models.CharField(max_length=40, blank=True, help_text="Packing as printed, e.g. '13 BIN' (legacy GPMAS.PACKING)")
+    gross_weight_kg = models.DecimalField(max_digits=12, decimal_places=3, default=0, help_text="Legacy GPMAS.WEIGHT")
     removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time the goods leave")
     # Our vendor code in the customer's books (CMC GPMAS.V_CODE), kept as it was when the challan was posted.
     vendor_code = models.CharField(max_length=30, blank=True)

@@ -101,6 +101,9 @@ class NrgpTests(TestCase):
         self.assertEqual(self.client.get("/api/gate/nrgp/last-doc-through/").data, {"doc_through": ""})
         res = self.client.patch(f"/api/gate/nrgp/{first['id']}/", {"doc_through": "BY HAND"}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.patch(f"/api/gate/nrgp/{first['id']}/", {"packing_note": "13 BIN", "gross_weight_kg": "42.5"}, format="json")
+        self.assertEqual((res.data["packing_note"], res.data["gross_weight_kg"]), ("13 BIN", "42.500"))
+        self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["doc_through"], "BY HAND")
 
     def test_cmc_doc_through_loads_onto_challans_in_the_app(self):

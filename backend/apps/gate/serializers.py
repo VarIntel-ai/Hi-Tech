@@ -448,19 +448,35 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
         return instance
 
 
+def receipt_line_rate_value(received_qty, challan_qty, rate, value):
+    """Rate and value of a job work receipt line, as CMC works them out.
+
+    CMC is value-first: the value is typed from the customer's challan and the rate is that value over the
+    received quantity, rounded to paise (MRMAS RATE = round(A_VAL / R_QTY, 2) on every line since Apr-2025; the
+    challan quantity when nothing was received). A typed value always stands. A typed rate with no value gives
+    value = received x rate. Both typed: both kept."""
+    rate = Decimal(rate or 0)
+    value = Decimal(value or 0)
+    if value > 0:
+        if rate <= 0:
+            qty = Decimal(received_qty or 0) or Decimal(challan_qty or 0)
+            rate = (value / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if qty else Decimal(0)
+    else:
+        value = Decimal(received_qty or 0) * rate
+    return rate, value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _save_receipt_lines(receipt, lines):
     rows = []
     for n, data in enumerate(lines, start=1):
         gl = data["gate_line"]
-        rate = Decimal(data.get("rate") or 0)
-        typed = Decimal(data.get("value") or 0)
+        rate, value = receipt_line_rate_value(data["received_qty"], gl.challan_qty, data.get("rate"), data.get("value"))
         rejected = data.get("rejected_qty") or 0
         needs_qc = gl.item.needs_inspection and data["received_qty"] > 0
         rows.append(JobWorkReceiptLine(
             receipt=receipt, line_no=n, gate_line=gl, item=gl.item, challan_qty=gl.challan_qty,
             received_qty=data["received_qty"], rejected_qty=rejected, accepted_qty=data["received_qty"] - rejected, rate=rate,
-            # A typed value stands (CMC A_VAL, e.g. bins at a token ₹1); otherwise received x rate.
-            value=(typed if typed > 0 else data["received_qty"] * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+            value=value,
             receive_type=data.get("receive_type") or JobWorkReceiptLine.ReceiveType.NORMAL,
             inspection=JobWorkReceiptLine.Inspection.PENDING if needs_qc else JobWorkReceiptLine.Inspection.OK,
             location=data["location"], rack=data.get("rack", ""),

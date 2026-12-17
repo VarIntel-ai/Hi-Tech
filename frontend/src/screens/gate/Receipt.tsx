@@ -75,6 +75,15 @@ export function ReceiptList() {
 
 type Form = Omit<Partial<JobWorkReceipt>, 'lines'> & { lines: ReceiptLine[] }
 
+/** CMC's receipt rate: value / received qty (challan qty when nothing was received), rounded half up to the paise.
+ *  Worked in whole paise and thousandths of a unit so it agrees with the server to the paise. */
+function rateFromValue(value: string | number | null | undefined, received: string | number | null | undefined, challan?: string | number | null) {
+  const paise = Math.round(Number(value || 0) * 100)
+  const milli = Math.round(Number(received || 0) * 1000) || Math.round(Number(challan || 0) * 1000)
+  if (!milli || paise <= 0) return '0'
+  return (Math.floor((2 * paise * 1000 + milli) / (2 * milli)) / 100).toFixed(2)
+}
+
 export function ReceiptEditor() {
   const { id } = useParams()
   const [params] = useSearchParams()
@@ -86,6 +95,8 @@ export function ReceiptEditor() {
   const [cancelling, setCancelling] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [notice, setNotice] = useState('')
+  // Lines whose rate was typed (value follows the rate); every other line is value-first.
+  const [rateTyped, setRateTyped] = useState<Set<number>>(() => new Set())
 
   const receipt = useQuery({ queryKey: ['/gate/job-work-receipts', id], queryFn: () => api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'JR'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=JR&is_active=true') })
@@ -131,15 +142,26 @@ export function ReceiptEditor() {
   const status = receipt.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('gate.add_jobworkreceipt') : can('gate.change_jobworkreceipt'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
-  // As in CMC: a rate fills the value (received x rate); the value can also be typed with the rate left at 0.
-  const setLine = (i: number, patch: Partial<ReceiptLine>) => set({
-    lines: form.lines.map((l, j) => {
-      if (j !== i) return l
-      const next = { ...l, ...patch }
-      if (('rate' in patch || 'received_qty' in patch) && Number(next.rate || 0) > 0) next.value = (Number(next.received_qty || 0) * Number(next.rate)).toFixed(2)
-      return next
-    }),
-  })
+  // As in CMC, value first: the value is typed from the customer's challan and the rate is worked out from it
+  // (value / received qty, to the paise). A typed rate still works the other way and fills the value.
+  const setLine = (i: number, patch: Partial<ReceiptLine>) => {
+    const key = form.lines[i]?.gate_line
+    const byRate = 'rate' in patch ? true : 'value' in patch ? false : rateTyped.has(key)
+    if ('rate' in patch || 'value' in patch) setRateTyped((s) => { const n = new Set(s); if (byRate) n.add(key); else n.delete(key); return n })
+    set({
+      lines: form.lines.map((l, j) => {
+        if (j !== i) return l
+        const next = { ...l, ...patch }
+        if (!('rate' in patch || 'value' in patch || 'received_qty' in patch)) return next
+        if (byRate) {
+          if (Number(next.rate || 0) > 0) next.value = (Number(next.received_qty || 0) * Number(next.rate)).toFixed(2)
+        } else if (Number(next.value || 0) > 0) {
+          next.rate = rateFromValue(next.value, next.received_qty, next.challan_qty)
+        }
+        return next
+      }),
+    })
+  }
   const lineValue = (l: ReceiptLine) => Number(l.value || 0) || Number(l.received_qty || 0) * Number(l.rate || 0)
   const totalValue = form.lines.reduce((s, l) => s + lineValue(l), 0)
 

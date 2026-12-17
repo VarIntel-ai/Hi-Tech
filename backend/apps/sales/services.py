@@ -275,6 +275,7 @@ def recalculate(doc):
         freight=doc.freight_amount if is_invoice else 0,
         tcs_rate=doc.tcs_rate if is_invoice else 0,
         round_off=doc.company.round_off_invoice,
+        tax_rounding=tax.NOTE_TAX_ROUNDING if isinstance(doc, SalesNote) else tax.BILL_TAX_ROUNDING,
     )
     fields = ["discount_amount", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "line_total"]
     for line, out in zip(lines, totals.lines):
@@ -1123,9 +1124,11 @@ def post_note(note, *, user=None, request=None):
         number=note.number, date=note.date, narration=f"{note.get_note_type_display()} {note.number} - {party.name}",
         lines=lines, source=note,
     )
+    # A debit note is billed like an invoice: due after the customer's credit days. A credit note counts from its date.
+    due = note.date if is_credit else note.date + timedelta(days=party.credit_days)
     open_item_for(
         note, company=company, party=party, doc_type=note.note_type, doc_number=note.number, doc_date=note.date,
-        due_date=note.date, amount=note.grand_total * (-1 if is_credit else 1),
+        due_date=due, amount=note.grand_total * (-1 if is_credit else 1),
     )
     note.status = DocStatus.POSTED
     note.posted_by = user

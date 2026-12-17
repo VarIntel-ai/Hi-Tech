@@ -80,13 +80,18 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
     set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null, against_line: null,
       ...(showBoxes ? { pack_qty: record.pack_qty, packets: boxesFor(latest.current[i].qty, record.pack_qty), box_breakdown: '' } : {}) })
     if (!party) return
+    const typed = (l: DocLine) => [l.rate, l.discount_pct, l.customer_item_code].join('|')
+    const was = typed({ ...latest.current[i], rate: record.sale_rate } as DocLine)
     try {
       const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(
         `/masters/parties/${party}/item-rate/${qs({ item: id, date })}`,
       )
-      // Apply to the same row, and only if it still holds this item.
+      // Apply to the same row, only if it still holds this item, and never over a rate, discount or part no.
+      // typed while the customer's rate was on the way.
       const j = latest.current.findIndex((l, n) => rowKey(l, n) === key)
-      if (j >= 0 && latest.current[j].item === id) set(j, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
+      if (j >= 0 && latest.current[j].item === id && typed(latest.current[j]) === was) {
+        set(j, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
+      }
     } catch {
       /* keep item defaults */
     }

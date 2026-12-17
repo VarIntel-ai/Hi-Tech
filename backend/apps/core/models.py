@@ -243,6 +243,19 @@ class UserSecurity(OrgStamped):
         # A platform admin's row sits in their own organisation, so look across organisations.
         return cls._base_manager.get_or_create(user=user)[0]
 
+    def save(self, *args, **kwargs):
+        # Every login gets its row the moment it is made (the user post_save below). Code that then makes the row
+        # again, as it always did, fills in that row instead of failing on "one per user".
+        if self._state.adding and self.pk is None and self.user_id:
+            mine = type(self)._base_manager.filter(user_id=self.user_id).values(
+                "pk", "organisation_id", "created_at", "created_by_id").first()
+            if mine is not None:
+                self.pk, self.organisation_id = mine["pk"], mine["organisation_id"]
+                self.created_at, self.created_by_id = mine["created_at"], mine["created_by_id"]
+                self._state.adding = False
+                kwargs.pop("force_insert", None)
+        super().save(*args, **kwargs)
+
 
 class OrgRole(OrgStamped):
     """Which organisation a role (Django group) belongs to. Each organisation has its own roles; Django keeps one
@@ -729,6 +742,17 @@ def _display_username(user):
 # The name screens and prints show: without the organisation's prefix (apps/core/usernames.py).
 User.add_to_class("display_username", property(_display_username))
 Group.add_to_class("display_name", property(_display_groupname))
+
+
+def _role_joins_organisation(sender, instance, created, raw=False, **kwargs):
+    """A role made anywhere (Users & roles, the admin site, a loader) belongs to the organisation it was made in."""
+    from .tenancy import current_org_id
+
+    if created and not raw and current_org_id() is not None:
+        OrgRole.objects.get_or_create(group=instance)
+
+
+models.signals.post_save.connect(_role_joins_organisation, sender=Group, dispatch_uid="core_group_organisation")
 
 
 def _user_saved(sender, instance, created, raw=False, **kwargs):

@@ -179,3 +179,28 @@ class EwayBillLine(OrgStamped):
 
     class Meta:
         ordering = ["line_no", "id"]
+
+
+class PortalLogin(OrgStamped):
+    """An organisation's e-invoice / e-way bill portal API user for one of its GSTINs (made on the portal with
+    Quicko/Sandbox as GSP). The password is kept encrypted (apps/core/crypto.py)."""
+
+    gstin = models.CharField(max_length=15)
+    username = models.CharField(max_length=100)
+    password_encrypted = models.TextField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organisation", "gstin"], name="portal_login_one_per_gstin")]
+
+    def __str__(self):
+        return f"{self.gstin}: {self.username}"
+
+    def set_password(self, raw):
+        from apps.core.crypto import encrypt
+
+        self.password_encrypted = encrypt(raw)
+
+    def get_password(self):
+        from apps.core.crypto import decrypt
+
+        return decrypt(self.password_encrypted)

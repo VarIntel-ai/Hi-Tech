@@ -65,6 +65,11 @@ def set_connection_org(alias, org_id):
     conn = connections[alias or "default"]
     if conn.connection is None or conn.vendor != "postgresql":
         return
+    if conn.needs_rollback:
+        # Leaving a block whose save failed: the transaction takes no more queries. Its rollback puts app.org back
+        # to what it was before the transaction began (set by the request or job that started it), and querying
+        # here would only hide the real error.
+        return
     with conn.cursor() as cursor:
         cursor.execute("SELECT set_config('app.org', %s, false)", ["" if org_id is None else str(org_id)])
 

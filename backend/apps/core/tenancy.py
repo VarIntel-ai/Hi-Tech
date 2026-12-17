@@ -67,6 +67,13 @@ def _fallback_org_id():
     if slug:
         return qs.filter(slug=slug).values_list("pk", flat=True).first()
     ids = list(qs.values_list("pk", flat=True)[:2])
+    if not ids:
+        # An empty database (a fresh install, a test that emptied every table) starts its first organisation, as
+        # the migration that made organisations does.
+        slug = os.environ.get("DEFAULT_ORG_SLUG", "").strip() or "main"
+        org, _ = Organisation.objects.using("default").get_or_create(
+            slug=slug, defaults={"name": os.environ.get("DEFAULT_ORG_NAME", "").strip() or "Main"})
+        return org.pk
     return ids[0] if len(ids) == 1 else None
 
 
@@ -101,7 +108,7 @@ def use_org(org, user=None, alias=None):
         alias = alias_for(org if hasattr(org, "database") else _org_row(org_id))
     slug = getattr(org, "slug", None) or (_org_row(org_id).slug if org_id is not None else None)
     tokens = (_org.set(org_id), _alias.set(alias), _everyone.set(False),
-              _user.set(getattr(user, "pk", user)) if user is not None else None, _slug.set(slug))
+              _user.set(getattr(user, "pk", user) if user is not None else _user.get()), _slug.set(slug))
     set_connection_org(alias, org_id)
     try:
         yield
@@ -109,8 +116,7 @@ def use_org(org, user=None, alias=None):
         _org.reset(tokens[0])
         _alias.reset(tokens[1])
         _everyone.reset(tokens[2])
-        if tokens[3] is not None:
-            _user.reset(tokens[3])
+        _user.reset(tokens[3])  # also undoes a set_user() made inside (the request's signed-in user)
         _slug.reset(tokens[4])
         set_connection_org(current_alias(), _org.get())
 
@@ -159,10 +165,11 @@ class OrgQuerySet(models.QuerySet):
         return super().bulk_create(objs, *args, **kwargs)
 
     def update(self, **kwargs):
-        # A bulk change still says who made it and when.
-        kwargs.setdefault("updated_at", timezone.now())
+        # A bulk change made by someone signed in still says who and when. Loaders and system jobs (no user) are
+        # left alone: some of them keep CMC's own times on purpose.
         uid = _user.get()
         if uid:
+            kwargs.setdefault("updated_at", timezone.now())
             kwargs.setdefault("updated_by_id", uid)
         return super().update(**kwargs)
 

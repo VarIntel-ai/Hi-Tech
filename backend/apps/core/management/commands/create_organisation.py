@@ -96,7 +96,7 @@ class Command(BaseCommand):
                 group = Group.objects.create(name=internal_username(name, org))
                 wanted = [Permission.objects.filter(content_type__app_label=a, codename=c).first() for a, c in perms]
                 group.permissions.set([p for p in wanted if p is not None])
-                OrgRole.objects.create(group=group)
+                OrgRole.objects.get_or_create(group=group)  # the group signal may have made it already
                 made_roles[name] = group
             state = State.objects.filter(code=o["unit_state"]).first()
             if state is None:

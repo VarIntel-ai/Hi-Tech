@@ -2,8 +2,9 @@
 
 Django keeps one username list per database, so a user made in an organisation is stored as '<org slug>+<name>'
 (e.g. 'motorblast+admin'). People never see or type the prefix: they sign in as 'admin' at motorblast.varintel.ai
-and every screen shows 'admin'. Users made before organisations existed keep their plain names (High Tech's), and
-Varintel's platform admins (superusers) have plain names that work at every organisation's address.
+and every screen shows 'admin'. The first organisation (High Tech's, which had users before organisations existed)
+keeps plain names, and Varintel's platform admins (superusers) have plain names that work at every organisation's
+address.
 """
 
 from django.contrib.auth import get_user_model
@@ -20,10 +21,21 @@ def current_org():
     return Organisation.objects.using("default").filter(pk=org_id).first() if org_id else None
 
 
+def first_org_id():
+    """The first organisation (High Tech's, made from the rows already there): its names stay plain."""
+    from .models import Organisation
+
+    return Organisation.objects.using("default").order_by("pk").values_list("pk", flat=True).first()
+
+
 def internal_username(name, org):
-    """How a new user's name is stored: with the organisation's prefix."""
+    """How a new user's (or role's) name is stored: with the organisation's prefix, except in the first
+    organisation, whose names stay plain as they always were. Names people type never hold '+', so a plain name
+    can't clash with another organisation's prefixed one."""
     name = (name or "").strip()
-    return f"{org.slug}{SEP}{name}" if org is not None and name else name
+    if org is None or not name or org.pk == first_org_id():
+        return name
+    return f"{org.slug}{SEP}{name}"
 
 
 def local_username(username, org_slug=None):

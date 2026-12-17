@@ -54,6 +54,7 @@ export const MODULES: MenuModule[] = [
         label: 'Item',
         items: [
           { code: 'S1009', label: 'Item Master', path: '/masters/items', icon: RiStackLine, perm: 'masters.view_item' },
+          { code: 'S1009G', label: 'Item Group Master', path: '/masters/item-groups', icon: RiStackLine, perm: 'masters.view_itemgroup', keywords: 'item group sub group category prefix numbering inspection' },
           { code: 'S1070', label: 'HSN / SAC Code Master', path: '/masters/hsn', icon: RiHashtag, perm: 'masters.view_hsn' },
           { code: 'S1001', label: 'Measuring Units', path: '/masters/uoms', icon: RiRulerLine, perm: 'masters.view_uom' },
           { code: 'S1027', label: 'Series Master', path: '/admin/series', icon: RiListOrdered2, perm: 'core.view_numberseries' },

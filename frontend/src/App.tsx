@@ -26,7 +26,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  HsnScreen, ItemGroupScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -74,6 +74,7 @@ export default function App() {
         <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
         <Route path="masters/items" element={<ItemsScreen />} />
+        <Route path="masters/item-groups" element={<ItemGroupScreen />} />
         <Route path="masters/hsn" element={<HsnScreen />} />
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />

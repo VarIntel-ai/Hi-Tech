@@ -32,6 +32,22 @@ class State(models.Model):
         return f"{self.code} - {self.name}"
 
 
+class Pincode(models.Model):
+    """India's PIN code to state list (legacy MASTER_PINCODE), loaded by `load_pincodes`. A few PIN codes lie in two
+    states, so a code may have more than one row. Used to warn when an address's PIN code and state disagree, and to
+    stop an e-invoice / e-way bill the portal would refuse for that (apps/core/pincodes.py)."""
+
+    code = models.CharField(max_length=6, db_index=True)
+    state = models.ForeignKey(State, on_delete=models.CASCADE, related_name="+")
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("code", "state")]
+
+    def __str__(self):
+        return f"{self.code} ({self.state.name})"
+
+
 class Company(models.Model):
     """A legal entity or registered unit that issues its own invoices."""
 

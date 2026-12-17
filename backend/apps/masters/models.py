@@ -90,6 +90,25 @@ class Hsn(CompanyModel):
         return rate
 
 
+class HsnCatalog(models.Model):
+    """The official GST HSN / SAC list (legacy MASTER_HSN, 17,525 codes), the same for every company. Loaded by
+    `load_hsn_catalog`; the HSN screen searches it to fill the description of a code a company adds."""
+
+    code = models.CharField(max_length=8, unique=True)
+    description = models.TextField()
+
+    class Meta:
+        ordering = ["code"]
+        verbose_name = "official HSN / SAC code"
+
+    def __str__(self):
+        return f"{self.code} - {self.description[:60]}"
+
+    @property
+    def is_service(self):
+        return self.code.startswith("99")
+
+
 class HsnRate(models.Model):
     hsn = models.ForeignKey(Hsn, on_delete=models.CASCADE, related_name="rates")
     effective_from = models.DateField()
@@ -189,6 +208,65 @@ class Rack(CompanyModel):
             raise ValidationError({"location": "The store belongs to another company."})
 
 
+class ItemGroup(CompanyModel):
+    """Item group / sub-group (legacy NSGroup, e.g. CONSUMABLES, FINISHED GOODS, PLANT & MACHINERY under FIXED ASSETS).
+
+    A group with a code prefix numbers its new items itself, as CMC does: prefix + (the first letter of the item's
+    name, when `prefix_name_letter`) + the next number, zero-padded to `prefix_digits` - e.g. CON0001, or F&FD004 for
+    the fourth F & F item whose name starts with D. New items also start with the group's inspection and stock
+    settings."""
+
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=80)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children",
+                               help_text="The main group this is a sub-group of")
+    code_prefix = models.CharField(max_length=10, blank=True, help_text="Blank = item codes are typed by hand")
+    prefix_digits = models.PositiveSmallIntegerField(default=4, validators=[MinValueValidator(1)],
+                                                     help_text="Digits of the running number after the prefix")
+    prefix_name_letter = models.BooleanField(default=False,
+                                             help_text="Put the first letter of the item's name after the prefix (F&FD001)")
+    needs_inspection = models.BooleanField(default=False, help_text="New items of this group start as needing QC inspection")
+    is_stocked = models.BooleanField(default=True, help_text="New items of this group keep stock")
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+    def clean(self):
+        self.code_prefix = (self.code_prefix or "").strip().upper()
+        if self.parent_id:
+            if self.company_id and self.parent.company_id != self.company_id:
+                raise ValidationError({"parent": "The main group belongs to another unit."})
+            node, seen = self.parent, {self.pk}
+            while node is not None:
+                if node.pk in seen:
+                    raise ValidationError({"parent": "A group cannot sit under itself."})
+                seen.add(node.pk)
+                node = node.parent
+
+    def code_stem(self, item_name=""):
+        """The fixed part of a new item's code: prefix, plus the name's first letter when the group asks for it."""
+        if not self.code_prefix:
+            return ""
+        letter = (item_name or "").strip()[:1].upper() if self.prefix_name_letter else ""
+        return self.code_prefix + letter
+
+    def next_code(self, item_name=""):
+        """The next free item code of this group, or '' when its codes are typed by hand (or the name is needed and
+        not given yet). Numbers follow the highest code of the unit with the same stem and number of digits."""
+        if not self.code_prefix or (self.prefix_name_letter and not (item_name or "").strip()):
+            return ""
+        stem, digits = self.code_stem(item_name), self.prefix_digits or 4
+        pattern = re.compile(re.escape(stem) + r"(\d{%d})" % digits)
+        numbers = [int(m.group(1)) for code in Item.objects.filter(company_id=self.company_id, code__startswith=stem)
+                   .values_list("code", flat=True) if (m := pattern.fullmatch(code))]
+        return stem + str(max(numbers, default=0) + 1).zfill(digits)
+
+
 class Item(CompanyModel):
     class ItemType(models.TextChoices):
         FINISHED = "FG", "Finished goods"
@@ -201,6 +279,8 @@ class Item(CompanyModel):
     code = models.CharField(max_length=30)
     name = models.CharField(max_length=200)
     item_type = models.CharField(max_length=3, choices=ItemType.choices, default=ItemType.FINISHED)
+    group = models.ForeignKey(ItemGroup, null=True, blank=True, on_delete=models.PROTECT, related_name="items",
+                              help_text="Item group / sub-group (legacy NITEM.SG_CODE)")
     uom = models.ForeignKey(Uom, on_delete=models.PROTECT)
     hsn = models.ForeignKey(Hsn, on_delete=models.PROTECT)
     drawing_no = models.CharField(max_length=60, blank=True)
@@ -229,6 +309,8 @@ class Item(CompanyModel):
         return f"{self.code} - {self.name}"
 
     def clean(self):
+        if self.group_id and self.company_id and self.group.company_id != self.company_id:
+            raise ValidationError({"group": "The item group belongs to another unit."})
         if self.pk:
             old = type(self).objects.filter(pk=self.pk).values("uom_id", "is_stocked", "item_type").first()
             wants_stock = self.is_stocked and self.item_type != self.ItemType.SERVICE
@@ -339,6 +421,15 @@ class Party(CompanyModel):
     contact2_designation = models.CharField(max_length=60, blank=True)
     contact2_phone = models.CharField(max_length=20, blank=True)
     contact2_email = models.EmailField(blank=True)
+    contact3_name = models.CharField(max_length=100, blank=True)
+    contact3_phone = models.CharField(max_length=30, blank=True)
+    contact3_email = models.EmailField(blank=True)
+    # Legacy ACMAS.DISTRICT / CIN_NO / IEC_NO / AC_NAME_L
+    district = models.CharField(max_length=60, blank=True)
+    cin = models.CharField("CIN", max_length=21, blank=True, help_text="Corporate identity number, e.g. U34300DL1991PTC203627")
+    iec = models.CharField("IEC", max_length=10, blank=True, help_text="Import export code (10 characters)")
+    print_name = models.CharField(max_length=200, blank=True,
+                                  help_text="Name printed on purchase orders and bills, when it differs from the name above")
     factory_address1 = models.CharField(max_length=100, blank=True, help_text="Blank = same as the billing address")
     factory_address2 = models.CharField(max_length=100, blank=True)
     factory_city = models.CharField(max_length=60, blank=True)
@@ -385,6 +476,11 @@ class Party(CompanyModel):
         return self.tds_section, rate
 
     @property
+    def name_on_print(self):
+        """The name purchase orders and bills print: the print name when set, else the name."""
+        return self.print_name.strip() or self.name
+
+    @property
     def is_supplier(self):
         return self.party_type in (self.PartyType.SUPPLIER, self.PartyType.BOTH)
 
@@ -407,6 +503,11 @@ class Party(CompanyModel):
             raise ValidationError({"tds_section": "Pick the TDS section to deduct under."})
         if self.tds_section_id and self.company_id and self.tds_section.company_id != self.company_id:
             raise ValidationError({"tds_section": "This TDS section belongs to another unit."})
+        self.cin, self.iec = (self.cin or "").strip().upper(), (self.iec or "").strip().upper()
+        if self.cin and not re.fullmatch(r"[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}", self.cin):
+            raise ValidationError({"cin": "A CIN has 21 characters, e.g. U34300DL1991PTC203627."})
+        if self.iec and not re.fullmatch(r"[0-9A-Z]{10}", self.iec):
+            raise ValidationError({"iec": "An IEC has 10 letters and digits."})
         if self.organisation_type == self.OrganisationType.OTHER and not self.organisation_other:
             raise ValidationError({"organisation_other": "Say what kind of organisation it is."})
 

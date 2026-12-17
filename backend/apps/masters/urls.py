@@ -5,6 +5,8 @@ from . import views
 router = DefaultRouter()
 router.register("uoms", views.UomViewSet)
 router.register("hsn", views.HsnViewSet)
+router.register("hsn-catalog", views.HsnCatalogViewSet)
+router.register("item-groups", views.ItemGroupViewSet)
 router.register("plants", views.PlantViewSet)
 router.register("transporters", views.TransporterViewSet)
 router.register("vehicles", views.VehicleViewSet)

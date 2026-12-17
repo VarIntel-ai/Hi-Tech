@@ -199,12 +199,40 @@ export interface EwayRoute {
 
 export interface RouteChoice { id: number | null; label: string; why_not: string; place: EwayPlace }
 
+export interface ItemGroup {
+  id: number
+  code: string
+  name: string
+  parent: number | null
+  parent_code: string
+  parent_name: string
+  code_prefix: string
+  prefix_digits: number
+  prefix_name_letter: boolean
+  needs_inspection: boolean
+  is_stocked: boolean
+  is_active: boolean
+  item_count: number | null
+  /** The next item code, for a group whose codes do not depend on the item's name. */
+  next_code: string
+}
+
+export interface HsnCatalogEntry {
+  id: number
+  code: string
+  description: string
+  is_service: boolean
+}
+
 export interface Item {
   id: number
   code: string
   name: string
   item_type: string
   item_type_display: string
+  group?: number | null
+  group_code?: string
+  group_name?: string
   uom: number
   uom_code: string
   hsn: number
@@ -262,6 +290,16 @@ export interface Party {
   is_active: boolean
   ledger: number | null
   addresses: PartyAddress[]
+  district?: string
+  cin?: string
+  iec?: string
+  /** Printed on purchase orders and bills instead of the name, when set. */
+  print_name?: string
+  contact3_name?: string
+  contact3_phone?: string
+  contact3_email?: string
+  /** PIN code of another state than the party's (a warning). */
+  pincode_warning?: string
   supplier_group?: number | null
   supplier_group_name?: string
   category?: number | null

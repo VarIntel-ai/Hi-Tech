@@ -72,6 +72,20 @@ class StateViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
 
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def pincode(request):
+    """`?code=122413` -> the states the PIN code is in (empty when it is not in the list), and `?state=` -> whether
+    it fits that state, with the warning the address screens show."""
+    from .pincodes import mismatch, states_of
+
+    code = (request.query_params.get("code") or "").strip()
+    states = states_of(code)
+    state = State.objects.filter(pk=request.query_params.get("state")).first() if (request.query_params.get("state") or "").isdigit() else None
+    return Response({"code": code, "known": bool(states), "states": [{"id": s.pk, "code": s.code, "name": s.name} for s in states],
+                     "warning": mismatch(code, state) if state else ""})
+
+
 class CompanyViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, mixins.ListModelMixin,
                      viewsets.GenericViewSet):
     """Users see the companies they belong to; only superusers or holders of change_company may edit."""

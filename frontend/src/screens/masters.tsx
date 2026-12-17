@@ -1,7 +1,11 @@
-import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
+import type { Hsn, HsnCatalogEntry, HsnRate, Item, ItemGroup, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
-import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
+import { RiAddLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
+import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { api, qs } from '../api/client'
+import { Button, Field, fieldError, HintText, IconButton, Notice, Select, Table, Td, TextInput, Th, Tr, useDebounced } from '../components/ui'
+import { PincodeWarning } from '../components/PincodeWarning'
 import { AddressBox } from '../components/AddressBox'
 import { date, money } from '../format'
 import { NextYearCard } from './NextYear'
@@ -94,16 +98,23 @@ const parties: MasterConfig<Party> = {
     { name: 'code', label: 'Code', maxLength: 20, section: 'Customer' },
     { name: 'party_type', label: 'Type', type: 'select', options: [{ value: 'C', label: 'Customer' }, { value: 'S', label: 'Supplier' }, { value: 'B', label: 'Both' }] },
     { name: 'name', label: 'Name', wide: true },
+    { name: 'print_name', label: 'Name on prints', wide: true, maxLength: 200, hint: 'Printed on purchase orders and bills instead of the name; empty = the name' },
     { name: 'registration', label: 'GST registration', type: 'select', options: REGISTRATION, section: 'GST' },
     { name: 'gstin', label: 'GSTIN', maxLength: 15, hint: 'PAN and state fill in from the GSTIN', derive: fromGstin },
     { name: 'pan', label: 'PAN', maxLength: 10 },
+    { name: 'cin', label: 'CIN', maxLength: 21, hint: 'Corporate identity number (companies)' },
+    { name: 'iec', label: 'IEC', maxLength: 10, hint: 'Import export code' },
     { name: 'address1', label: 'Address', type: 'address', section: 'Billing address (as registered for GST)' },
     { name: 'city', label: 'City' },
+    { name: 'district', label: 'District', maxLength: 60 },
     { name: 'state', label: 'State', type: 'state' },
     { name: 'pincode', label: 'PIN code', maxLength: 6 },
     { name: 'contact_person', label: 'Contact person', section: 'Contact' },
     { name: 'phone', label: 'Phone' },
     { name: 'email', label: 'Email', hint: 'Invoices are emailed here automatically' },
+    { name: 'contact3_name', label: 'Other contact', maxLength: 100 },
+    { name: 'contact3_phone', label: 'Other contact phone', maxLength: 30 },
+    { name: 'contact3_email', label: 'Other contact email' },
     { name: 'vendor_code', label: 'Our vendor code', hint: "Printed on invoices", section: 'Billing terms' },
     { name: 'credit_days', label: 'Credit days', type: 'number' },
     { name: 'credit_limit', label: 'Credit limit (₹)', type: 'number', hint: '0 = no limit' },
@@ -111,12 +122,40 @@ const parties: MasterConfig<Party> = {
   ],
   blank: { party_type: 'C', registration: 'REG', credit_days: 30, credit_limit: '0', is_active: true, addresses: [], state: null },
   extra: (form, set, error) => <AddressGrid rows={form.addresses ?? []} onChange={(addresses) => set({ addresses })} error={error} party={form} />,
+  notice: (form) => <PincodeWarning pincode={form.pincode} state={form.state} />,
 }
 
 const ITEM_TYPES = [
   { value: 'FG', label: 'Finished goods' }, { value: 'SFG', label: 'Semi-finished' }, { value: 'RM', label: 'Raw material' },
   { value: 'CON', label: 'Consumable' }, { value: 'SCR', label: 'Scrap' }, { value: 'SRV', label: 'Service' },
 ]
+
+/** A new item of a group: shows the code it will get, and starts it with the group's inspection and stock settings. */
+function ItemGroupDefaults({ form, set }: { form: Record<string, any>; set: (patch: Record<string, unknown>) => void }) {
+  const group = form.id ? null : (form.group as number | null)
+  const name = useDebounced(String(form.name ?? '').trim(), 300)
+  const info = useQuery({
+    queryKey: ['/masters/item-groups/', group, 'next-code', name],
+    queryFn: () => api<{ code: string; prefix: string; name_letter: boolean; needs_inspection: boolean; is_stocked: boolean }>(
+      `/masters/item-groups/${group}/next-code/${qs({ name })}`),
+    enabled: Boolean(group),
+  })
+  const applied = useRef<number | null>(null)
+  useEffect(() => {
+    if (!group || !info.data || applied.current === group) return
+    applied.current = group
+    set({ needs_inspection: info.data.needs_inspection, is_stocked: info.data.is_stocked })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group, info.data])
+  if (!group || !info.data?.prefix) return null
+  return (
+    <Notice tone="information" className="mb-0">
+      {info.data.code
+        ? <>Leave the code empty and it is numbered <b>{info.data.code}</b> (the next of the group).</>
+        : <>This group numbers its items {info.data.prefix} + the first letter of the name + a number: type the name, and leave the code empty.</>}
+    </Notice>
+  )
+}
 
 const items: MasterConfig<Item> = {
   title: 'Items',
@@ -127,12 +166,15 @@ const items: MasterConfig<Item> = {
     { key: 'code', label: 'Code', width: 140, filter: 'text', render: (r) => r.code },
     { key: 'name', label: 'Name', width: 280, filter: 'text', render: (r) => r.name },
     { key: 'type', label: 'Type', width: 140, filter: { options: ITEM_TYPES }, render: (r) => r.item_type_display },
+    { key: 'group', label: 'Group', width: 110, filter: 'text', render: (r) => r.group_code ?? '' },
     { key: 'unit', label: 'Unit', width: 90, filter: 'text', render: (r) => r.uom_code },
     { key: 'hsn', label: 'HSN', width: 110, filter: 'text', render: (r) => r.hsn_code },
     { key: 'sale_rate', label: 'Sale rate', width: 120, filter: 'number', text: (r) => r.sale_rate, render: (r) => money(r.sale_rate), align: 'right' },
   ],
   fields: [
-    { name: 'code', label: 'Code', maxLength: 30 },
+    { name: 'group', label: 'Group', type: 'lookup', endpoint: '/masters/item-groups/', display: (g: ItemGroup) => `${g.code} - ${g.name}`,
+      hint: 'A group with a code prefix numbers its new items' },
+    { name: 'code', label: 'Code', maxLength: 30, hint: 'Empty = the next number of the group (if it has a prefix)' },
     { name: 'name', label: 'Name', wide: true },
     {
       name: 'item_type', label: 'Type', type: 'select',
@@ -153,7 +195,40 @@ const items: MasterConfig<Item> = {
       hint: 'A rack of that store' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null },
+  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null, group: null, code: '' },
+  notice: (form, set) => <ItemGroupDefaults form={form} set={set} />,
+}
+
+const itemGroups: MasterConfig<ItemGroup> = {
+  title: 'Item groups',
+  code: 'S1009G',
+  endpoint: '/masters/item-groups/',
+  perm: 'masters.itemgroup',
+  columns: [
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code, strong: true },
+    { key: 'name', label: 'Name', width: 240, filter: 'text', render: (r) => r.name },
+    { key: 'parent', label: 'Main group', width: 160, filter: 'text', text: (r) => r.parent_code,
+      render: (r) => (r.parent_code ? `${r.parent_code} - ${r.parent_name}` : <span className="text-text-soft-400">Main group</span>) },
+    { key: 'prefix', label: 'Item codes', width: 150, filter: 'text', text: (r) => r.code_prefix,
+      render: (r) => (r.code_prefix ? `${r.code_prefix}${r.prefix_name_letter ? '+letter' : ''} + ${r.prefix_digits} digits` : <span className="text-text-soft-400">Typed</span>) },
+    { key: 'inspection', label: 'QC inspection', width: 120, filter: YES_NO, render: (r) => (r.needs_inspection ? 'Yes' : 'No') },
+    { key: 'items', label: 'Items', width: 90, render: (r) => r.item_count ?? '', align: 'right' },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
+  ],
+  fields: [
+    { name: 'code', label: 'Code', maxLength: 10, section: 'Group' },
+    { name: 'name', label: 'Name', maxLength: 80 },
+    { name: 'parent', label: 'Main group', type: 'lookup', endpoint: '/masters/item-groups/', display: (g: ItemGroup) => `${g.code} - ${g.name}`,
+      hint: 'Empty for a main group' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' },
+    { name: 'code_prefix', label: 'Code prefix', maxLength: 10, section: 'Numbering new items', hint: 'E.g. CON; empty = codes are typed' },
+    { name: 'prefix_digits', label: 'Digits of the number', type: 'number', hint: 'CON + 4 digits = CON0001' },
+    { name: 'prefix_name_letter', label: "Add the first letter of the item's name (F&FD001)", type: 'checkbox' },
+    { name: 'needs_inspection', label: 'New items need QC inspection', type: 'checkbox', section: 'New items start with' },
+    { name: 'is_stocked', label: 'New items keep stock', type: 'checkbox' },
+  ],
+  blank: { is_active: true, parent: null, code_prefix: '', prefix_digits: 4, prefix_name_letter: false, needs_inspection: false, is_stocked: true },
+  notice: (form) => (form.next_code ? <HintText>The next item of this group is numbered <b>{form.next_code}</b>.</HintText> : null),
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {
@@ -187,6 +262,41 @@ function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows:
   )
 }
 
+/** Search the official HSN / SAC list and fill the code and description from it. */
+function HsnFinder({ set }: { set: (patch: Record<string, unknown>) => void }) {
+  const [text, setText] = useState('')
+  const search = useDebounced(text.trim(), 300)
+  const found = useQuery({
+    queryKey: ['/masters/hsn-catalog/', search],
+    queryFn: () => api<HsnCatalogEntry[]>(`/masters/hsn-catalog/${qs({ search })}`),
+    enabled: search.length >= 2,
+  })
+  return (
+    <div className="rounded-xl p-4 ring-1 ring-inset ring-stroke-soft-200">
+      <Field label="Find in the official HSN / SAC list" hint="Type the first digits of the code, or words of the description; pick one to fill the code and description">
+        <TextInput value={text} onChange={setText} placeholder="e.g. 7616 or aluminium articles" icon={RiSearchLine} />
+      </Field>
+      {search.length >= 2 && found.data && (
+        found.data.length === 0
+          ? <HintText className="mt-2">Nothing found.</HintText>
+          : (
+            <ul className="mt-2 flex max-h-64 flex-col gap-1 overflow-y-auto">
+              {found.data.map((h) => (
+                <li key={h.id}>
+                  <button type="button" onClick={() => { set({ code: h.code, description: h.description.slice(0, 200), is_service: h.is_service }); setText('') }}
+                    className="flex w-full gap-3 rounded-lg px-2 py-1.5 text-left text-paragraph-xs transition hover:bg-bg-weak-50">
+                    <span className="w-20 shrink-0 font-mono text-text-strong-950">{h.code}</span>
+                    <span className="min-w-0 flex-1 text-text-sub-600">{h.description}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )
+      )}
+    </div>
+  )
+}
+
 const hsn: MasterConfig<Hsn> = {
   title: 'HSN / SAC codes',
   code: 'S1070',
@@ -201,10 +311,11 @@ const hsn: MasterConfig<Hsn> = {
   ],
   fields: [
     { name: 'code', label: 'HSN / SAC code', maxLength: 8, hint: '4, 6 or 8 digits' },
-    { name: 'description', label: 'Description', wide: true },
+    { name: 'description', label: 'Description', wide: true, hint: 'Empty = the official description of the code' },
     { name: 'is_service', label: 'Service (SAC)', type: 'checkbox' },
   ],
   blank: { is_service: false, rates: [{ effective_from: '2017-07-01', gst_rate: '18', cess_rate: '0' }] },
+  notice: (form, set) => (form.id ? null : <HsnFinder set={set} />),
   extra: (form, set, error) => <RateGrid rows={form.rates ?? []} onChange={(rates) => set({ rates })} error={error} />,
 }
 
@@ -285,6 +396,7 @@ const plants: MasterConfig<Plant> = {
     { name: 'phone', label: 'Phone', maxLength: 20 },
   ],
   blank: { is_active: true, gstin: '', legal_name: '', address1: '', address2: '', state: null },
+  notice: (form) => <PincodeWarning pincode={form.pincode} state={form.state} />,
 }
 
 const locations: MasterConfig<Location> = {
@@ -311,6 +423,7 @@ const locations: MasterConfig<Location> = {
     { name: 'pincode', label: 'PIN code', maxLength: 6 },
   ],
   blank: { is_active: true, plant: null },
+  notice: (form) => <PincodeWarning pincode={form.pincode} state={form.state} />,
 }
 
 const racks: MasterConfig<Rack> = {
@@ -439,6 +552,7 @@ const years: MasterConfig<any> = {
 
 export const PartiesScreen = () => <MasterScreen config={parties} />
 export const ItemsScreen = () => <MasterScreen config={items} />
+export const ItemGroupScreen = () => <MasterScreen config={itemGroups} />
 export const HsnScreen = () => <MasterScreen config={hsn} />
 export const RateListScreen = () => <MasterScreen config={rateList} />
 export const UomScreen = () => <MasterScreen config={uoms} />

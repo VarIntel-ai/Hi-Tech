@@ -48,6 +48,9 @@ def generate(einv: EInvoice, *, user=None):
             body = einv.request_payload
             year = financial_year_of(datetime.strptime(body["DocDtls"]["Dt"], "%d/%m/%Y").date())
         else:
+            from apps.core.pincodes import check_document
+
+            check_document(doc)  # a PIN code of another state: the IRP would refuse it, so stop here with a clear message
             body = payload_builder.build(doc)
             einv.request_payload = body
             year = doc.financial_year.name

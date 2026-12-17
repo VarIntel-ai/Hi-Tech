@@ -29,7 +29,8 @@ class DespatchGridTests(DespatchFlowTests):
         self.assertEqual(get(f_di_numbers="DI-22"), [d2.pk])                    # each DI once, though two lines match
         self.assertEqual(get(f_lines="2"), [d2.pk])
         self.assertEqual(get(sort="-qty"), [d1.pk, d2.pk])
-        self.assertEqual(get(f_date_from="2026-12-01"), [d1.pk])
+        self.assertEqual(get(f_date_from="2026-12-01", f_date_to="2026-12-01"), [d1.pk])
+        self.assertEqual(sorted(get(f_date_from="2026-12-01")), sorted([d1.pk, d2.pk]))  # From alone: that day onwards
 
         s1 = MonthlySchedule.objects.create(company=c, party=self.customer, year=2026, month=11, schedule_date="2026-10-25")
         s2 = MonthlySchedule.objects.create(company=c, party=self.customer, year=2027, month=1, schedule_date="2026-12-28")

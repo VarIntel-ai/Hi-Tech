@@ -173,12 +173,12 @@ def _data(policy, request):
 @api_view(["GET", "PUT"])
 @permission_classes([permissions.IsAuthenticated])
 def setting(request):
-    """GET: the rule, and the address this request comes from. PUT {enabled, allowed}: change it (company settings
-    right). Refused when it would sign the administrator out: rule on, their address not listed, and they are not
-    allowed to sign in from outside."""
+    """GET: the rule, and the address this request comes from. PUT {enabled, allowed}: change it. Both need the
+    company settings right: the list names the offices' addresses. A PUT is refused when it would sign the
+    administrator out: rule on, their address not listed, and they are not allowed to sign in from outside."""
+    require_perm(request, "core.change_company")
     if request.method == "GET":
         return Response(_data(LoginNetwork.get(), request))
-    require_perm(request, "core.change_company")
     with transaction.atomic():
         policy = LoginNetwork.for_update()
         before = {"enabled": policy.enabled, "allowed": policy.allowed}

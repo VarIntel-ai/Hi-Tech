@@ -25,7 +25,8 @@ export function LoginNetworkCard() {
   const { can } = useSession()
   const may = can('core.change_company')
   const qc = useQueryClient()
-  const policy = useQuery({ queryKey: KEY, queryFn: () => api<Policy>('/login-network/') })
+  // Only for those who may change it: the list names the offices' addresses (the server refuses others).
+  const policy = useQuery({ queryKey: KEY, queryFn: () => api<Policy>('/login-network/'), enabled: may })
   const [enabled, setEnabled] = useState(false)
   const [rows, setRows] = useState<Entry[]>([])
   const [busy, setBusy] = useState(false)
@@ -59,6 +60,7 @@ export function LoginNetworkCard() {
   }
   const listError = fieldError(error, 'allowed')
 
+  if (!may) return null
   return (
     <Card title="Sign in from the office only" icon={RiShieldKeyholeLine}
       description="For the whole organisation, in the web app and the desktop app">

@@ -174,8 +174,13 @@ class LoginNetworkTests(TestCase):
         self.assertFalse(LoginNetwork.get().enabled)
 
     def test_setting_needs_company_settings_right(self):
-        res = self._client(self.clerk, OFFICE).put("/api/login-network/", {"enabled": False}, format="json")
+        clerk = self._client(self.clerk, OFFICE)
+        self.assertEqual(clerk.put("/api/login-network/", {"enabled": False}, format="json").status_code, 403)
+        # Reading it too: the list names the offices' addresses.
+        self._turn_on(OFFICE)
+        res = clerk.get("/api/login-network/")
         self.assertEqual(res.status_code, 403)
+        self.assertNotIn(OFFICE.rsplit(".", 1)[0], res.content.decode())
 
     def test_user_tick(self):
         admin = self._client(self.admin, OFFICE)

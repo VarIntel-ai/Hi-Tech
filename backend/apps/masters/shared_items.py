@@ -44,9 +44,9 @@ def shared_values(item):
 
 
 def units_of(codes):
-    """{item code: [company id, ...]} for the given codes, over every unit."""
+    """{item code: [company id, ...]} for the given codes, over every unit (an empty code links nothing)."""
     out = {}
-    for code, company_id in Item.objects.filter(code__in=list(codes)).values_list("code", "company_id").order_by("company_id"):
+    for code, company_id in Item.objects.filter(code__in=[c for c in codes if c]).values_list("code", "company_id").order_by("company_id"):
         out.setdefault(code, []).append(company_id)
     return out
 
@@ -149,6 +149,12 @@ def sync(item, old_code=None, units=None, may_change=None):
     keep their tick as it is). Returns (added, removed) unit codes."""
     if not is_shared():
         return [], []
+    if not (old_code or item.code):
+        # The code is what links a shared item's rows; an item with none (a CMC item loaded without a code) is
+        # linked to nothing, so it is never copied onto other units' code-less items, and can't be ticked for them.
+        if units is not None and {int(u) for u in units} - {item.company_id}:
+            raise ValidationError("Give the item a code before ticking other units for it.")
+        return [], []
     siblings = list(Item.objects.filter(code=old_code or item.code).exclude(pk=item.pk).select_related("company"))
     for other in siblings:
         _copy_shared(item, other)
@@ -179,7 +185,7 @@ def conflicts(limit=None):
     """Codes that are in more than one unit with different shared fields: the units mean different things by the
     same code, so the list can't be shared until someone puts them right. [{code, units, fields}]"""
     rows = {}
-    for item in Item.objects.select_related("company", "uom", "hsn", "group").order_by("code", "company__code"):
+    for item in Item.objects.exclude(code="").select_related("company", "uom", "hsn", "group").order_by("code", "company__code"):
         rows.setdefault(item.code, []).append(item)
     out = []
     for code, items in rows.items():

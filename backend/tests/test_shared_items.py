@@ -105,6 +105,23 @@ class SharedItemsTest(TestCase):
         row = self.client.get("/api/masters/items/", {"search": "601-1-09385"}).json()["results"][0]
         self.assertEqual(row["units"], [self.ht1.pk, self.ht2.pk])
 
+    def test_items_without_a_code_are_never_linked(self):
+        """An item with no code (one CMC item came in so) is linked to nothing: saving it leaves the other units'
+        code-less items alone, and it can't be ticked for another unit until it has a code."""
+        self.assertEqual(self.share().status_code, 200)
+        mine = self.make("", name="CMC ITEM WITH NO CODE")
+        theirs = self.make("", self.ht2, name="OTHER UNIT'S ITEM WITH NO CODE")
+        self.assertEqual(shared_items.conflicts(), [])
+        r = self.client.patch(f"/api/masters/items/{mine.pk}/", {"name": "RENAMED IN HT1"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["units"], [self.ht1.pk])
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.name, "OTHER UNIT'S ITEM WITH NO CODE")
+        r = self.client.patch(f"/api/masters/items/{mine.pk}/", {"units": [self.ht1.pk, self.ht2.pk]}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("code", str(r.json()))
+        self.assertEqual(Item.objects.filter(company=self.ht2, code="").count(), 1)
+
     def test_only_settings_admins_switch(self):
         clerk = get_user_model().objects.create_user("clerk-stk04", password="x")
         CompanyMembership.objects.create(user=clerk, company=self.ht1, is_default=True)

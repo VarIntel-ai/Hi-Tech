@@ -16,6 +16,7 @@ import { UnitTag } from '../../components/UnitTag'
 import { date, money, qty, today } from '../../format'
 import { defaultSeriesId } from '../../series'
 import { TotalsList } from '../purchase/common'
+import { asForm } from './returnableForm'
 
 /** Returnable issue / RGP out (CMC series A0): goods sent to a supplier to be worked on and brought back. */
 
@@ -98,7 +99,7 @@ export function ReturnableIssueEditor() {
   const [cancelling, setCancelling] = useState(false)
   const [fileError, setFileError] = useState<unknown>(null)
   const doc = useQuery({ queryKey: [BASE, id], queryFn: () => api<Rg>(`${BASE}/${id}/`), enabled: !isNew })
-  useEffect(() => { if (doc.data) setForm({ ...doc.data }) }, [doc.data])
+  useEffect(() => { if (doc.data) setForm(asForm(doc.data)) }, [doc.data])
   const status = isNew ? 'D' : doc.data?.status ?? 'D'
   const editable = status === 'D' && can(isNew ? 'inventory.add_returnableissue' : 'inventory.change_returnableissue')
   const requisitions = useQuery({ queryKey: [BASE, 'pending-requisitions'], queryFn: () => api<PendingRequisitionLine[]>(`${BASE}/pending-requisitions/`), enabled: editable })
@@ -120,7 +121,7 @@ export function ReturnableIssueEditor() {
       indent_number: r.number, qty: r.balance_qty, rate: r.rate, value: '', gst_rate: null, remarks: r.purpose }
   }
 
-  const done = (d: Rg) => { void queryClient.invalidateQueries({ queryKey: [BASE] }); queryClient.setQueryData([BASE, String(d.id)], d); setForm({ ...d }) }
+  const done = (d: Rg) => { void queryClient.invalidateQueries({ queryKey: [BASE] }); queryClient.setQueryData([BASE, String(d.id)], d); setForm(asForm(d)) }
   const body = () => ({
     series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, party: form.party, department: form.department ?? null,
     vehicle_no: form.vehicle_no, expected_return_date: form.expected_return_date || null, purpose: form.purpose, remarks: form.remarks,
@@ -214,7 +215,7 @@ export function ReturnableIssueEditor() {
               {lines.map((l, i) => (
                 <tr key={l.id ?? i}>
                   <Td className="min-w-64">
-                    <Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v, indent_line: null, indent_number: '' })} disabled={!editable || !!l.indent_line} aria-label="Item" />
+                    <Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v, indent_line: null, indent_number: '', gst_rate: null })} disabled={!editable || !!l.indent_line} aria-label="Item" />
                     {l.indent_number && <div className="mt-0.5 text-paragraph-xs text-text-sub-600">Requisition {l.indent_number}</div>}
                   </Td>
                   <Td className="min-w-36"><Lookup<Location> endpoint="/masters/locations/" value={l.location} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => setLine(i, { location: v })} disabled={!editable} aria-label="Store" /></Td>

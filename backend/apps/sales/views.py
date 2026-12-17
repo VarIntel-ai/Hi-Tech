@@ -369,7 +369,8 @@ def preview_totals(company, data):
 
     location = Location.objects.select_related("plant__state").filter(company=company, pk=d.get("location")).first() if d.get("location") else None
     kind = tax.supply_kind(seller_for(company, location).state.code, pos.code, invoice_type)
-    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice)
+    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice,
+                              tax_rounding=tax.BILL_TAX_ROUNDING)
     return {
         "invoice_type": invoice_type,
         "place_of_supply": pos.pk,

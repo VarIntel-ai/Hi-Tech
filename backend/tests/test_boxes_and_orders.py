@@ -235,3 +235,49 @@ class OrderLineCloseTests(Phase1Base):
         o2 = self._order([{"item": self.bracket.pk, "qty": "10", "rate": "1"}])
         res = self.client.post(f"/api/sales/orders/{o1['id']}/close-line/", {"line": o2["lines"][0]["id"]}, format="json")
         self.assertEqual(res.status_code, 400)
+
+
+class LoadCmcExtrasTests(Phase1Base):
+    def _write(self, folder, name, rows):
+        with open(f"{folder}/{name}", "w") as fh:
+            fh.write("\n".join("\t".join(str(c) for c in r) for r in rows) + "\n")
+
+    def test_loader_fills_boxes_revisions_and_closed_lines(self):
+        import tempfile
+
+        inv = self._ok(self._invoice([{"item": self.bracket.pk, "qty": "1261", "rate": "10", "pack_qty": "0", "packets": 1},
+                                      {"item": self.hinge.pk, "qty": "80", "rate": "10", "pack_qty": "0", "packets": 1},
+                                      {"item": self.hinge.pk, "qty": "885", "rate": "10", "pack_qty": "0", "packets": 1}],
+                                     remarks="Loaded from CMC (BILLID 777)"), 201)
+        order = self._order([{"item": self.bracket.pk, "qty": "300", "rate": "1"},
+                             {"item": self.hinge.pk, "qty": "100", "rate": "1"}], remarks="CMC order 5041")
+        with tempfile.TemporaryDirectory() as folder:
+            self._write(folder, "bill_lines.tsv", [
+                ["BILLID", "LINE_NO", "QNTY", "T_CASE", "AVG_QTY", "P_SIZE1", "P_SIZE2"],
+                [777, 1, "1261.00000", 5, "300.00", "300 X 4", "61 X 1"],    # CMC's rule
+                [777, 2, "80.00000", 4, "80.00", "", ""],                     # no per-box: AVG_QTY = qty, boxes typed
+                [777, 3, "885.00000", 59, "15.00", "59 X 15", ""],            # 2025 style, kept as typed
+            ])
+            self._write(folder, "bills.tsv", [["BILLID", "T_CASE", "PACKING"], [777, 68, "13 BIN"]])
+            self._write(folder, "orders.tsv", [["COID", "REV_NO", "REV_DT", "E_FROM", "VD_UPTO", "P_COID"],
+                                               [5041, 2, "2026-12-04 00:00:00.000", "2026-12-04 00:00:00.000", "2027-03-31 00:00:00.000", "NULL"]])
+            self._write(folder, "order_lines.tsv", [["COID", "ITEM_CODE", "NTH", "E_YN", "P_COID", "P_ITEM_CODE", "P_NTH"],
+                                                    [5041, "HT-HNG-220", 1, 1, "", "", ""]])
+            out = StringIO()
+            call_command("load_cmc_sales_extras", dir=folder, company="HT1", dry_run=True, stdout=out)
+            self.assertEqual(SalesInvoice.objects.get(pk=inv["id"]).packing_note, "")
+            call_command("load_cmc_sales_extras", dir=folder, company="HT1", stdout=out)
+            again = StringIO()
+            call_command("load_cmc_sales_extras", dir=folder, company="HT1", stdout=again)
+        self.assertIn("bill lines updated: 0\nbills updated: 0\nDone.", again.getvalue())   # idempotent
+        bill = SalesInvoice.objects.get(pk=inv["id"])
+        l1, l2, l3 = bill.lines.all()
+        self.assertEqual((l1.pack_qty, l1.packets, l1.box_breakdown, l1.breakdown), (D("300"), 5, "", "300 X 4 + 61 X 1"))
+        self.assertEqual((l2.pack_qty, l2.packets, l2.breakdown), (D("0"), 4, ""))
+        self.assertEqual((l3.packets, l3.breakdown), (59, "59 X 15"))
+        self.assertEqual((bill.packages, bill.packages_manual, bill.packing_note), (68, False, "13 BIN"))
+        o = CustomerOrder.objects.get(pk=order["id"])
+        self.assertEqual((o.revision_no, str(o.revision_date), str(o.valid_from), str(o.valid_upto)),
+                         (2, "2026-12-04", "2026-12-04", "2027-03-31"))
+        a, b = o.lines.all()
+        self.assertEqual((a.closed, b.closed, b.close_reason), (False, True, "Closed in CMC"))

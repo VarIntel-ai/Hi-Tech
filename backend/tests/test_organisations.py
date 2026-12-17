@@ -358,3 +358,17 @@ class OrganisationTests(TestCase):
                      unit_code="TC1", unit_name="THIRD", unit_state="06", unit_city="X", unit_pincode="122001",
                      unit_address="Plot 3", stdout=StringIO())
         self.assertTrue(Organisation.objects.get(slug="third").is_active)
+
+    def test_transactions_follow_an_organisations_own_database(self):
+        # Django's bare @transaction.atomic names "default": it must still open on the organisation's own database,
+        # or a locked save fails and a failed one keeps half its changes.
+        from django.db import connections, transaction
+
+        connections.settings["org_probe"] = connections.settings["default"]
+        try:
+            with use_org(self.other, alias="org_probe"):
+                self.assertIs(transaction.get_connection(), connections["org_probe"])
+                self.assertIs(transaction.get_connection("default"), connections["org_probe"])
+            self.assertIs(transaction.get_connection("default"), connections["default"])
+        finally:
+            del connections.settings["org_probe"]

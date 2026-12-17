@@ -122,7 +122,7 @@ def _fallback_org(cursor):
 
 
 def install():
-    """While an organisation's work runs, `transaction.atomic()` (no database named) and raw SQL on `django.db.connection` (which Django
+    """While an organisation's work runs, `transaction.atomic` (bare, or with no or the default database) and raw SQL on `django.db.connection` (which Django
     sends to `default`) use that organisation's database, so transactions, row locks (select_for_update) and the
     stock lock work the same on a database of its own. Control data names its database ("default") and is never
     written inside an organisation's work. Called once, from CoreConfig.ready."""
@@ -135,7 +135,9 @@ def install():
     plain = transaction.get_connection
 
     def get_connection(using=None):
-        if using is None:  # "default" named on purpose (control data) stays there
+        # "default" too: Django's bare @transaction.atomic decorator passes it (not None), and nearly every saving
+        # step uses that form. Control data is written outside an organisation's work, where this changes nothing.
+        if using is None or using == DEFAULT_DB_ALIAS:
             from .tenancy import current_alias
 
             using = current_alias() or DEFAULT_DB_ALIAS

@@ -1,5 +1,6 @@
 import {
   RiAddLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiPrinterLine, RiSaveLine, RiSearchLine, RiTruckLine,
+  RiPencilLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -33,7 +34,7 @@ interface NrgpLine {
   /** Empty only on lines loaded from CMC whose receipt is older than the app's data; they keep the challan no. below. */
   receipt_line: number | null; receipt?: number | null; receipt_number: string; receipt_date: string | null; challan_no: string; location_code: string
   source_challan_no?: string; source_challan_date?: string | null
-  item?: number; item_code: string; item_name: string; uom: string; hsn_code?: string; qty: string; rate: string; value?: string; balance?: string
+  item?: number; item_code: string; item_name: string; uom: string; hsn_code?: string; qty: string; rate: string; value?: string; balance?: string; receipt_rate?: string | null
   /** GST % shown for this part: its HSN rate on the challan date unless changed here (CMC takes it per line). */
   gst_rate?: string | null; cgst_amount?: string; sgst_amount?: string; igst_amount?: string
 }
@@ -125,8 +126,11 @@ export function NrgpEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can, company } = useSession()
-  const [form, setForm] = useState<Partial<Nrgp>>(blank)
+  // A new challan starts with the company's usual reason (Settings), e.g. rejection returns at High Tech.
+  const [form, setForm] = useState<Partial<Nrgp>>(() => ({ ...blank(), reason: company?.nrgp_default_reason || 'BIN' }))
   const [picking, setPicking] = useState(false)
+  // A line's rate is the receipt's and locked; Edit opens it for that line (the challan paper may differ).
+  const [rateOpen, setRateOpen] = useState<Set<number>>(() => new Set())
   const [filter, setFilter] = useState('')
   const [cancelling, setCancelling] = useState(false)
 
@@ -197,7 +201,7 @@ export function NrgpEditor() {
   const add = (p: Pending) => set({
     lines: [...lines, { receipt_line: p.receipt_line, receipt: p.receipt, receipt_number: p.receipt_number, receipt_date: p.receipt_date,
       challan_no: p.challan_no, location_code: p.location_code, item: p.item, item_code: p.item_code, item_name: p.item_name, uom: p.uom, hsn_code: p.hsn_code,
-      qty: p.balance, rate: p.rate, gst_rate: p.gst_rate ?? null }],
+      qty: p.balance, rate: p.rate, receipt_rate: p.rate, gst_rate: p.gst_rate ?? null }],
   })
 
   if (!isNew && doc.isLoading) return <Loading />
@@ -284,9 +288,16 @@ export function NrgpEditor() {
                     <Td align="right">{editable
                       ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} aria-label="Quantity" />
                       : `${qty(l.qty)} ${l.uom}`}</Td>
-                    <Td align="right">{editable
-                      ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v })} aria-label="Rate" />
-                      : money(l.rate)}</Td>
+                    <Td align="right">{editable && (rateOpen.has(i) || !l.receipt_line)
+                      ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v.replace(/-/g, '') })} aria-label="Rate" />
+                      : <div className="flex items-center justify-end gap-1">
+                          <span className="tabular-nums" aria-label={`Rate of line ${i + 1}`}>{money(l.rate)}</span>
+                          {editable && <button type="button" className="rounded p-0.5 text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950"
+                            aria-label={`Edit rate of line ${i + 1}`} title="Change the rate taken from the receipt"
+                            onClick={() => setRateOpen((o) => new Set(o).add(i))}><RiPencilLine size={14} /></button>}
+                        </div>}
+                      {l.receipt_rate != null && num(l.rate) !== num(l.receipt_rate) && (
+                        <div className="text-paragraph-xs text-warning-base">Edited · receipt {money(l.receipt_rate)}</div>)}</Td>
                     <Td align="right">{money(round2(num(l.qty) * num(l.rate)))}</Td>
                     <Td align="right">{editable
                       ? <TextInput className="w-16" align="right" inputMode="decimal" value={l.gst_rate ?? ''} placeholder={form.gst_rate}

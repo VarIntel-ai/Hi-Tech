@@ -90,7 +90,7 @@ class GateFlowTests(TestCase):
         rows = self.client.get("/api/gate/pending-challans/").data
         self.assertEqual({r["item_code"]: r["balance_qty"] for r in rows}, {"JW-BPL-650": "1000.000", "JW-BCH-TVS": "808.000"})
         inv = self.client.post("/api/sales/invoices/", {
-            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk,
+            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk, "job_work": True,
             "lines": [{"item": self.plate.pk, "qty": "227", "rate": "120"}],
         }, format="json").data
         self.assertEqual(self.client.post(f"/api/sales/invoices/{inv['id']}/post/").status_code, 200)
@@ -125,7 +125,7 @@ class GateFlowTests(TestCase):
         r2 = self._receipt(second)
         self.client.post(f"/api/gate/job-work-receipts/{r2['id']}/authorise/")
         inv = self.client.post("/api/sales/invoices/", {
-            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk,
+            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk, "job_work": True,
             "lines": [{"item": self.plate.pk, "qty": "900", "rate": "120"}],
         }, format="json").data
         self.client.post(f"/api/sales/invoices/{inv['id']}/post/")

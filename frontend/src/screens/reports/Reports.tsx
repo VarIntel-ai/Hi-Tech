@@ -182,6 +182,8 @@ interface StockRow {
   item_name: string
   uom: string
   location_code: string
+  owner: number | null
+  owner_name: string
   qty_in: string
   qty_out: string
   balance: string
@@ -194,7 +196,7 @@ export function StockSummary() {
   const rows = stock.data ?? []
   return (
     <div>
-      <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item and location.">
+      <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item, location and owner: a customer's parts are kept apart from own stock.">
         <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `stock-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>
       </PageHeader>
       <ErrorBanner error={stock.error} />
@@ -206,22 +208,23 @@ export function StockSummary() {
           <Table>
             <thead>
               <tr>
-                <Th>Item</Th><Th>Name</Th><Th>Location</Th><Th>Unit</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Balance</Th>
+                <Th>Item</Th><Th>Name</Th><Th>Location</Th><Th>Owner</Th><Th>Unit</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Balance</Th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
-                <Tr key={`${r.item}-${r.location_code}`}>
+                <Tr key={`${r.item}-${r.location_code}-${r.owner ?? 'own'}`}>
                   <Td strong>{r.item_code}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{r.item_name}</Td>
                   <Td muted>{r.location_code}</Td>
+                  <Td muted={r.owner === null}>{r.owner_name}</Td>
                   <Td muted>{r.uom}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.qty_in)}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.qty_out)}</Td>
                   <Td align="right" strong className={cn('tabular-nums', Number(r.balance) < 0 && 'text-error-base')}>{qty(r.balance)}</Td>
                 </Tr>
               ))}
-              {!stock.isLoading && !rows.length && <EmptyRow colSpan={7} icon={RiBarChartBoxLine}>No stock movements yet.</EmptyRow>}
+              {!stock.isLoading && !rows.length && <EmptyRow colSpan={8} icon={RiBarChartBoxLine}>No stock movements yet.</EmptyRow>}
             </tbody>
           </Table>
         </div>

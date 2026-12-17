@@ -37,7 +37,7 @@ def _not_free_locations(company):
 
 
 def _stock(company, item_ids, *, locations=None, exclude=()):
-    qs = StockMovement.objects.filter(company=company, item_id__in=item_ids)
+    qs = StockMovement.objects.filter(company=company, item_id__in=item_ids, owner__isnull=True)  # plan on own stock only
     if locations is not None:
         qs = qs.filter(location_id__in=locations)
     if exclude:

@@ -106,35 +106,57 @@ def filter_stage(docs, stage, *, notes=False):
     return docs
 
 
-def allocate_job_work(invoice):
-    """Match each line of a job work invoice to the customer's challans, oldest customer challan (F57) date first, as CMC.
+def allocate_job_work(invoice, *, strict=False):
+    """Match each line of a job work invoice to the customer's challans: first the challans the user chose for the
+    line (`challan_picks`), then the rest oldest customer challan (F57) date first, as CMC.
 
-    Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered."""
+    Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered. With `strict` (posting), a
+    chosen challan that no longer holds the chosen quantity is refused rather than quietly replaced."""
     from apps.gate.services import open_challan_lines
 
     JobWorkReturn.objects.filter(invoice=invoice).delete()
     if not invoice.job_work:
         return []
     short, used = [], {}
+
+    def take(line, receipt_line, qty):
+        JobWorkReturn.objects.create(
+            invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=qty, rate=receipt_line.rate,
+            value=(qty * receipt_line.rate).quantize(Decimal("0.01")),
+        )
+        used[receipt_line.pk] = used.get(receipt_line.pk, 0) + qty
+
     for line in invoice.lines.select_related("item").order_by("line_no"):
         if not line.item.is_stocked:
             continue  # a charge such as tooling or packing has no parts to send back
         need = line.qty
-        for receipt_line, balance in open_challan_lines(
+        open_lines = open_challan_lines(
             invoice.company, invoice.party, line.item, as_on=invoice.date, exclude_invoice=invoice
-        ):
-            room = balance - used.get(receipt_line.pk, 0)
-            take = min(need, room)
-            if take <= 0:
-                continue
-            JobWorkReturn.objects.create(
-                invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=take, rate=receipt_line.rate,
-                value=(take * receipt_line.rate).quantize(Decimal("0.01")),
-            )
-            used[receipt_line.pk] = used.get(receipt_line.pk, 0) + take
-            need -= take
+        )
+        by_pk = {rl.pk: (rl, balance) for rl, balance in open_lines}
+        for pick in line.challan_picks or []:
+            want = min(Decimal(str(pick["qty"])), need)
+            rl, balance = by_pk.get(int(pick["receipt_line"]), (None, Decimal(0)))
+            room = balance - used.get(rl.pk, 0) if rl else Decimal(0)
+            got = min(want, max(room, Decimal(0)))
+            if strict and got < want:
+                where = f"challan {rl.receipt.f57_no or rl.receipt.challan_no} ({rl.receipt.number})" if rl else "a chosen challan"
+                raise ValidationError(
+                    f"Line {line.line_no}: {where} has only {max(room, Decimal(0)).normalize():f} {line.item.code} left "
+                    f"for this customer, but {want.normalize():f} is chosen. Choose the challans again."
+                )
+            if got > 0:
+                take(line, rl, got)
+                need -= got
+        for receipt_line, balance in open_lines:
             if need <= 0:
                 break
+            room = balance - used.get(receipt_line.pk, 0)
+            qty = min(need, room)
+            if qty <= 0:
+                continue
+            take(line, receipt_line, qty)
+            need -= qty
         if need > 0:
             short.append((line, need))
     return short
@@ -387,7 +409,10 @@ def irn_readiness(invoice):
          "detail": "All lines" if not hsn_bad else "Line " + ", ".join(str(n) for n in hsn_bad)},
     ]
     age = (timezone.localdate() - invoice.date).days
-    checks.append({"key": "date", "label": "Reported within 30 days", "fix": None, "ok": age <= 30,
+    # The IRP refuses a bill over 30 days old. In practice mode (mock provider) it is only a warning, so old bills
+    # (e.g. a month of legacy bills replayed later) can still be practised on; test and live modes still block.
+    practice = getattr(settings, "EINVOICE_PROVIDER", "mock") == "mock"
+    checks.append({"key": "date", "label": "Reported within 30 days", "fix": None, "ok": age <= 30, "optional": practice,
                    "detail": f"Bill date {invoice.date:%d %b %Y}, {age} day{'s' if age != 1 else ''} ago"
                              + ("" if age <= 30 else " (over the 30-day limit)")})
     transport = bool((invoice.vehicle_no or invoice.transporter_gstin) and (invoice.distance_km or invoice.distance_auto))
@@ -465,6 +490,16 @@ def make_eway_bill(invoice, *, user=None, request=None):
     data = ewaybill.prefill_from_invoice(invoice)
     if invoice.distance_auto:
         data["distance_km"] = 0
+    # An HSN typed on this bill's e-way bill draft wins over the item master's (the Edit on the e-way bill).
+    if draft is not None:
+        typed = {l.item_id: l.hsn_code for l in draft.lines.all() if l.item_id and l.hsn_code}
+        for line in data.get("lines", []):
+            if line.get("item") in typed:
+                line["hsn_code"] = typed[line["item"]]
+    missing = [line.get("product_desc") or line.get("product_name") for line in data.get("lines", []) if not line.get("hsn_code")]
+    if missing:
+        raise ValidationError({"lines": "These parts have no goods HSN for the e-way bill: " + ", ".join(missing)
+                               + ". Give it once in the item master (Goods HSN), or on this bill's e-way bill."})
     ser = EwayBillSerializer(instance=draft, data=data, context={"request": request, "company": invoice.company})
     ser.is_valid(raise_exception=True)
     ewb = ser.save(company=invoice.company) if draft else ser.save(company=invoice.company, created_by=user)
@@ -533,7 +568,7 @@ def post_invoice(invoice, *, user=None, request=None):
     if invoice.job_work:
         # One job work bill at a time per customer, so two users can't both take the same challan balance.
         Party.objects.select_for_update().get(pk=party.pk)
-        short = allocate_job_work(invoice)
+        short = allocate_job_work(invoice, strict=True)
         if short:
             line, missing = short[0]
             raise ValidationError(
@@ -546,24 +581,37 @@ def post_invoice(invoice, *, user=None, request=None):
     if not invoice.number:
         invoice.number = NumberSeries.allocate(invoice.series_id, invoice.date)
 
-    # Stock issue; stock packed for other customers' packing lists is not free to bill
+    # Stock issue; stock packed for other customers' packing lists is not free to bill.
+    # A job work bill sends back the customer's own parts, so only that customer's stock counts; any other bill
+    # takes High Tech's own stock.
+    owner = party if invoice.job_work else None
     for line in invoice.lines.select_related("item"):
         if not line.item.is_stocked:
             continue
         if not company.allow_negative_stock:
             from apps.despatch.models import reserved_stock
 
-            on_hand = stock_on_hand(line.item, invoice.location, lock=True)
-            held = reserved_stock(line.item, invoice.location, exclude_invoice=invoice)
+            on_hand = stock_on_hand(line.item, invoice.location, lock=True, owner=owner)
+            # packing lists hold own goods for orders; they never hold a customer's job work parts
+            held = reserved_stock(line.item, invoice.location, exclude_invoice=invoice) if owner is None else ZERO
             if on_hand - held < line.qty:
                 packed = f" ({held} of it is packed for other invoices)" if held else ""
+                if owner:
+                    raise ValidationError(
+                        f"Not enough stock of {line.item.code} at {invoice.location.code}: {party.name} has {on_hand} of their "
+                        f"own parts here{packed}, {line.qty} needed."
+                    )
+                theirs = stock_on_hand(line.item, invoice.location, owner=party)
+                hint = (f" {party.name} has {theirs.normalize():f} of their own parts here: tick 'Job work invoice' to bill them back."
+                        if theirs > 0 else "")
                 raise ValidationError(
-                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {on_hand} on hand{packed}, "
-                    f"{line.qty} needed."
+                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {on_hand} of own stock on hand{packed}, "
+                    f"{line.qty} needed.{hint}"
                 )
         StockMovement.objects.create(
             company=company, item=line.item, location=invoice.location, date=invoice.date, qty_out=line.qty,
             rate=line.rate, reference=f"Invoice {invoice.number}", source_model=invoice._meta.label, source_id=invoice.pk,
+            owner=owner,
         )
 
     # Accounting voucher: Dr customer, Cr sales / freight / taxes / TCS, round-off either side
@@ -1079,15 +1127,15 @@ def _return_stock(invoice, reference):
     from django.db.models import Sum as _Sum
 
     moves = StockMovement.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk)
-    net = moves.values("company_id", "item_id", "location_id").annotate(out=_Sum("qty_out"), back=_Sum("qty_in"))
+    net = moves.values("company_id", "item_id", "location_id", "owner_id").annotate(out=_Sum("qty_out"), back=_Sum("qty_in"))
     for m in net:
         left = (m["out"] or 0) - (m["back"] or 0)
         if left > 0:
-            last = moves.filter(item_id=m["item_id"], location_id=m["location_id"], qty_out__gt=0).last()
+            last = moves.filter(item_id=m["item_id"], location_id=m["location_id"], owner_id=m["owner_id"], qty_out__gt=0).last()
             StockMovement.objects.create(
                 company_id=m["company_id"], item_id=m["item_id"], location_id=m["location_id"], date=invoice.date,
                 qty_in=left, rate=last.rate if last else 0, reference=reference,
-                source_model=invoice._meta.label, source_id=invoice.pk,
+                source_model=invoice._meta.label, source_id=invoice.pk, owner_id=m["owner_id"],
             )
 
 
@@ -1284,11 +1332,14 @@ def post_note(note, *, user=None, request=None):
     sign = -1 if is_credit else +1
 
     if note.returns_stock:
+        # parts returned against a job work bill are the customer's again; anything else comes back as own stock
+        owner = party if (inv is not None and inv.job_work) else None
         for line in note.lines.select_related("item"):
             if line.item.is_stocked:
                 StockMovement.objects.create(
                     company=company, item=line.item, location=note.location, date=note.date, qty_in=line.qty,
                     rate=line.rate, reference=f"Credit note {note.number}", source_model=note._meta.label, source_id=note.pk,
+                    owner=owner,
                 )
 
     income = LedgerAccount.system(company, K.SALES_RETURN if is_credit else K.SALES)
@@ -1340,12 +1391,12 @@ def cancel_note(note, *, reason, user=None, request=None):
     cancel_open_items(note)
     cancel_voucher(note.voucher)
     for movement in StockMovement.objects.filter(source_model=note._meta.label, source_id=note.pk, qty_in__gt=0):
-        if not movement.company.allow_negative_stock and stock_on_hand(movement.item, movement.location, lock=True) < movement.qty_in:
+        if not movement.company.allow_negative_stock and stock_on_hand(movement.item, movement.location, lock=True, owner=movement.owner) < movement.qty_in:
             raise ValidationError(f"{movement.item.code} returned on this note has already been used or sent out again.")
         StockMovement.objects.create(
             company=movement.company, item=movement.item, location=movement.location, date=movement.date,
             qty_out=movement.qty_in, rate=movement.rate, reference=f"Cancelled note {note.number}",
-            source_model=movement.source_model, source_id=movement.source_id,
+            source_model=movement.source_model, source_id=movement.source_id, owner_id=movement.owner_id,
         )
     note.status = DocStatus.CANCELLED
     note.cancelled_at = timezone.now()

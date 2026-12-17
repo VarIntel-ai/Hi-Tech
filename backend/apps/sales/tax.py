@@ -8,11 +8,15 @@ Rules:
 - Freight is taxed at the highest GST rate among the lines (legacy behaviour).
 - TCS, if any, is charged on taxable value plus tax.
 - The invoice total is rounded to the nearest rupee when round-off is on.
-- Tax amounts that fall exactly on half a paise: CMC rounds them to even on bills (and the app does the same on
-  invoices and orders: 46,000+ of High Tech's CJ/AG lines match only that way), but half up on credit and debit
-  notes. Callers pass the rule; qty x rate is always rounded half up.
+- Tax on a bill line is worked out as CMC does: line value x tax % / 100 in floating point (a double), then
+  rounded to paise half to even on value x 100. A value that should fall on half a paise is often a hair under or
+  over it as a double, so it can round down where exact arithmetic rounds up (1,525.50 x 9% = 137.295 -> 137.29).
+  This matches all 29,204 of High Tech's CJ and AG bills since Apr-2025 (every rate, CGST and IGST); exact
+  half-to-even missed 125 of them by a paisa. Credit and debit notes round half up. Callers pass the rule; qty x
+  rate is always rounded half up.
 """
 
+import math
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
@@ -21,7 +25,8 @@ INTRA, INTER, NIL = "INTRA", "INTER", "NIL"
 
 
 # How a tax amount on exactly half a paise is rounded: bills and orders as CMC bills, notes as CMC notes.
-BILL_TAX_ROUNDING = ROUND_HALF_EVEN
+CMC_DOUBLE = "CMC_DOUBLE"  # bills: floating point as CMC, see above
+BILL_TAX_ROUNDING = CMC_DOUBLE
 NOTE_TAX_ROUNDING = ROUND_HALF_UP
 
 
@@ -73,12 +78,28 @@ class Totals:
     grand_total: Decimal = ZERO
 
 
+def _double_round(x: float) -> Decimal:
+    """Round a double to paise half to even on x x 100, as CMC's Math.Round does."""
+    y = x * 100.0
+    f = math.floor(y)
+    d = y - f
+    r = f + 1 if d > 0.5 else f if d < 0.5 else (f if f % 2 == 0 else f + 1)
+    return Decimal(r) / 100
+
+
+def tax_on(base: Decimal, pct: Decimal, rounding=ROUND_HALF_UP) -> Decimal:
+    """Tax at pct % of base, rounded to paise by the given rule."""
+    if rounding == CMC_DOUBLE:
+        return _double_round(float(base) * float(pct) / 100).quantize(Decimal("0.01"))
+    return q2(Decimal(base) * Decimal(pct) / 100, rounding)
+
+
 def _split_tax(base: Decimal, rate: Decimal, kind: str, rounding=ROUND_HALF_UP):
     if kind == NIL or not rate:
         return ZERO, ZERO, ZERO
     if kind == INTER:
-        return ZERO, ZERO, q2(base * rate / 100, rounding)
-    half = q2(base * rate / 200, rounding)
+        return ZERO, ZERO, tax_on(base, rate, rounding)
+    half = tax_on(base, Decimal(rate) / 2, rounding)
     return half, half, ZERO
 
 
@@ -87,7 +108,7 @@ def compute_line(line: LineIn, kind: str, tax_rounding=ROUND_HALF_UP) -> LineOut
     discount = q2(gross * Decimal(line.discount_pct or 0) / 100)
     taxable = gross - discount
     cgst, sgst, igst = _split_tax(taxable, Decimal(line.gst_rate), kind, tax_rounding)
-    cess = ZERO if kind == NIL else q2(taxable * Decimal(line.cess_rate or 0) / 100, tax_rounding)
+    cess = ZERO if kind == NIL else tax_on(taxable, Decimal(line.cess_rate or 0), tax_rounding)
     return LineOut(discount, taxable, cgst, sgst, igst, cess, taxable + cgst + sgst + igst + cess)
 
 

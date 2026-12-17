@@ -434,11 +434,12 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
     if receipt.status == MaterialReceipt.Status.AUTHORISED:
         MaterialReceiptLine.objects.filter(receipt=receipt).update(qc_location=None)
         for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_in__gt=0):
-            if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
+            if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True, owner=m.owner) < m.qty_in:
                 raise ValidationError(f"{m.item.code} from this receipt has already been issued; it cannot be taken back out of stock.")
             StockMovement.objects.create(
                 company=m.company, item=m.item, location=m.location, date=m.date, qty_out=m.qty_in, rate=m.rate,
                 reference=f"Cancelled MRN {receipt.number}", source_model=m.source_model, source_id=m.source_id,
+                owner_id=m.owner_id,
             )
         # A returnable receipt's goods go back to the sent-out store: they are again out with the supplier.
         for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_out__gt=0,
@@ -446,6 +447,7 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
             StockMovement.objects.create(
                 company=m.company, item=m.item, location=m.location, date=m.date, qty_in=m.qty_out, rate=m.rate,
                 reference=f"Cancelled MRN {receipt.number}"[:60], source_model=m.source_model, source_id=m.source_id,
+                owner_id=m.owner_id,
             )
     receipt.status = MaterialReceipt.Status.CANCELLED
     receipt.cancel_reason = reason[:200]

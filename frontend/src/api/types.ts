@@ -35,6 +35,9 @@ export interface Company {
   invoice_tagline?: string
   einvoice_enabled: boolean
   allow_negative_stock: boolean
+  /** Reason a new NRGP challan starts with: BIN, RWK, REJ, ASIS or OTH. */
+  nrgp_default_reason?: string
+  receipt_store?: string
   round_off_invoice: boolean
   /** Job work receipts need the F57 no. typed in, digits only. */
   f57_mandatory: boolean
@@ -266,6 +269,7 @@ export interface Item {
   hsn: number
   hsn_code: string
   drawing_no: string
+  goods_hsn?: string
   sale_rate: Decimal
   weight_kg: Decimal
   pack_qty: Decimal
@@ -464,6 +468,8 @@ export interface DocLine {
   rate: Decimal
   discount_pct: Decimal
   order_line?: number | null
+  /** Job work bill: the customer challans chosen for this line, knocked off before the oldest-first rest. */
+  challan_picks?: { receipt_line: number; qty: string }[]
   /** On a debit / credit note: the bill line it corrects. */
   against_line?: number | null
   against_line_no?: number | null
@@ -521,6 +527,8 @@ interface TaxDocument {
   einvoice: EInvoiceBrief | null
   /** Whether this bill needs an IRN and why, and what the portal will check. */
   irn_info?: IrnInfo | null
+  /** Whether goods worth over Rs 50,000 move with this bill (job work: parts + bill). */
+  ewb_need?: { needed: boolean; goods_value: string; why: string } | null
   /** Live e-way bill numbers: the one made with the IRN and any made without it. */
   stage?: { ewb?: 'done' | 'waiting' | 'none'; irn: 'done' | 'waiting' | 'none' } | null
   ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string

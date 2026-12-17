@@ -180,6 +180,7 @@ class Command(BaseCommand):
             StockMovement.objects.create(
                 company=challan.company, item=line.item, location=location, date=challan.date, qty_out=line.qty,
                 rate=line.rate, reference=f"NRGP {challan.number}", source_model=challan._meta.label, source_id=challan.pk,
+                owner_id=challan.party_id,
             )
         self.stats["lines added"] += 1
         self.stats["lines added with the customer challan in the app" if rl else "lines added with only the customer challan no."] += 1

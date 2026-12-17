@@ -192,6 +192,7 @@ export function JobWorkStockRegister() {
 
 interface DailyRow {
   item: number; item_code: string; item_name: string; uom: string; location: number; location_code: string
+  owner: number | null; owner_name: string
   opening: string; qty_in: string; qty_out: string; closing: string
   days: { date: string; opening: string; qty_in: string; qty_out: string; closing: string }[]
 }
@@ -209,9 +210,9 @@ export function DailyStockRegister() {
     <div>
       <PageHeader title="Daily stock register" code="S3018" icon={RiCalendarLine} description="Opening, receipts, issues and closing of every item, store by store, for each day it moved.">
         <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => csv('daily-stock',
-          ['Item', 'Item name', 'Unit', 'Store', 'Date', 'Opening', 'In', 'Out', 'Closing'],
-          rows.flatMap((r) => r.days.length ? r.days.map((d) => [r.item_code, r.item_name, r.uom, r.location_code, d.date, d.opening, d.qty_in, d.qty_out, d.closing])
-            : [[r.item_code, r.item_name, r.uom, r.location_code, '', r.opening, '0', '0', r.closing]]))}>Export CSV</Button>
+          ['Item', 'Item name', 'Unit', 'Store', 'Owner', 'Date', 'Opening', 'In', 'Out', 'Closing'],
+          rows.flatMap((r) => r.days.length ? r.days.map((d) => [r.item_code, r.item_name, r.uom, r.location_code, r.owner_name, d.date, d.opening, d.qty_in, d.qty_out, d.closing])
+            : [[r.item_code, r.item_name, r.uom, r.location_code, r.owner_name, '', r.opening, '0', '0', r.closing]]))}>Export CSV</Button>
         <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
       </PageHeader>
       <ErrorBanner error={report.error} />
@@ -227,9 +228,9 @@ export function DailyStockRegister() {
             <thead><tr><Th>Date</Th><Th align="right">Opening</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Closing</Th></tr></thead>
             <tbody>
               {rows.map((r) => (
-                <Fragment key={`${r.item}-${r.location}`}>
+                <Fragment key={`${r.item}-${r.location}-${r.owner ?? 'own'}`}>
                   <tr><Td colSpan={5} className="bg-primary-alpha-10 text-paragraph-sm">
-                    <span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name} · store {r.location_code} · {r.uom}</span><UnitTag row={r} className="ml-1.5" />
+                    <span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name} · store {r.location_code} · {r.owner_name} · {r.uom}</span><UnitTag row={r} className="ml-1.5" />
                   </Td></tr>
                   {r.days.map((d) => (
                     <Tr key={d.date}>

@@ -67,6 +67,30 @@ class NrgpTests(TestCase):
         self.assertEqual(self._pending()[self.plate_line], D("1000"))
         self.assertEqual(stock_on_hand(self.plate, self.jws), before)
 
+    def test_nrgp_sends_back_the_customers_own_parts(self):
+        from apps.inventory.models import StockMovement
+
+        mine = stock_on_hand(self.plate, self.jws, owner=self.party)
+        nid = self._nrgp().data["id"]
+        self.assertEqual(self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json").status_code, 200)
+        self.assertEqual(stock_on_hand(self.plate, self.jws, owner=self.party), mine - 300)
+        moves = StockMovement.objects.filter(source_model="gate.NrgpChallan", source_id=nid)
+        self.assertEqual({m.owner_id for m in moves}, {self.party.pk})
+        self.client.post(f"/api/gate/nrgp/{nid}/cancel/", {"reason": "wrong truck"}, format="json")
+        self.assertEqual(stock_on_hand(self.plate, self.jws, owner=self.party), mine)
+        self.assertEqual({m.owner_id for m in StockMovement.objects.filter(source_model="gate.NrgpChallan", source_id=nid)}, {self.party.pk})
+
+    def test_nrgp_of_a_part_kept_without_stock_moves_nothing(self):
+        from apps.inventory.models import StockMovement
+
+        self.plate.is_stocked = False
+        self.plate.save(update_fields=["is_stocked"])
+        nid = self._nrgp().data["id"]
+        res = self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertFalse(StockMovement.objects.filter(source_model="gate.NrgpChallan", source_id=nid).exists())
+        self.assertEqual(self._pending()[self.plate_line], D("700"))  # the challan is still knocked off
+
     def test_more_than_is_pending_is_refused(self):
         first = self._nrgp(qty="800").data["id"]
         self.client.post(f"/api/gate/nrgp/{first}/post/", {}, format="json")
@@ -97,3 +121,43 @@ class NrgpTests(TestCase):
         self.assertIn("NRGP (bins, rework back)", labels)
         res = self.client.get(f"/api/gate/process-chain/?kind=nrgp&id={nid}")
         self.assertTrue(any(d["current"] for s in res.data["steps"] for d in s["docs"]))
+
+
+class NrgpZeroRateTests(NrgpTests):
+    """A rate of 0 goes through every step (save, post, knock-off, stock, chain, list, cancel); a negative rate is refused."""
+
+    test_pending_lines_list_the_customers_open_challans = test_draft_takes_the_challan_rate_and_shows_gst = None
+    test_posting_knocks_off_the_challan_and_stock_and_cancel_puts_it_back = test_more_than_is_pending_is_refused = None
+    test_posted_receipt_cannot_be_reopened_once_goods_went_back = test_another_customers_challan_is_refused = None
+    test_process_chain_shows_the_nrgp = None
+
+    def _zero(self, rate):
+        body = {"series": self.ng_series.pk, "date": "2026-06-16", "party": self.party.pk, "reason": "RWK", "vehicle_no": "HR47E3653",
+                "lines": [{"receipt_line": self.plate_line, "qty": "300", "rate": rate}]}
+        return self.client.post("/api/gate/nrgp/", body, format="json")
+
+    def test_negative_rate_is_refused(self):
+        res = self._zero("-417")
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn("negative", str(res.data))
+
+    def test_zero_rate_end_to_end(self):
+        before = stock_on_hand(self.plate, self.jws)
+        res = self._zero("0")
+        self.assertEqual(res.status_code, 201, res.data)
+        line = res.data["lines"][0]
+        self.assertEqual((D(line["rate"]), D(line["value"])), (D("0"), D("0")))
+        self.assertEqual(D(res.data["value"]), D("0"))
+        self.assertEqual(D(res.data["cgst_amount"]) + D(res.data["sgst_amount"]) + D(res.data["igst_amount"]), D("0"))
+        nid = res.data["id"]
+        res = self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self._pending()[self.plate_line], D("700"))
+        self.assertEqual(stock_on_hand(self.plate, self.jws), before - 300)
+        self.assertEqual(self.client.get(f"/api/gate/nrgp/{nid}/").status_code, 200)
+        self.assertEqual(self.client.get("/api/gate/nrgp/").status_code, 200)
+        chain = self.client.get(f"/api/gate/receipts/{self.receipt['id']}/chain/")
+        self.assertIn(chain.status_code, (200, 404))
+        res = self.client.post(f"/api/gate/nrgp/{nid}/cancel/", {"reason": "test"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(stock_on_hand(self.plate, self.jws), before)

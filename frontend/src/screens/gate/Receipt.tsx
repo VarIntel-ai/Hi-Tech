@@ -90,7 +90,7 @@ export function ReceiptEditor() {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { can } = useSession()
+  const { can, company } = useSession()
   const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', job_work_type: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
   const [cancelling, setCancelling] = useState(false)
   const [reopening, setReopening] = useState(false)
@@ -103,6 +103,9 @@ export function ReceiptEditor() {
   const locations = useQuery({ queryKey: ['/masters/locations', 'all'], queryFn: () => api<Page<Location>>('/masters/locations/?is_active=true&page_size=200') })
   const racks = useQuery({ queryKey: ['/masters/racks', 'all'], queryFn: () => api<Page<Rack>>('/masters/racks/?is_active=true&page_size=1000') })
   const racksOf = (loc: number | null) => (racks.data?.results ?? []).filter((r) => r.location === loc)
+  // New lines start in the company's receipt store (Settings; blank = JWS), on its rack when it has just one.
+  const storeOf = (code?: string) => { const all = locations.data?.results ?? []; return (all.find((l) => l.code === (code || 'JWS')) ?? all.find((l) => l.code === 'JWS') ?? all[0])?.id ?? null }
+  const onlyRack = (loc: number | null) => { const rs = racksOf(loc); return rs.length === 1 ? rs[0].code : '' }
   const gateEntryId = form.gate_entry ?? (isNew && params.get('gate_entry') ? Number(params.get('gate_entry')) : undefined)
   const gate = useQuery({ queryKey: ['/gate/entries', String(gateEntryId)], queryFn: () => api<GateEntry>(`/gate/entries/${gateEntryId}/`), enabled: Boolean(gateEntryId) })
 
@@ -112,7 +115,7 @@ export function ReceiptEditor() {
   useEffect(() => {
     const g = gate.data
     if (!isNew || !g || form.gate_entry === g.id && form.lines.length) return
-    const defaultLoc = locations.data?.results.find((l) => l.code === 'JWS')?.id ?? locations.data?.results[0]?.id ?? null
+    const defaultLoc = storeOf(company?.receipt_store)
     setForm((f) => ({
       ...f,
       gate_entry: g.id,
@@ -128,16 +131,16 @@ export function ReceiptEditor() {
         gate_line: l.id!, item: l.item, item_code: l.item_code, item_name: l.item_name, uom: l.uom, challan_qty: l.challan_qty,
         received_qty: l.challan_qty, rejected_qty: '0', rate: '0', value: '0', receive_type: 'N',
         // The item's own store and rack (item master), else the job work store.
-        location: l.store_location ?? defaultLoc, rack: l.store_location ? l.store_rack ?? '' : '',
+        location: l.store_location ?? defaultLoc, rack: l.store_location ? l.store_rack ?? '' : onlyRack(defaultLoc),
       })),
     }))
   }, [isNew, gate.data, locations.data, form.gate_entry, form.lines.length])
   // Lines can arrive before the location list; give them the default location once it loads.
   useEffect(() => {
-    const defaultLoc = locations.data?.results.find((l) => l.code === 'JWS')?.id ?? locations.data?.results[0]?.id
-    if (!isNew || !defaultLoc || !form.lines.some((l) => l.location == null)) return
-    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.location == null ? { ...l, location: defaultLoc } : l)) }))
-  }, [isNew, locations.data, form.lines])
+    const defaultLoc = storeOf(company?.receipt_store)
+    if (!isNew || !defaultLoc || !form.lines.some((l) => l.location == null || (l.location === defaultLoc && !l.rack && onlyRack(defaultLoc)))) return
+    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.location == null || (l.location === defaultLoc && !l.rack) ? { ...l, location: defaultLoc, rack: onlyRack(defaultLoc) } : l)) }))
+  }, [isNew, locations.data, racks.data, form.lines])
 
   const status = receipt.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('gate.add_jobworkreceipt') : can('gate.change_jobworkreceipt'))
@@ -265,7 +268,7 @@ export function ReceiptEditor() {
             </div>
           )}
           <FormGrid className="border-t border-stroke-soft-200 pt-5">
-            <Field label="F57 no." hint="Principal's job work challan (ITC-04). Left blank, the party challan no. is used." error={fieldError(err, 'f57_no')}>
+            <Field label="F57 no." hint={company?.f57_mandatory ? "Principal's job work challan (ITC-04): required, digits only." : "Principal's job work challan (ITC-04). Left blank, the party challan no. is used."} error={fieldError(err, 'f57_no')}>
               <TextInput value={form.f57_no} inputMode="numeric" placeholder={gate.data?.challan_no || ''} onChange={(v) => set({ f57_no: v })} />
             </Field>
             <Field label="F57 date"><TextInput type="date" value={form.f57_date} onChange={(v) => set({ f57_date: v || null })} /></Field>

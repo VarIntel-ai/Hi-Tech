@@ -360,6 +360,9 @@ class SalesInvoiceLine(TaxLine):
     order_line = models.ForeignKey(
         CustomerOrderLine, null=True, blank=True, on_delete=models.PROTECT, related_name="invoice_lines"
     )
+    # Job work: the customer challans the user chose for this line, [{"receipt_line": id, "qty": "150"}]. They are
+    # knocked off first; whatever they don't cover is matched oldest challan first (allocate_job_work).
+    challan_picks = models.JSONField(default=list, blank=True)
 
 
 class JobWorkReturn(models.Model):

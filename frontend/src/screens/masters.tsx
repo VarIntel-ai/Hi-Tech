@@ -207,6 +207,7 @@ const items: MasterConfig<Item> = {
     },
     { name: 'uom', label: 'Unit', type: 'lookup', endpoint: '/masters/uoms/', display: code },
     { name: 'hsn', label: 'HSN / SAC', type: 'lookup', endpoint: '/masters/hsn/', display: (h: Hsn) => `${h.code} - ${h.description} (${h.current_rate ?? '?'}%)` },
+    { name: 'goods_hsn', label: 'Goods HSN (job work part)', maxLength: 8, hint: "The part's own HSN, for e-way bills of job work; empty when the HSN above is goods" },
     { name: 'drawing_no', label: 'Drawing no.' },
     { name: 'sale_rate', label: 'Default sale rate (₹)', type: 'number' },
     { name: 'weight_kg', label: 'Weight per unit (kg)', type: 'number' },

@@ -87,7 +87,7 @@ def pending_order_lines(company, party, *, location=None, exclude_packing=None, 
         if location is not None:
             key = ol.item_id
             if key not in stock_cache:
-                stock_cache[key] = stock_on_hand(ol.item, location) - reserved_stock(ol.item, location, exclude_packing)
+                stock_cache[key] = stock_on_hand(ol.item, location, owner=None) - reserved_stock(ol.item, location, exclude_packing)
         entry = PartyItem.current(party, ol.item, when)
         rows.append({
             "order_line": ol.pk, "order": ol.order_id, "order_number": ol.order.number, "order_date": ol.order.date.isoformat(),
@@ -144,9 +144,9 @@ def validate_packing(company, packing, lines, *, instance=None):
         for item, qty in per_item.items():
             if not item.is_stocked:
                 continue
-            free = stock_on_hand(item, location, lock=True) - reserved_stock(item, location, exclude_packing=instance)
+            free = stock_on_hand(item, location, lock=True, owner=None) - reserved_stock(item, location, exclude_packing=instance)
             if qty > free:
-                raise ValidationError({"lines": f"Not enough stock of {item.code} at {location.code}: {free} free "
+                raise ValidationError({"lines": f"Not enough stock of {item.code} at {location.code}: {free} of own stock free "
                                                 f"(after other packing lists), {qty} needed."})
 
 
@@ -391,8 +391,8 @@ def despatch_planning(company, *, date_from, date_to, party=None, item=None, pen
         if pending_only and balance <= 0:
             continue
         if dl.item_id not in stock:
-            # An item belongs to one unit, so its stock is that unit's.
-            total = StockMovement.objects.filter(company__in=units, item=dl.item).aggregate(i=Sum("qty_in"), o=Sum("qty_out"))
+            # An item belongs to one unit, so its stock is that unit's. Packing sells own goods, never a customer's parts.
+            total = StockMovement.objects.filter(company__in=units, item=dl.item, owner__isnull=True).aggregate(i=Sum("qty_in"), o=Sum("qty_out"))
             held = PackingLine.objects.filter(item=dl.item, packing_list__company__in=units,
                                               packing_list__status=PackingList.Status.ACTIVE, expired_at__isnull=True).filter(
                 Q(invoice__isnull=True) | Q(invoice__status=DocStatus.DRAFT)).aggregate(q=Sum("qty"))["q"] or ZERO

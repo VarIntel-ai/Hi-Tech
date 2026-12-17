@@ -79,7 +79,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
             StockMovement.objects.create(
                 company=receipt.company, item=line.item, location=line.location, date=receipt.date,
                 qty_in=accepted, rate=line.rate, reference=f"Job work receipt {receipt.number} / challan {receipt.challan_no}"[:60],  # a long challan no. must not stop the receipt
-                source_model=receipt._meta.label, source_id=receipt.pk,
+                source_model=receipt._meta.label, source_id=receipt.pk, owner_id=receipt.party_id,
             )
     receipt.status = JobWorkReceipt.Status.AUTHORISED
     receipt.authorised_by = user
@@ -128,20 +128,21 @@ def _take_out_of_stock(receipt, label, verb):
     # movements in and out, so only the net is taken back.
     held = {}
     for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk).select_related("item", "location").order_by("pk"):
-        key = (m.item_id, m.location_id)
+        key = (m.item_id, m.location_id, m.owner_id)
         entry = held.setdefault(key, [m, Decimal(0)])
         entry[0] = m
         entry[1] += m.qty_in - m.qty_out
     for m, qty in held.values():
         if qty <= 0:
             continue
-        if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < qty:
+        if not receipt.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True, owner=m.owner) < qty:
             raise ValidationError(
                 f"{m.item.code} from this receipt has already been used or dispatched; it cannot be taken back out of stock."
             )
         StockMovement.objects.create(
             company=m.company, item=m.item, location=m.location, date=receipt.date, qty_out=qty, rate=m.rate,
             reference=f"{label} job work receipt {receipt.number}"[:60], source_model=receipt._meta.label, source_id=receipt.pk,
+            owner_id=m.owner_id,
         )
 
 
@@ -335,7 +336,7 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
         JobWorkReceiptLine.objects.filter(
             receipt__company__in=units, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__date__lte=as_on
         )
-        .select_related("receipt__party", "item", "gate_line__order_line__order")
+        .select_related("receipt__party", "item", "location", "gate_line__order_line__order")
         .order_by("receipt__date", "receipt_id", "line_no")
     )
     if party:
@@ -359,6 +360,10 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
         order_line = line.gate_line.order_line if line.gate_line_id else None
         rows.append(tag_unit({
             "receipt_id": receipt.pk,
+            "receipt_line": line.pk,
+            "location": line.location_id,
+            "location_code": line.location.code if line.location_id else "",
+            "rate": line.rate,
             "receipt_number": receipt.number,
             "receipt_date": receipt.date,
             "party": receipt.party_id,
@@ -491,16 +496,23 @@ def post_nrgp(challan, *, user=None, request=None):
     if not challan.company.allow_negative_stock:
         need = defaultdict(lambda: ZERO)
         for line in lines:
-            need[(line.item, line.receipt_line.location)] += line.qty
+            if line.item.is_stocked:
+                need[(line.item, line.receipt_line.location)] += line.qty
         for (item, location), qty in need.items():
-            on_hand = stock_on_hand(item, location, lock=True)
+            on_hand = stock_on_hand(item, location, lock=True, owner=challan.party)
             if on_hand < qty:
-                raise ValidationError(f"Not enough stock of {item.code} at {location.code}: {on_hand} on hand, {qty} needed.")
+                raise ValidationError(
+                    f"Not enough stock of {item.code} at {location.code}: {challan.party.name} has {on_hand} of their own parts here, "
+                    f"{qty} needed."
+                )
     recalculate_nrgp(challan)
     for line in lines:
+        if not line.item.is_stocked:  # a charge or other item kept without stock moves nothing
+            continue
         StockMovement.objects.create(
             company=challan.company, item=line.item, location=line.receipt_line.location, date=challan.date, qty_out=line.qty,
             rate=line.rate, reference=f"NRGP {challan.number}", source_model=challan._meta.label, source_id=challan.pk,
+            owner_id=challan.party_id,
         )
     challan.status, challan.posted_by, challan.posted_at = NrgpChallan.Status.POSTED, user, timezone.now()
     if not challan.removal_at:
@@ -522,6 +534,7 @@ def cancel_nrgp(challan, *, reason, user=None, request=None):
         StockMovement.objects.create(
             company=m.company, item=m.item, location=m.location, date=m.date, qty_in=m.qty_out, qty_out=m.qty_in,
             rate=m.rate, reference=f"Cancelled NRGP {challan.number}", source_model=m.source_model, source_id=m.source_id,
+            owner_id=m.owner_id,
         )
     challan.status, challan.cancel_reason = NrgpChallan.Status.CANCELLED, reason[:200]
     challan.save(update_fields=["status", "cancel_reason", "updated_at"])

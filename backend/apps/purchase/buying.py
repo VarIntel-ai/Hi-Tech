@@ -138,7 +138,7 @@ def pending_indent_lines(company, *, item=None, department=None):
             "department": l.indent.department.name, "department_id": l.indent.department_id, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "qty": _q(l.qty), "ordered_qty": _q(ordered), "balance_qty": _q(balance),
             "required_by": need, "overdue": bool(need and need < today), "purpose": l.purpose,
-            "stock": _q(stock_on_hand(l.item)), "last_rate": str(last_rate(l.indent.company_id, l.item) or ""),
+            "stock": _q(stock_on_hand(l.item, owner=None)), "last_rate": str(last_rate(l.indent.company_id, l.item) or ""),
         }, l.indent.company_id, units))
     return rows
 
@@ -187,16 +187,18 @@ def order_from_indent(company, *, party, series, date, lines, user=None):
 # ---------------------------------------------------------------- incoming inspection
 
 
-def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, rate=ZERO, reference, source):
+def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, rate=ZERO, reference, source, owner_id=None):
     StockMovement.objects.create(company=company, item=item, location=location, date=when, qty_in=qty_in, qty_out=qty_out,
-                                 rate=rate, reference=reference[:60], source_model=source._meta.label, source_id=source.pk)
+                                 rate=rate, reference=reference[:60], source_model=source._meta.label, source_id=source.pk,
+                                 owner_id=owner_id)
 
 
 def _reverse(source, reference, *, check=True):
     for m in list(StockMovement.objects.filter(source_model=source._meta.label, source_id=source.pk)):
-        if check and m.qty_in > 0 and not source.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
+        if check and m.qty_in > 0 and not source.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True, owner=m.owner) < m.qty_in:
             raise ValidationError(f"{m.item.code} at {m.location.code} has already been used or sent out; it can't be taken back.")
-        _move(m.company, m.item, m.location, m.date, qty_in=m.qty_out, qty_out=m.qty_in, rate=m.rate, reference=reference, source=source)
+        _move(m.company, m.item, m.location, m.date, qty_in=m.qty_out, qty_out=m.qty_in, rate=m.rate, reference=reference, source=source,
+              owner_id=m.owner_id)
 
 
 def pending_incoming(company, *, party=None):
@@ -248,7 +250,7 @@ def inspect(company, *, mrn_line, date, accepted, rejected, reject_reason=None, 
         report_no=report_no[:30], remarks=remarks[:300], inspected_by=user,
     )
     ref = f"Incoming QC {line.receipt.number}"
-    stock_on_hand(line.item, line.qc_location, lock=True)
+    stock_on_hand(line.item, line.qc_location, lock=True, owner=None)
     _move(company, line.item, line.qc_location, date, qty_out=accepted + rejected, rate=line.rate, reference=ref, source=insp)
     if accepted:
         _move(company, line.item, line.location, date, qty_in=accepted, rate=line.rate, reference=ref, source=insp)
@@ -356,7 +358,7 @@ def post_return(ret, *, user=None, request=None):
         if l.item.is_stocked:
             need[(l.item, l.location)] = need.get((l.item, l.location), ZERO) + l.qty
     for (item, location), qty in need.items():
-        available = stock_on_hand(item, location, lock=True)
+        available = stock_on_hand(item, location, lock=True, owner=None)
         if not company.allow_negative_stock and available < qty:
             raise ValidationError(f"Not enough {item.code} at {location.code}: {_q(available)} available, {_q(qty)} to return.")
     ret.number = NumberSeries.allocate(ret.series_id, ret.date)

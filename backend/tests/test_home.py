@@ -204,7 +204,8 @@ class HomeFeedTests(TestCase):
         part = Item.objects.get(company=c, code="JW-BPL-650")
         loc = {l.code: l for l in Location.objects.filter(company=c)}
         shift, machine = Shift.objects.get(company=c, code="A"), Machine.objects.get(company=c, code="ANO-01")
-        StockMovement.objects.create(company=c, item=part, location=loc["JWS"], date=today - timedelta(days=5), qty_in=1000, reference="test receipt")
+        StockMovement.objects.create(company=c, item=part, location=loc["JWS"], date=today - timedelta(days=5), qty_in=1000, reference="test receipt",
+                                     owner=Party.objects.get(company=c, code="C005"))
         StockMovement.objects.create(company=c, item=Item.objects.get(company=c, code="RM-SLR"), location=loc["RMS"], date=today - timedelta(days=5),
                                      qty_in=50, reference="test chemical")
         wo = self.client.post("/api/production/work-orders/", {

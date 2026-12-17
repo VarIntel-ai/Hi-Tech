@@ -303,6 +303,9 @@ class Item(CompanyModel):
     uom = models.ForeignKey(Uom, on_delete=models.PROTECT)
     hsn = models.ForeignKey(Hsn, on_delete=models.PROTECT)
     drawing_no = models.CharField(max_length=60, blank=True)
+    # A customer's part billed for job work carries a service SAC (998898); its e-way bill needs the part's own goods
+    # HSN. Set once here, every e-way bill starts with it (and it can still be changed on the e-way bill).
+    goods_hsn = models.CharField(max_length=8, blank=True, help_text="Goods HSN of the part itself, for e-way bills of job work")
     sale_rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)])
     weight_kg = models.DecimalField(max_digits=12, decimal_places=3, default=0, help_text="Net weight per unit")
     pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)],

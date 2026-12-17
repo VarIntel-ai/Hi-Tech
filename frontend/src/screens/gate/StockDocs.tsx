@@ -229,7 +229,7 @@ export function MergeEditor() {
   const err = (name: string) => fieldError(d.save.error, name)
   const stock = useQuery({
     queryKey: ['stock-summary', form.from_item, form.location],
-    queryFn: () => api<{ balance: string; uom: string }[]>(`/inventory/stock-summary/${qs({ item: form.from_item, location: form.location })}`),
+    queryFn: () => api<{ balance: string; uom: string }[]>(`/inventory/stock-summary/${qs({ item: form.from_item, location: form.location, owner: 'own' })}`),
     enabled: !!form.from_item && !!form.location && status === 'D',
   })
   if (!d.isNew && d.doc.isLoading) return <Loading />

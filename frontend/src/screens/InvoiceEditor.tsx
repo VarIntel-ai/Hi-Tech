@@ -3,7 +3,7 @@ import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiInboxArchiveLine, RiPrinterLine,
   RiQrCodeLine, RiReceiptLine, RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiStickyNoteLine, RiTimeLine,
   RiTruckLine, RiUser3Line, RiCheckLine, RiLockLine, RiArrowDownSLine, RiRouteLine, RiSteering2Line, RiShieldCheckLine, RiArrowRightLine, RiMapPin2Line,
-  RiCheckboxCircleFill, RiErrorWarningFill, RiInformationLine, RiFileCopyLine, RiExternalLinkLine, RiCloseLine, RiLoader4Line,
+  RiCheckboxCircleFill, RiErrorWarningFill, RiInformationLine, RiFileCopyLine, RiExternalLinkLine, RiCloseLine, RiLoader4Line, RiDeleteBinLine,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -71,8 +71,9 @@ function toPayload(form: Form) {
     tcs_rate: rest.tcs_rate || '0',
     lines: lines
       .filter((l) => l.item)
-      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line, pack_qty, packets, box_breakdown }) => ({
+      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line, pack_qty, packets, box_breakdown, challan_picks }) => ({
         item, description, customer_item_code, qty, rate, discount_pct: discount_pct || '0', order_line: order_line ?? null,
+        challan_picks: rest.job_work ? challan_picks ?? [] : [],
         // Boxes: sent when known; a line without them gets the order's or item's pieces per box on saving.
         ...(pack_qty !== undefined ? { pack_qty: pack_qty || '0' } : {}),
         ...(packets !== undefined ? { packets: packets || 0 } : {}),
@@ -81,10 +82,27 @@ function toPayload(form: Form) {
   }
 }
 
+/** A job work series: code BJ or JW, or "job" in its name. */
+const isJob = (s: NumberSeries) => s.code === 'BJ' || s.code === 'JW' || /job/i.test(s.name)
+
+/** One open challan line of a customer (GET /gate/pending-challans/). */
+interface OpenChallan {
+  receipt_line: number; receipt_number: string; receipt_date: string; item: number; item_code: string
+  f57_no: string; f57_date: string | null; challan_no: string; location: number | null; location_code: string
+  rate: string; balance_qty: string
+}
+
+/** The store most of the customer's open challan parts sit in: a job work bill sends them back from there. */
+function challanStore(rows: OpenChallan[] | undefined, list: Location[]) {
+  const count = new Map<number, number>()
+  for (const r of rows ?? []) if (r.location) count.set(r.location, (count.get(r.location) ?? 0) + 1)
+  const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  return best !== undefined && list.some((l) => l.id === best) ? best : undefined
+}
+
 /** The job work series when the bill is job work (code BJ or JW, or "job" in its name), else the default series. */
 function seriesFor(list: NumberSeries[] | undefined, jobWork: boolean) {
   if (!list?.length) return undefined
-  const isJob = (s: NumberSeries) => s.code === 'BJ' || s.code === 'JW' || /job/i.test(s.name)
   const job = list.find(isJob)
   const normal = list.find((s) => s.is_default && !isJob(s)) ?? list.find((s) => !isJob(s))
   return (jobWork ? job ?? normal : normal ?? job)?.id
@@ -102,6 +120,15 @@ export function InvoiceEditor() {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [deleting, setDeleting] = useState(false)
+  const discard = useMutation({
+    mutationFn: () => api(`/sales/invoices/${id}/`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['/sales/invoices'] })
+      setDeleting(false)
+      navigate('/sales/invoices')
+    },
+  })
   const { can, company } = useSession()
   const states = useStates()
   const locationKey = `erp.invoice.location.${company?.id ?? ''}`
@@ -181,15 +208,26 @@ export function InvoiceEditor() {
   // A customer with open 57F4 challans is billed as job work, on the job work series when there is one
   const openChallans = useQuery({
     queryKey: ['/gate/pending-challans', 'party', form.party],
-    queryFn: () => api<unknown[]>(`/gate/pending-challans/?party=${form.party}`),
-    enabled: isNew && Boolean(form.party),
+    queryFn: () => api<OpenChallan[]>(`/gate/pending-challans/?party=${form.party}`),
+    enabled: Boolean(form.party) && draft,
   })
+  // Ticked once per chosen customer: a reload of the series or store lists must not undo the user's own untick
+  // (a normal sale to a customer who also has open challans).
+  const autoTickedFor = useRef<number | null>(null)
   useEffect(() => {
-    if (!isNew || !openChallans.data) return
+    if (!isNew || !openChallans.data || !form.party) return
+    if (autoTickedFor.current === form.party) {
+      // already decided for this customer: only fill a series or store still missing, never change the tick
+      if (series.data && !form.series) setForm((f) => ({ ...f, series: seriesFor(seriesList, Boolean(f.job_work)) ?? f.series }))
+      return
+    }
+    autoTickedFor.current = form.party
     const jobWork = openChallans.data.length > 0
-    setForm((f) => ({ ...f, job_work: jobWork, series: seriesFor(seriesList, jobWork) ?? f.series }))
+    // The parts go back from the store they were received into, not the finished goods store.
+    const store = jobWork ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+    setForm((f) => ({ ...f, job_work: jobWork, series: seriesFor(seriesList, jobWork) ?? f.series, ...(store ? { location: store } : {}) }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNew, openChallans.data, series.data])
+  }, [isNew, openChallans.data, series.data, locations.data])
 
   useEffect(() => {
     if (invoice.data) setForm({ ...invoice.data, lines: invoice.data.lines })
@@ -214,7 +252,7 @@ export function InvoiceEditor() {
   const lastBill = useQuery({
     queryKey: ['/sales/invoices', 'last-of', form.party],
     queryFn: () => api<Page<SalesInvoice>>(`/sales/invoices/?party=${form.party}&status=P&ordering=-date&page_size=1`),
-    enabled: Boolean(form.party) && status === 'D',
+    enabled: Boolean(form.party) && draft,
   })
   const last = lastBill.data?.results[0]
   const lastHadCharges = Boolean(last && (Number(last.freight_amount) > 0 || Number(last.tcs_rate) > 0))
@@ -431,11 +469,29 @@ export function InvoiceEditor() {
             </span>
           )
         })()}
+        {/* A draft that never had a number can be thrown away; a bill that was ever numbered is cancelled instead. */}
+        {!isNew && status === 'D' && !invoice.data?.number && can('sales.delete_salesinvoice') && (
+          <Button tone="danger" icon={RiDeleteBinLine} onClick={() => setDeleting(true)} disabled={busy}>Delete draft</Button>
+        )}
         {editable && <Button icon={RiSaveLine} onClick={saveDraft} disabled={busy}>Save draft (Ctrl+S)</Button>}
         {editable && can('sales.post_salesinvoice') && (
           <Button tone="primary" icon={RiSendPlaneLine} onClick={() => void saveAndPost()} disabled={busy}>Save & post</Button>
         )}
       </PageHeader>
+      {deleting && (
+        <Modal title="Delete this draft?" icon={RiErrorWarningFill} onClose={() => setDeleting(false)}
+          description="The draft has no number yet, so nothing is lost from the bill series. Its lines and any challans it picked are freed."
+          footer={<>
+            <Button onClick={() => setDeleting(false)}>Back</Button>
+            <Button tone="danger" icon={RiDeleteBinLine} disabled={discard.isPending} onClick={() => discard.mutate()}>
+              {discard.isPending ? 'Deleting…' : 'Delete draft'}</Button>
+          </>}>
+          <ErrorBanner error={discard.error} />
+          <p className="text-paragraph-sm text-text-sub-600">
+            Draft #{id}{invoice.data?.party_name ? ` for ${invoice.data.party_name}` : ''}, {form.lines.filter((l) => l.item).length} line(s).
+          </p>
+        </Modal>
+      )}
       <ErrorBanner error={err instanceof Error ? gridLineNumbers(err.message, form.lines) : err} />
       {notice && !err && <Notice tone="success">{notice}</Notice>}
       {preview.error && editable && <Notice tone="warning">Totals preview: {(preview.error as Error).message}</Notice>}
@@ -493,7 +549,13 @@ export function InvoiceEditor() {
             <Card title="Invoice details" icon={RiFileTextLine} description="Series, date and tax treatment" className="h-full">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fe('series')}>
-                  <SeriesSelect list={seriesList} value={form.series} next={false} onChange={(id) => set({ series: id })} />
+                  <SeriesSelect list={seriesList} value={form.series} next={false} onChange={(id) => {
+                    // A domestic sale series means it isn't job work, and a job work series means it is.
+                    const picked = seriesList.find((x) => x.id === id)
+                    const jw = picked ? isJob(picked) : Boolean(form.job_work)
+                    const store = jw ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+                    set({ series: id, job_work: jw, ...(jw !== Boolean(form.job_work) && !posManual ? { place_of_supply: null } : {}), ...(store && jw && !form.job_work ? { location: store } : {}) })
+                  }} />
                 </Field>
                 <Field label="Invoice no." hint={form.number ? undefined : 'Given when the bill is posted'}>
                   <div className="flex h-9 min-w-0 items-center overflow-hidden whitespace-nowrap rounded-lg bg-bg-weak-50 px-3 text-paragraph-sm tabular-nums ring-1 ring-inset ring-stroke-soft-200">
@@ -516,7 +578,10 @@ export function InvoiceEditor() {
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                     <Checkbox label="Reverse charge" checked={Boolean(form.reverse_charge)} onChange={(v) => set({ reverse_charge: v })} />
                     <Checkbox label="Job work invoice" checked={Boolean(form.job_work)}
-                      onChange={(v) => set({ job_work: v, ...(posManual ? {} : { place_of_supply: null }), ...(editable ? { series: seriesFor(seriesList, v) ?? form.series } : {}) })} />
+                      onChange={(v) => {
+                        const store = v ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+                        set({ job_work: v, ...(posManual ? {} : { place_of_supply: null }), ...(editable ? { series: seriesFor(seriesList, v) ?? form.series } : {}), ...(store ? { location: store } : {}) })
+                      }} />
                     <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
                       Printed as
                       <select className="rounded-md border border-stroke-soft-200 bg-bg-white-0 px-2 py-1 text-paragraph-sm text-text-strong-950"
@@ -557,7 +622,10 @@ export function InvoiceEditor() {
           <PackingRow form={form} editable={editable} set={set} />
         </Card>
 
-        {form.job_work && invoice.data && <JobWorkAnnexure invoice={invoice.data} editable={editable} />}
+        {form.job_work && (invoice.data || editable) && (
+          <JobWorkAnnexure invoice={invoice.data} editable={editable} lines={form.lines} party={form.party ?? null} date={form.date ?? today()}
+            onPicks={(i, picks) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, challan_picks: picks } : l)) })} />
+        )}
 
         <div className="grid items-stretch gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
           <div className="flex min-w-0 flex-col gap-6">
@@ -782,19 +850,43 @@ function CancelInvoiceDialog({ invoice, onClose, fromIrn }: { invoice: SalesInvo
 }
 
 /** The customer's 57F4 challans this invoice sends parts back against (printed as the "Job work only" annexure). */
-function JobWorkAnnexure({ invoice, editable }: { invoice: SalesInvoice; editable: boolean }) {
-  const rows = invoice.annexure ?? []
+function JobWorkAnnexure({ invoice, editable, lines, party, date, onPicks }: {
+  invoice?: SalesInvoice; editable: boolean; lines: DocLine[]; party: number | null; date: string
+  onPicks: (index: number, picks: { receipt_line: number; qty: string }[]) => void
+}) {
+  const rows = invoice?.annexure ?? []
+  const [choosing, setChoosing] = useState<number | null>(null)
+  const unsaved = lines.some((l, i) => JSON.stringify(l.challan_picks ?? []) !== JSON.stringify(invoice?.lines?.[i]?.challan_picks ?? []))
   const goods = rows.reduce((sum, r) => sum + Number(r.value), 0)
   return (
     <Card title="Job work annexure" icon={RiInboxArchiveLine}
-      description={editable ? 'Matched to the oldest open challans when you save the draft' : "Customer's challans this invoice returns parts against"}>
-      {(invoice.job_work_short ?? []).map((s) => (
+      description={editable ? 'Your chosen challans first, the rest matched oldest challan first, when you save the draft' : "Customer's challans this invoice returns parts against"}>
+      {editable && party && (
+        <div className="mb-3 flex flex-col gap-1.5">
+          {lines.map((l, i) => l.item && (
+            <div key={l.id ?? l._k ?? i} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-bg-weak-50 px-3 py-2 text-paragraph-sm ring-1 ring-inset ring-stroke-soft-200">
+              <span className="font-medium text-text-strong-950">Line {i + 1} · {l.item_code ?? ''}</span>
+              <span className="text-text-sub-600">{qty(l.qty)}</span>
+              <span className="text-paragraph-xs text-text-sub-600">
+                {l.challan_picks?.length ? `Chosen: ${l.challan_picks.map((p) => `${qty(p.qty)}`).join(' + ')} from ${l.challan_picks.length} challan${l.challan_picks.length === 1 ? '' : 's'}` : 'Oldest challan first'}
+              </span>
+              <TextButton className="ml-auto" onClick={() => setChoosing(i)} aria-label={`Choose challans for line ${i + 1}`}>Choose challans</TextButton>
+            </div>
+          ))}
+          {unsaved && <Notice tone="information">Save the draft to match the lines to the challans you chose.</Notice>}
+        </div>
+      )}
+      {choosing !== null && lines[choosing]?.item && party && (
+        <ChallanPicker line={lines[choosing]} lineNo={choosing + 1} party={party} date={date} onClose={() => setChoosing(null)}
+          onPick={(picks) => { onPicks(choosing, picks); setChoosing(null) }} />
+      )}
+      {(invoice?.job_work_short ?? []).map((s) => (
         <Notice key={s.line_no} tone="warning">
           Line {s.line_no}: {qty(s.missing_qty)} {s.item_code} is more than is left on the customer's challans. The invoice can't be posted until the
           challan is received at the gate (job work receipt) or the quantity is reduced.
         </Notice>
       ))}
-      {rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : (
+      {!invoice ? null : rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : (
         <Table dense>
           <thead><tr>
             <Th>57F4 no. / date</Th><Th>Receipt</Th><Th>Item</Th><Th align="right">Received</Th><Th align="right">Received value</Th>
@@ -820,10 +912,62 @@ function JobWorkAnnexure({ invoice, editable }: { invoice: SalesInvoice; editabl
       {rows.length > 0 && (
         <p className="mt-3 px-2 text-paragraph-xs text-text-sub-600">
           Value of the customer's parts sent back: <span className="font-medium text-text-strong-950">₹ {money(goods)}</span>
-          {invoice.grand_total && <> · e-way bill value (parts + this invoice): <span className="font-medium text-text-strong-950">₹ {money(goods + Number(invoice.grand_total))}</span></>}
+          {invoice?.grand_total && <> · e-way bill value (parts + this invoice): <span className="font-medium text-text-strong-950">₹ {money(goods + Number(invoice.grand_total))}</span></>}
         </p>
       )}
     </Card>
+  )
+}
+
+/** Pick which of the customer's open challans a job work line sends parts back against, and how many from each. */
+function ChallanPicker({ line, lineNo, party, date, onClose, onPick }: {
+  line: DocLine; lineNo: number; party: number; date: string
+  onClose: () => void; onPick: (picks: { receipt_line: number; qty: string }[]) => void
+}) {
+  const open = useQuery({
+    queryKey: ['/gate/pending-challans', 'pick', party, line.item, date],
+    queryFn: () => api<OpenChallan[]>(`/gate/pending-challans/${qs({ party, item: line.item ?? undefined, as_on: date })}`),
+  })
+  const rows = (open.data ?? []).filter((r) => Number(r.balance_qty) > 0)
+  const [take, setTake] = useState<Record<number, string>>(() => Object.fromEntries((line.challan_picks ?? []).map((p) => [p.receipt_line, String(p.qty)])))
+  const total = Object.values(take).reduce((a, v) => a + (Number(v) || 0), 0)
+  const need = Number(line.qty) || 0
+  const over = rows.find((r) => Number(take[r.receipt_line] || 0) > Number(r.balance_qty))
+  const picks = rows.filter((r) => Number(take[r.receipt_line] || 0) > 0).map((r) => ({ receipt_line: r.receipt_line, qty: String(Number(take[r.receipt_line])) }))
+  return (
+    <Modal title={`Choose challans for line ${lineNo}`} wide onClose={onClose}
+      description={`${line.item_code ?? ''} · ${qty(line.qty)} on this line. Anything not chosen here is taken from the oldest challans.`}
+      footer={
+        <>
+          <span className={cn('mr-auto text-paragraph-sm', total > need ? 'text-error-base' : 'text-text-sub-600')}>Chosen {qty(String(total))} of {qty(line.qty)}</span>
+          <Button onClick={() => onPick([])}>Oldest first</Button>
+          <Button tone="primary" disabled={total > need || Boolean(over)} onClick={() => onPick(picks)}>Use these</Button>
+        </>
+      }>
+      <ErrorBanner error={open.error} />
+      {over && <Notice tone="error">Challan {over.f57_no} has only {qty(over.balance_qty)} left.</Notice>}
+      {open.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open challans for this item.</p> : (
+        <Table dense>
+          <thead><tr><Th>57F4 no. / date</Th><Th>Party challan</Th><Th>Receipt</Th><Th>Store</Th><Th align="right">Left</Th><Th align="right">Rate</Th><Th align="right">Take</Th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <Tr key={r.receipt_line}>
+                <Td className="whitespace-nowrap">{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.f57_date)}</span></Td>
+                <Td className="whitespace-pre">{r.challan_no}</Td>
+                <Td className="whitespace-nowrap">{r.receipt_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.receipt_date)}</span></Td>
+                <Td>{r.location_code}</Td>
+                <Td align="right">{qty(r.balance_qty)}</Td>
+                <Td align="right">{money(r.rate)}</Td>
+                <Td align="right">
+                  <TextInput className="w-24" align="right" inputMode="decimal" value={take[r.receipt_line] ?? ''} placeholder="0"
+                    onChange={(v) => setTake((t) => ({ ...t, [r.receipt_line]: v.replace(/[^\d.]/g, '') }))} aria-label={`Take from challan ${r.f57_no}`} />
+                </Td>
+              </Tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Modal>
   )
 }
 
@@ -1455,7 +1599,16 @@ function TransportStep({ invoice, locked, addressFixed, onSaved, onNext, onBack,
         <div className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 bg-primary-alpha-10 px-5 py-3">
           <RiTruckLine className="size-5 text-primary-base" />
           <div className="min-w-0 flex-1">
-            <div className="text-label-sm text-text-strong-950">No e-way bill yet</div>
+            <div className="text-label-sm text-text-strong-950">
+              No e-way bill yet
+              {invoice.ewb_need && (
+                <span data-testid="ewb-need" className={`ml-2 rounded px-1.5 py-0.5 text-label-xs ${invoice.ewb_need.needed ? 'bg-warning-lighter text-warning-dark' : 'bg-bg-weak-50 text-text-sub-600'}`}>
+                  {invoice.ewb_need.needed ? 'Needed' : 'Not needed'}
+                </span>
+              )}
+            </div>
+            {invoice.ewb_need && <div className="text-paragraph-xs text-text-sub-600">{invoice.ewb_need.why}</div>}
+            {servicesLeftOut(invoice) && <div data-testid="ewb-services-note" className="text-paragraph-xs text-text-sub-600">{SERVICES_NOTE}</div>}
             <div className="text-paragraph-xs text-text-sub-600">
               {[invoice.vehicle_no || form.vehicle_no || (form.transporter_gstin ? 'Transporter will add vehicle' : 'No vehicle'),
                 form.distance_auto ? 'distance by portal' : `${form.distance_km} km`].join(' · ')}
@@ -1744,6 +1897,11 @@ function distanceError(error?: string | null) {
 
 
 /** Step 2 once the e-way bill is live: what went to the portal, and what can still be done with it. */
+/** Said wherever an e-way bill is made from a bill with service lines (job work SAC 998898, freight, development). */
+const SERVICES_NOTE = 'Services on the invoice and IRN are left out of the e-way bill: an e-way bill is only for goods, not for services.'
+const servicesLeftOut = (invoice: SalesInvoice) =>
+  Boolean(invoice.job_work) || invoice.lines.some((l) => String(l.hsn_code ?? '').startsWith('99'))
+
 function EwbMadeSummary({ invoice, live, from, to, distance, onShowForm, onDialog }: {
   invoice: SalesInvoice; live: NonNullable<SalesInvoice['ewb_numbers']>[number]; from?: EwayPlace | null; to?: EwayPlace | null
   distance: number; onShowForm: () => void; onDialog: (d: 'vehicle' | 'cancel') => void
@@ -1769,6 +1927,7 @@ function EwbMadeSummary({ invoice, live, from, to, distance, onShowForm, onDialo
     ['LR', [invoice.lr_no, invoice.lr_date && fmtDate(invoice.lr_date)].filter(Boolean).join(' · ') || '—'],
     ['Made', live.date ? `${dateTime(live.date)} (${fromNow(live.date)})` : '—'],
     ['Valid until', partBDone ? `${dateTime(live.valid_until)} (${fromNow(live.valid_until)})` : 'Starts when the vehicle is added'],
+    ...(servicesLeftOut(invoice) ? [['Note', SERVICES_NOTE] as [string, ReactNode]] : []),
   ]
   const ewbPage = live.id ? `/gst/eway-bills/${live.id}` : `/sales/invoices/${invoice.id}/irn`
   const cancelUntil = plusHours(live.date, 24)

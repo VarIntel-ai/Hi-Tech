@@ -602,7 +602,7 @@ def usable_movements(companies):
     from apps.production.models import QualitySettings
 
     companies = _as_units(companies)
-    movements = StockMovement.objects.filter(company__in=companies)
+    movements = StockMovement.objects.filter(company__in=companies, owner__isnull=True)  # own stock: customers' parts are not ours to watch
     rejected_stores = [pk for pk in QualitySettings.objects.filter(company__in=companies).values_list("rejection_location_id", flat=True) if pk]
     return movements.exclude(location_id__in=rejected_stores) if rejected_stores else movements
 

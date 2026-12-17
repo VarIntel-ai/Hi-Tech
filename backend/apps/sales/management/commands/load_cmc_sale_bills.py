@@ -308,6 +308,7 @@ class Command(BaseCommand):
                     StockMovement.objects.create(
                         company=c, item=item, location=self.store, date=on, qty_out=line.qty, rate=line.rate,
                         reference=f"Invoice {number}", source_model=source, source_id=inv.pk,
+                        owner_id=inv.party_id if inv.job_work else None,
                     )
                     self.stats["bill stock entries"] += 1
             if not cancelled and text(h[15]):
@@ -443,6 +444,7 @@ class Command(BaseCommand):
                     StockMovement.objects.create(
                         company=c, item=item, location=here, date=on, qty_in=line.qty, rate=line.rate,
                         reference=f"Credit note {number}", source_model=source, source_id=note.pk,
+                        owner_id=inv.party_id if inv is not None and inv.job_work else None,
                     )
                     self.stats["note stock entries (rejected parts back in store)"] += 1
             if not cancelled and text(h[18]):

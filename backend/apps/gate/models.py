@@ -285,6 +285,8 @@ class NrgpChallan(models.Model):
     driver_name = models.CharField(max_length=60, blank=True)
     packages = models.PositiveIntegerField(default=0)
     removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time the goods leave")
+    # Our vendor code in the customer's books (CMC GPMAS.V_CODE), kept as it was when the challan was posted.
+    vendor_code = models.CharField(max_length=30, blank=True)
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=18,
                                    help_text="GST rate for a line whose item's HSN has no rate on the challan date; each line "
                                              "carries its own rate (shown on the challan, not charged)")

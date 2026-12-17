@@ -517,7 +517,9 @@ def post_nrgp(challan, *, user=None, request=None):
     challan.status, challan.posted_by, challan.posted_at = NrgpChallan.Status.POSTED, user, timezone.now()
     if not challan.removal_at:
         challan.removal_at = challan.posted_at
-    challan.save(update_fields=["status", "posted_by", "posted_at", "removal_at", "updated_at"])
+    if not challan.vendor_code:
+        challan.vendor_code = challan.party.vendor_code
+    challan.save(update_fields=["status", "posted_by", "posted_at", "removal_at", "vendor_code", "updated_at"])
     audit.record("POST", challan, user=user, request=request, changes={"number": challan.number, "value": str(challan.value)})
     return challan
 

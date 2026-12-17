@@ -137,7 +137,7 @@ def _page(doc, copy, is_invoice):
         meta.append([
             "PO no. & date",
             f"{doc.customer_po_no} {doc.customer_po_date:%d-%m-%Y}" if doc.customer_po_date else (doc.customer_po_no or "-"),
-            "Vendor code", doc.party.vendor_code or "-",
+            "Vendor code", (doc.vendor_code if doc.posted_at else doc.party.vendor_code) or "-",
         ])
         meta.append([
             # As billed: the due date frozen on the bill (CMC BILLMAS.CR_DAYS), not the party's credit days today.
@@ -237,6 +237,7 @@ def _page(doc, copy, is_invoice):
             # Made on the portal by hand (CMC ST38_NO): printed with its date when one was typed.
             ewb_no, ewb_date = doc.manual_ewb_no, doc.manual_ewb_date
         removal = _local(doc.removal_at or doc.posted_at)
+        prepared = _local(doc.created_at)
         weight = f"{_qty(doc.gross_weight_kg)} kg" if doc.gross_weight_kg else "-"
         transport = (
             f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Mode:</b> {doc.get_transport_mode_display()}  "
@@ -246,6 +247,7 @@ def _page(doc, copy, is_invoice):
             f"<b>Packages:</b> {doc.packages or '-'}"
             + (f" ({doc.packing_note})" if doc.packing_note else "")
             + f"  <b>Gross weight:</b> {weight}<br/>"
+            f"<b>Date & time of preparation:</b> {prepared.strftime('%d-%m-%Y %I:%M %p') if prepared else '-'}  "
             f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
             + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f" dt. {ewb_date:%d-%m-%Y}" if ewb_date else "")
                + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")

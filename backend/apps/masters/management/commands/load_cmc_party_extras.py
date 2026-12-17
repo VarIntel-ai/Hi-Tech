@@ -1,4 +1,4 @@
-"""Load parties' district, CIN, IEC, print name and third contact from CMC's ACMAS (ACC-05).
+"""Load parties' district, CIN, IEC, print name, third contact and our vendor code from CMC's ACMAS (ACC-05).
 
     python manage.py load_cmc_party_extras --dir D --company HT1 [--dry-run]
 
@@ -7,9 +7,10 @@ Export (tab separated, header row) from High Tech's CMC database EM25:
     party_extras.tsv
         SELECT RTRIM(AC_CODE), REPLACE(RTRIM(ISNULL(AC_NAME,'')),CHAR(9),' '), REPLACE(RTRIM(ISNULL(AC_NAME_L,'')),CHAR(9),' '),
                RTRIM(ISNULL(DISTRICT,'')), RTRIM(ISNULL(CIN_NO,'')), RTRIM(ISNULL(IEC_NO,'')), RTRIM(ISNULL(CONT_P3,'')),
-               RTRIM(ISNULL(PHONE3,'')), RTRIM(ISNULL(E_MAIL3,''))
+               RTRIM(ISNULL(PHONE3,'')), RTRIM(ISNULL(E_MAIL3,'')), RTRIM(ISNULL(V_CODE,''))
         FROM ACMAS WHERE COMP_CD = 'EM' ORDER BY AC_CODE
-        -- header: AC_CODE AC_NAME AC_NAME_L DISTRICT CIN_NO IEC_NO CONT_P3 PHONE3 E_MAIL3
+        -- header: AC_CODE AC_NAME AC_NAME_L DISTRICT CIN_NO IEC_NO CONT_P3 PHONE3 E_MAIL3 V_CODE
+        (V_CODE, our vendor code in the customer's books, may be left out of an older export)
 
 Parties are matched on code (AC_CODE). Only values CMC has are written: an empty CMC column never blanks what the app
 holds. Rules:
@@ -70,13 +71,15 @@ def wanted(row, stats, notes):
         out["contact3_phone"] = row["PHONE3"][:30]
     if row["E_MAIL3"]:
         out["contact3_email"] = row["E_MAIL3"][:254]
+    if row.get("V_CODE"):
+        out["vendor_code"] = row["V_CODE"][:30]
     for key in out:
         stats[f"CMC parties with {key}"] += 1
     return out
 
 
 class Command(BaseCommand):
-    help = "Load parties' district, CIN, IEC, print name and third contact from CMC ACMAS."
+    help = "Load parties' district, CIN, IEC, print name, third contact and vendor code from CMC ACMAS."
 
     def add_arguments(self, parser):
         parser.add_argument("--dir", required=True, help="Folder with party_extras.tsv")

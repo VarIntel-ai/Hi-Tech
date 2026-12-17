@@ -156,3 +156,17 @@ class StockOwnerTests(test_jobwork_invoice.JobWorkInvoiceTests):
         self.assertEqual(stock_on_hand(self.plate, self.jws), D("0"))
         self.assertEqual(self.client.post(f"/api/inventory/item-merges/{m['id']}/cancel/", {"reason": "undo"}, format="json").status_code, 200)
         self.assertEqual((self._balance(None), self._balance(other)), (D("10"), D("60")))
+
+    def test_vendor_code_is_kept_as_posted(self):
+        """CMC keeps our vendor code on the bill (V_CODE): a later change in the customer master does not change it."""
+        from apps.sales.models import SalesInvoice
+
+        Party.objects.filter(pk=self.party.pk).update(vendor_code="V-OLD")
+        self._two_challans()
+        inv = self._invoice("100")
+        self.assertEqual(self.client.post(f"/api/sales/invoices/{inv['id']}/post/").status_code, 200)
+        Party.objects.filter(pk=self.party.pk).update(vendor_code="V-NEW")
+        self.assertEqual(SalesInvoice.objects.get(pk=inv["id"]).vendor_code, "V-OLD")
+        self.assertEqual(self.client.get(f"/api/sales/invoices/{inv['id']}/").data["vendor_code"], "V-OLD")
+        pdf = self.client.get(f"/api/sales/invoices/{inv['id']}/pdf/")
+        self.assertEqual(pdf.status_code, 200)

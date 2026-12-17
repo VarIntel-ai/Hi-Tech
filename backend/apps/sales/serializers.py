@@ -394,10 +394,10 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
-            "manual_ewb_no", "manual_ewb_date", "sale_type", "sale_type_shown", "credit_days",
+            "manual_ewb_no", "manual_ewb_date", "sale_type", "sale_type_shown", "credit_days", "vendor_code",
             "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_need", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
-        read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
+        read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin", "vendor_code"]
 
     def get_sale_type_shown(self, obj):
         """The sale type the print shows (as typed, else worked out from the lines)."""

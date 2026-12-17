@@ -41,7 +41,7 @@ interface NrgpLine {
 interface Nrgp {
   id: number; series: number | null; number: string; date: string; party: number | null; party_code: string; party_name: string
   party_gstin: string; consignee: number | null; invoice: number | null; invoice_number: string; reason: string; reason_display: string
-  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; gst_rate: string; value: string
+  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; vendor_code?: string; created_at?: string; gst_rate: string; value: string
   cgst_amount: string; sgst_amount: string; igst_amount: string; total_with_tax: string; remarks: string; status: string
   status_display: string; cancel_reason: string; total_qty: string; eway_bill_limit: number; lines: NrgpLine[]
 }
@@ -405,6 +405,8 @@ function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
           {n.invoice_number && <div><b>With bill:</b> {n.invoice_number}</div>}
           <div><b>Vehicle:</b> {n.vehicle_no || '—'} {n.driver_name && `· ${n.driver_name}`}</div>
           <div><b>Packages:</b> {n.packages || '—'}</div>
+          <div><b>Vendor code:</b> {n.vendor_code || '—'}</div>
+          <div><b>Prepared:</b> {n.created_at ? dateTime(n.created_at) : '—'}</div>
           <div><b>Removal:</b> {n.removal_at ? dateTime(n.removal_at) : '—'}</div>
         </div>
       </div>

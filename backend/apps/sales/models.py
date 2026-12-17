@@ -277,6 +277,8 @@ class SalesInvoice(TaxDocument):
     # An e-way bill made on the portal by hand (legacy BILLMAS.ST38_NO): printed when the app made none itself.
     manual_ewb_no = models.CharField(max_length=12, blank=True, help_text="E-way bill no. made on the portal by hand (12 digits)")
     manual_ewb_date = models.DateField(null=True, blank=True)
+    # Our vendor code in the customer's books (CMC BILLMAS.V_CODE), kept as it was when the bill was posted.
+    vendor_code = models.CharField(max_length=30, blank=True)
     sale_type = models.CharField(max_length=7, choices=SaleType.choices, blank=True,
                                  help_text="Blank = worked out: job work, service when every line is a service (HSN 99..), else tax")
 

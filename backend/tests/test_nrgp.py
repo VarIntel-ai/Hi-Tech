@@ -80,6 +80,17 @@ class NrgpTests(TestCase):
         self.assertEqual(stock_on_hand(self.plate, self.jws, owner=self.party), mine)
         self.assertEqual({m.owner_id for m in StockMovement.objects.filter(source_model="gate.NrgpChallan", source_id=nid)}, {self.party.pk})
 
+    def test_nrgp_keeps_the_vendor_code_it_was_posted_with(self):
+        from apps.gate.models import NrgpChallan
+        from apps.masters.models import Party
+
+        Party.objects.filter(pk=self.party.pk).update(vendor_code="V-OLD")
+        nid = self._nrgp().data["id"]
+        self.assertEqual(self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json").status_code, 200)
+        Party.objects.filter(pk=self.party.pk).update(vendor_code="V-NEW")
+        self.assertEqual(NrgpChallan.objects.get(pk=nid).vendor_code, "V-OLD")
+        self.assertEqual(self.client.get(f"/api/gate/nrgp/{nid}/").data["vendor_code"], "V-OLD")
+
     def test_nrgp_of_a_part_kept_without_stock_moves_nothing(self):
         from apps.inventory.models import StockMovement
 

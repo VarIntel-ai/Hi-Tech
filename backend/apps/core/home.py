@@ -63,6 +63,11 @@ def _s(value):
     return str(value if value is not None else 0)
 
 
+def _money(value):
+    """Rupees to paise, as a string: '300.00' whichever database summed it (SQLite drops trailing zeros)."""
+    return _s(Decimal(value or 0).quantize(Decimal("0.01")))
+
+
 def _pct(part, whole):
     return _s((part * 100 / whole).quantize(Decimal("0.1"))) if whole else None
 
@@ -165,7 +170,7 @@ def _sales_target(companies, today):
         "value": _s(target.quantize(Decimal("1"))),
         "average": _s(average.quantize(Decimal("1"))),
         "growth_pct": _s((growth * 100).quantize(Decimal("0.1"))) if growth is not None else None,
-        "months": [{"month": m.isoformat(), "value": _s(totals.get(m, ZERO)), "last_year": _s(totals.get(y, ZERO)) if has_last_year else None}
+        "months": [{"month": m.isoformat(), "value": _money(totals.get(m, ZERO)), "last_year": _money(totals.get(y, ZERO)) if has_last_year else None}
                    for m, y in zip(months, year_back)],
         "day": today.day, "days_in_month": month_end.day,
     }

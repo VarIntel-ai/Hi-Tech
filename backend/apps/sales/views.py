@@ -130,6 +130,52 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         audit.record("UPDATE", order, request=request, changes={"status": "closed"})
         return Response(self.get_serializer(order).data)
 
+    @action(detail=True, methods=["post"])
+    def amend(self, request, pk=None):
+        """Amend the order in place (legacy REV_NO / REV_DT): keep how it was, apply the changes, bump the revision.
+
+        Body: revision_date, reason, and any order fields to change (lines as on an ordinary save)."""
+        require_perm(request, "sales.change_customerorder")
+        order = self.get_object()
+        rev_date = parse_date(str(request.data.get("revision_date") or "")) or timezone.localdate()
+        payload = {k: v for k, v in request.data.items() if k not in ("revision_date", "reason")}
+        # CMC: the amended order is effective from the amendment date unless another date is typed.
+        payload.setdefault("valid_from", rev_date.isoformat())
+        with transaction.atomic():
+            order = CustomerOrder.objects.select_for_update().get(pk=order.pk)
+            revision = services.start_amendment(order, revision_date=rev_date, reason=request.data.get("reason", ""),
+                                                user=request.user)
+            serializer = self.get_serializer(order, data=payload, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            services.apply_amendment(revision, request=request)
+        order.refresh_from_db()
+        return Response(self.get_serializer(order).data)
+
+    def _order_line(self, request):
+        order = self.get_object()
+        try:
+            return order.lines.select_related("order", "item").get(pk=int(request.data.get("line") or 0))
+        except (ValueError, CustomerOrderLine.DoesNotExist):
+            raise ValidationError("Pick a line of this order.")
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Short-close one line (legacy PORDER.E_YN); the order stays open for its other lines."""
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.close_order_line(line, reason=request.data.get("reason", ""), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.reopen_order_line(line, user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
         """Open order lines with a balance to invoice, plus open-ended lines (qty 0, no limit).
@@ -142,8 +188,9 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         # gate screen does: parts keep coming against an order until it is closed.
         every = request.query_params.get("all") == "1"
         lines = CustomerOrderLine.objects.filter(
-            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
+            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN, closed=False
         ).select_related("order", "item")
+        when = parse_date(request.query_params.get("date") or "") or timezone.localdate()
         if party:
             lines = lines.filter(order__party_id=party)
         rows = []
@@ -157,7 +204,8 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
                     "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
                     "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                     "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,
-                    "open_ended": open_ended,
+                    "open_ended": open_ended, "pack_qty": str(line.pack_qty or line.item.pack_qty),
+                    "valid_upto": line.order.valid_upto, "expired": line.order.expired_on(when),
                 })
         return Response(rows)
 

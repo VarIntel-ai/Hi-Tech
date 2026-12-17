@@ -47,6 +47,16 @@ class CustomerOrder(models.Model):
     customer_po_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     remarks = models.CharField(max_length=300, blank=True)
+    # Amendments (legacy POMAST.REV_NO / REV_DT): the order is changed in place and each change is kept in
+    # CustomerOrderRevision. Validity (E_FROM / VD_UPTO): billing after valid_upto warns but is not blocked.
+    revision_no = models.PositiveSmallIntegerField(default=0, help_text="0 = never amended")
+    revision_date = models.DateField(null=True, blank=True)
+    valid_from = models.DateField(null=True, blank=True, help_text="Effective from (legacy E_FROM)")
+    valid_upto = models.DateField(null=True, blank=True, help_text="Valid until (legacy VD_UPTO); usually the year end")
+    amended_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="amendments",
+        help_text="The earlier order this one replaced (legacy P_COID, for old amendments made as new orders)",
+    )
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -57,6 +67,30 @@ class CustomerOrder(models.Model):
 
     def __str__(self):
         return f"Order {self.number}"
+
+    def expired_on(self, when):
+        """True when the order's validity has ended before `when` (CMC warns, it does not block)."""
+        return bool(self.valid_upto and when and when > self.valid_upto)
+
+
+class CustomerOrderRevision(models.Model):
+    """One amendment of a customer order: what it looked like before, and what changed."""
+
+    order = models.ForeignKey(CustomerOrder, on_delete=models.CASCADE, related_name="revisions")
+    revision_no = models.PositiveSmallIntegerField()
+    revision_date = models.DateField()
+    reason = models.CharField(max_length=200, blank=True)
+    before = models.JSONField(default=dict, help_text="The order and its lines as they were before this amendment")
+    changes = models.JSONField(default=list, help_text="What this amendment changed, one entry per field")
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["order", "revision_no"]
+        unique_together = [("order", "revision_no")]
+
+    def __str__(self):
+        return f"{self.order.number} rev {self.revision_no}"
 
 
 class CustomerOrderLine(models.Model):
@@ -72,6 +106,15 @@ class CustomerOrderLine(models.Model):
     pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0,
                                    help_text="Quantity per packet for this customer (legacy AVG_QTY); 0 = item standard")
     remarks = models.CharField(max_length=200, blank=True)
+    # Short close of one line while the order stays open (legacy PORDER.E_YN).
+    closed = models.BooleanField(default=False, help_text="Short-closed: nothing more is billed or packed on this line")
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    close_reason = models.CharField(max_length=200, blank=True)
+    amended_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+        help_text="The line of an earlier order this one replaced (legacy PORDER.P_PORDERID)",
+    )
 
     class Meta:
         ordering = ["line_no"]
@@ -154,10 +197,25 @@ class TaxLine(models.Model):
     cess_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     cess_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     line_total = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    # Boxes (legacy BILLDATA.AVG_QTY, T_CASE, P_SIZE1/P_SIZE2), printed on the bill.
+    pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0,
+                                   help_text="Pieces per box (legacy AVG_QTY); 0 = not set")
+    packets = models.PositiveIntegerField(default=0, help_text="Boxes on this line (legacy T_CASE)")
+    box_breakdown = models.CharField(
+        max_length=60, blank=True,
+        help_text="Box breakdown as typed, e.g. '30 X 42 + 29 X 1'; empty = worked out from qty and pieces per box",
+    )
 
     class Meta:
         abstract = True
         ordering = ["line_no"]
+
+    @property
+    def breakdown(self):
+        """The box breakdown printed on the bill: as typed, else CMC's rule (full boxes, then the odd box)."""
+        from .boxes import breakdown_text
+
+        return self.box_breakdown or breakdown_text(self.qty, self.pack_qty)
 
 
 class SalesInvoice(TaxDocument):
@@ -190,7 +248,9 @@ class SalesInvoice(TaxDocument):
     lr_no = models.CharField(max_length=20, blank=True)
     lr_date = models.DateField(null=True, blank=True)
     removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time of removal of goods")
-    packages = models.PositiveIntegerField(default=0)
+    packages = models.PositiveIntegerField(default=0, help_text="Total boxes; the sum of the lines' boxes unless typed")
+    packages_manual = models.BooleanField(default=False, help_text="Packages typed by hand, not added up from the lines")
+    packing_note = models.CharField(max_length=40, blank=True, help_text="Packing as printed, e.g. '13 BIN' (legacy PACKING)")
     gross_weight_kg = models.DecimalField(max_digits=12, decimal_places=3, default=0)
     due_date = models.DateField(null=True, blank=True)
     emailed_at = models.DateTimeField(null=True, blank=True)

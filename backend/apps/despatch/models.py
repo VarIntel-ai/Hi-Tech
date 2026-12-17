@@ -197,6 +197,8 @@ def packed_unbilled_qty(order_line, exclude_packing=None):
 
 def order_line_balance(order_line, exclude_packing=None):
     """Quantity still to pack on an order line; None for an open-ended line (qty 0)."""
+    if order_line.closed:
+        return ZERO  # short-closed: nothing more to pack
     if order_line.is_open_ended:
         return None
     return order_line.qty - order_line.invoiced_qty() - packed_unbilled_qty(order_line, exclude_packing)

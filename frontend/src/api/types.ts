@@ -357,6 +357,14 @@ export interface DocLine {
   /** On a debit / credit note: the bill line it corrects. */
   against_line?: number | null
   against_line_no?: number | null
+  /** Pieces per box (CMC AVG_QTY); 0 = not set. */
+  pack_qty?: Decimal
+  /** Boxes on the line (CMC T_CASE). */
+  packets?: number
+  /** Box breakdown as typed; empty = worked out from qty and pieces per box. */
+  box_breakdown?: string
+  /** The breakdown printed on the bill (typed, else CMC's rule), from the server. */
+  breakdown?: string
   hsn_code?: string
   uqc?: string
   discount_amount?: Decimal
@@ -438,6 +446,11 @@ export interface SalesInvoice extends TaxDocument {
   lr_date: string | null
   removal_at: string | null
   packages: number
+  /** Packages typed by hand rather than added up from the lines' boxes. */
+  packages_manual?: boolean
+  packing_note?: string
+  /** Orders past their validity date (a warning; CMC bills anyway). */
+  order_warnings?: string[]
   gross_weight_kg: Decimal
   due_date: string | null
   emailed_at: string | null
@@ -503,6 +516,29 @@ export interface OrderLine {
   pack_qty: Decimal
   remarks: string
   invoiced_qty?: Decimal
+  /** Short-closed (CMC PORDER.E_YN): no longer billed or packed. */
+  closed?: boolean
+  closed_at?: string | null
+  closed_by_name?: string
+  close_reason?: string
+}
+
+export interface OrderRevisionChange {
+  line: number | null
+  item_code: string
+  field: string
+  old: string | null
+  new: string | null
+}
+
+export interface OrderRevision {
+  id: number
+  revision_no: number
+  revision_date: string
+  reason: string
+  changes: OrderRevisionChange[]
+  changed_by_name: string
+  changed_at: string
 }
 
 export interface CustomerOrder {
@@ -518,6 +554,14 @@ export interface CustomerOrder {
   status: 'O' | 'C' | 'X'
   status_display: string
   remarks: string
+  /** Amendments (CMC REV_NO / REV_DT): 0 = never amended. */
+  revision_no?: number
+  revision_date?: string | null
+  valid_from?: string | null
+  valid_upto?: string | null
+  /** Past its valid-until date today. */
+  expired?: boolean
+  revisions?: OrderRevision[]
   lines: OrderLine[]
 }
 
@@ -536,6 +580,11 @@ export interface PendingOrderLine {
   discount_pct: Decimal
   /** Open order (qty 0): no quantity limit, so balance_qty means nothing. */
   open_ended: boolean
+  /** Pieces per box for the order line (else the item's standard pack). */
+  pack_qty?: Decimal
+  valid_upto?: string | null
+  /** The order's validity has ended (billing still allowed, as in CMC). */
+  expired?: boolean
   /** Set when the row is a purchase-order line (purchase gate entries), not a customer order line. */
   po_line?: number
 }

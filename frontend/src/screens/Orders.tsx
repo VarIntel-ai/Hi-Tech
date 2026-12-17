@@ -1,17 +1,18 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiShoppingCart2Line,
+  RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiDeleteBinLine, RiEditLine, RiFileList3Line, RiHistoryLine,
+  RiLockLine, RiLockUnlockLine, RiSaveLine, RiShoppingCart2Line,
 } from '@remixicon/react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
-import type { CustomerOrder, Item, NumberSeries, OrderLine, Party } from '../api/types'
+import type { CustomerOrder, Item, NumberSeries, OrderLine, OrderRevision, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { Lookup } from '../components/Lookup'
 import { UnitTag } from '../components/UnitTag'
 import {
-  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, IconButton, Loading, Notice, PageHeader, Select,
+  Button, ButtonLink, Card, ErrorBanner, Field, fieldError, FormGrid, IconButton, Loading, Modal, Notice, PageHeader, Select,
   StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
 } from '../components/ui'
 import { date, money, qty, today } from '../format'
@@ -69,6 +70,9 @@ export function OrderEditor() {
   const { can } = useSession()
   const [form, setForm] = useState<Partial<CustomerOrder> & { lines: OrderLine[] }>({ date: today(), lines: [blankLine()], customer_po_no: '', remarks: '', ship_to: null })
   const [notice, setNotice] = useState('')
+  // Amending: the changes are saved as a new revision (CMC REV_NO), the old order kept in the history.
+  const [amend, setAmend] = useState<{ date: string; reason: string } | null>(null)
+  const [closing, setClosing] = useState<{ line: OrderLine; reason: string } | null>(null)
   const order = useQuery({ queryKey: ['/sales/orders', id], queryFn: () => api<CustomerOrder>(`/sales/orders/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'SO'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=SO&is_active=true') })
   const party = useQuery({ queryKey: ['/masters/parties/', 'one', form.party], queryFn: () => api<Party>(`/masters/parties/${form.party}/`), enabled: Boolean(form.party) })
@@ -95,8 +99,34 @@ export function OrderEditor() {
     mutationFn: () => api(`/sales/orders/${id}/close/`, { method: 'POST' }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/sales/orders'] }),
   })
+  const amendSave = useMutation({
+    mutationFn: (a: { date: string; reason: string }) => {
+      const { lines, customer_po_no, customer_po_date, ship_to, remarks, valid_upto } = form
+      const body = {
+        revision_date: a.date, reason: a.reason, customer_po_no, customer_po_date, ship_to, remarks, valid_upto,
+        lines: lines.filter((l) => l.item).map(({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty, remarks }) => ({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty: pack_qty || '0', remarks })),
+      }
+      return api<CustomerOrder>(`/sales/orders/${id}/amend/`, { method: 'POST', json: body })
+    },
+    onSuccess: (saved) => {
+      setAmend(null)
+      setForm(saved)
+      void queryClient.invalidateQueries({ queryKey: ['/sales/orders'] })
+      setNotice(`Order ${saved.number} amended: revision ${saved.revision_no}.`)
+    },
+  })
+  const lineAction = useMutation({
+    mutationFn: ({ line, open, reason }: { line: number; open?: boolean; reason?: string }) =>
+      api<CustomerOrder>(`/sales/orders/${id}/${open ? 'reopen-line' : 'close-line'}/`, { method: 'POST', json: { line, reason } }),
+    onSuccess: (saved) => {
+      setClosing(null)
+      setForm(saved)
+      void queryClient.invalidateQueries({ queryKey: ['/sales/orders'] })
+    },
+  })
+  const canChange = !isNew && order.data?.status !== 'X' && can('sales.change_customerorder')
   const total = form.lines.reduce((s, l) => s + Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100), 0)
-  const err = save.error ?? close.error
+  const err = save.error ?? close.error ?? lineAction.error
   const linesError = fieldError(err, 'lines')
 
   if (!isNew && order.isLoading) return <Loading />
@@ -106,11 +136,19 @@ export function OrderEditor() {
         title={isNew ? 'New customer order' : `Order ${order.data?.number}`}
         code="S5001"
         icon={RiShoppingCart2Line}
-        badge={!isNew ? <StatusBadge status={order.data?.status ?? 'O'} label={order.data?.status_display} /> : undefined}
+        badge={!isNew ? (
+          <span className="flex items-center gap-1.5">
+            <StatusBadge status={order.data?.status ?? 'O'} label={order.data?.status_display} />
+            {order.data?.expired && order.data.status === 'O' && <StatusBadge status="PENDING" label={`Expired ${date(order.data.valid_upto)}`} />}
+          </span>
+        ) : undefined}
       >
         <ButtonLink icon={RiArrowLeftLine} to="/sales/orders">List</ButtonLink>
         {!isNew && order.data?.status === 'O' && can('sales.change_customerorder') && <Button icon={RiCheckDoubleLine} onClick={() => close.mutate()}>Close order</Button>}
-        {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save</Button>}
+        {editable && !isNew && <Button icon={RiEditLine} onClick={() => { setNotice(''); setAmend({ date: today(), reason: '' }) }}
+          title="Save the changes as a new revision; the order as it is now is kept in the history">Save as amendment</Button>}
+        {editable && <Button tone="primary" icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}
+          title={isNew ? undefined : 'Correct the order without a new revision'}>Save</Button>}
       </PageHeader>
       <div className="flex flex-col gap-6">
         {(err || notice) && (
@@ -135,6 +173,13 @@ export function OrderEditor() {
             </Field>
             <Field label="Customer PO no."><TextInput value={form.customer_po_no} onChange={(v) => set({ customer_po_no: v })} /></Field>
             <Field label="PO date"><TextInput type="date" value={form.customer_po_date} onChange={(v) => set({ customer_po_date: v || null })} /></Field>
+            <Field label="Effective from" error={fieldError(err, 'valid_from')} hint={isNew ? 'Empty = the order date' : undefined}>
+              <TextInput type="date" value={form.valid_from} onChange={(v) => set({ valid_from: v || null })} />
+            </Field>
+            <Field label="Valid until" error={fieldError(err, 'valid_upto')} hint={isNew ? 'Empty = the year end' : 'Billing after this date warns but is allowed'}>
+              <TextInput type="date" value={form.valid_upto} onChange={(v) => set({ valid_upto: v || null })} />
+            </Field>
+            {!isNew && <Field label="Revision"><TextInput readOnly value={form.revision_no ? `${form.revision_no} of ${date(form.revision_date)}` : 'Original'} /></Field>}
             <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
           </FormGrid>
         </Card>
@@ -144,7 +189,7 @@ export function OrderEditor() {
             <thead>
               <tr>
                 <Th className="w-8">#</Th><Th className="min-w-[240px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
-                <Th>Delivery date</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th>{editable && <Th />}
+                <Th>Delivery date</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th><Th>Line</Th>{editable && <Th />}
               </tr>
             </thead>
             <tbody>
@@ -166,6 +211,16 @@ export function OrderEditor() {
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label="Quantity per packet" type="number" step="any" value={l.pack_qty} onChange={(v) => setLine(i, { pack_qty: v })} /> : Number(l.pack_qty) ? qty(l.pack_qty) : ''}</Td>
                   <Td align="right" muted className="tabular-nums">{qty(l.invoiced_qty ?? 0)}</Td>
                   <Td align="right" strong className="tabular-nums">{money(Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100))}</Td>
+                  <Td className="whitespace-nowrap">
+                    {l.closed ? (
+                      <span className="flex items-center gap-1" title={[`Closed ${date(l.closed_at)}`, l.closed_by_name && `by ${l.closed_by_name}`, l.close_reason].filter(Boolean).join(' · ')}>
+                        <StatusBadge status="C" label="Closed" />
+                        {canChange && l.id && <IconButton icon={RiLockUnlockLine} label={`Reopen line ${i + 1}`} disabled={lineAction.isPending} onClick={() => lineAction.mutate({ line: l.id!, open: true })} />}
+                      </span>
+                    ) : canChange && l.id && order.data?.status === 'O' ? (
+                      <Button size="xsmall" tone="soft" icon={RiLockLine} onClick={() => setClosing({ line: l, reason: '' })} title="Short close: bill and pack nothing more on this line; the order stays open">Short close</Button>
+                    ) : null}
+                  </Td>
                   {editable && (
                     <Td>
                       <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} />
@@ -178,6 +233,7 @@ export function OrderEditor() {
               <tr>
                 <Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Order value before tax</Tf>
                 <Tf align="right" className="tabular-nums">{money(total)}</Tf>
+                <Tf />
                 {editable && <Tf />}
               </tr>
             </tfoot>
@@ -188,7 +244,75 @@ export function OrderEditor() {
             </Button>
           )}
         </Card>
+        {!isNew && (form.revisions?.length ?? 0) > 0 && <RevisionHistory revisions={form.revisions!} />}
       </div>
+      {amend && (
+        <Modal title="Save as amendment" icon={RiEditLine} onClose={() => setAmend(null)}
+          description={`The order becomes revision ${(form.revision_no ?? 0) + 1}, effective from the amendment date; the order as it is now stays in the history.`}
+          footer={<>
+            <Button onClick={() => setAmend(null)}>Back</Button>
+            <Button tone="primary" icon={RiSaveLine} disabled={amendSave.isPending || !amend.date} onClick={() => amendSave.mutate(amend)}>Save amendment</Button>
+          </>}>
+          <ErrorBanner error={amendSave.error} />
+          <div className="flex flex-col gap-3">
+            <Field label="Amendment date" error={fieldError(amendSave.error, 'revision_date')}>
+              <TextInput type="date" value={amend.date} onChange={(v) => setAmend({ ...amend, date: v })} />
+            </Field>
+            <Field label="Reason" hint="e.g. the customer's amended PO, rate revision">
+              <TextInput autoFocus value={amend.reason} maxLength={200} onChange={(v) => setAmend({ ...amend, reason: v })} />
+            </Field>
+          </div>
+        </Modal>
+      )}
+      {closing && (
+        <Modal title={`Short close line ${closing.line.line_no}`} icon={RiLockLine} onClose={() => setClosing(null)}
+          description={`${closing.line.item_code}: nothing more is billed or packed on this line. The order stays open for its other lines.`}
+          footer={<>
+            <Button onClick={() => setClosing(null)}>Back</Button>
+            <Button tone="primary" icon={RiLockLine} disabled={lineAction.isPending}
+              onClick={() => lineAction.mutate({ line: closing.line.id!, reason: closing.reason })}>Short close</Button>
+          </>}>
+          <ErrorBanner error={lineAction.error} />
+          <Field label="Reason"><TextInput autoFocus value={closing.reason} onChange={(v) => setClosing({ ...closing, reason: v })} maxLength={200} /></Field>
+        </Modal>
+      )}
     </div>
+  )
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  qty: 'Quantity', rate: 'Rate', discount_pct: 'Discount %', delivery_date: 'Delivery date', pack_qty: 'Per packet', remarks: 'Remarks',
+  date: 'Order date', customer_po_no: 'Customer PO no.', customer_po_date: 'PO date', valid_from: 'Effective from', valid_upto: 'Valid until',
+  added: 'Line added', removed: 'Line removed',
+}
+
+/** Each amendment of the order: when, why, by whom and what changed (CMC keeps only the latest revision). */
+function RevisionHistory({ revisions }: { revisions: OrderRevision[] }) {
+  const show = (v: string | null) => (v === null || v === '' ? '-' : /^\d{4}-\d{2}-\d{2}$/.test(v) ? date(v) : v)
+  return (
+    <Card title="Amendments" icon={RiHistoryLine} bodyClassName="p-2" description="Each revision and what it changed">
+      <Table dense>
+        <thead>
+          <tr><Th>Rev.</Th><Th>Date</Th><Th>Reason</Th><Th>By</Th><Th>Line</Th><Th>Changed</Th><Th align="right">Was</Th><Th align="right">Now</Th></tr>
+        </thead>
+        <tbody>
+          {[...revisions].reverse().flatMap((r) => {
+            const rows = r.changes.length ? r.changes : [null]
+            return rows.map((c, k) => (
+              <Tr key={`${r.id}-${k}`}>
+                <Td strong>{k === 0 ? r.revision_no : ''}</Td>
+                <Td className="whitespace-nowrap">{k === 0 ? date(r.revision_date) : ''}</Td>
+                <Td muted>{k === 0 ? r.reason : ''}</Td>
+                <Td muted>{k === 0 ? r.changed_by_name : ''}</Td>
+                <Td>{c ? (c.line ? `${c.line} ${c.item_code}` : 'Order') : ''}</Td>
+                <Td>{c ? FIELD_LABELS[c.field] ?? c.field : <span className="text-text-sub-600">No changes</span>}</Td>
+                <Td align="right" muted className="tabular-nums">{c ? show(c.old) : ''}</Td>
+                <Td align="right" className="tabular-nums">{c ? show(c.new) : ''}</Td>
+              </Tr>
+            ))
+          })}
+        </tbody>
+      </Table>
+    </Card>
   )
 }

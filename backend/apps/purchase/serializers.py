@@ -86,7 +86,7 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
     series_code = serializers.CharField(source="series.code", read_only=True)
     po_type_display = serializers.CharField(source="get_po_type_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
-    authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    authorised_by_name = serializers.CharField(source="authorised_by.display_username", read_only=True, default="")
     total_qty = serializers.SerializerMethodField()
 
     class Meta:
@@ -237,7 +237,7 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
     series_code = serializers.CharField(source="series.code", read_only=True)
     gate_entry_number = serializers.CharField(source="gate_entry.number", read_only=True, default="")
     status_display = serializers.CharField(source="get_status_display", read_only=True)
-    authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    authorised_by_name = serializers.CharField(source="authorised_by.display_username", read_only=True, default="")
     receipt_type_display = serializers.CharField(source="get_receipt_type_display", read_only=True)
     total_value = serializers.SerializerMethodField()
 
@@ -580,8 +580,8 @@ class IndentSerializer(CompanyScopedSerializer):
     series_code = serializers.CharField(source="series.code", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     priority_display = serializers.CharField(source="get_priority_display", read_only=True)
-    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
-    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default="")
+    approved_by_name = serializers.CharField(source="approved_by.display_username", read_only=True, default="")
+    created_by_name = serializers.CharField(source="created_by.display_username", read_only=True, default="")
     department_code = serializers.CharField(source="department.code", read_only=True, default="")
     department_name = serializers.CharField(source="department.name", read_only=True, default="")
     purpose_display = serializers.CharField(source="get_purpose_display", read_only=True)
@@ -676,7 +676,7 @@ class IncomingInspectionSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="mrn_line.item.code", read_only=True)
     item_name = serializers.CharField(source="mrn_line.item.name", read_only=True)
     reject_reason_name = serializers.CharField(source="reject_reason.name", read_only=True, default="")
-    inspected_by_name = serializers.CharField(source="inspected_by.username", read_only=True, default="")
+    inspected_by_name = serializers.CharField(source="inspected_by.display_username", read_only=True, default="")
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
     class Meta:

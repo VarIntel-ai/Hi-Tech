@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -239,7 +240,32 @@ class UserSecurity(OrgStamped):
 
     @classmethod
     def of(cls, user):
-        return cls.objects.get_or_create(user=user)[0]
+        # A platform admin's row sits in their own organisation, so look across organisations.
+        return cls._base_manager.get_or_create(user=user)[0]
+
+
+class OrgRole(OrgStamped):
+    """Which organisation a role (Django group) belongs to. Each organisation has its own roles; Django keeps one
+    list of group names, so a role made for an organisation is stored as '<slug>+<name>' and shown as <name>
+    (High Tech's roles, made before organisations, keep their plain names)."""
+
+    group = models.OneToOneField("auth.Group", on_delete=models.CASCADE, related_name="org_role")
+
+    def __str__(self):
+        return self.group.name
+
+
+def org_roles():
+    """The current organisation's roles (Django groups)."""
+    from django.contrib.auth.models import Group
+
+    from .tenancy import explicit_org_id
+
+    org = explicit_org_id()
+    qs = Group.objects.all()
+    if org is not None:
+        qs = qs.filter(org_role__organisation_id=org)
+    return qs
 
 
 class FinancialYear(OrgStamped):
@@ -686,3 +712,29 @@ class GroupSettings(OrgStamped):
 
         cls.objects.get_or_create(organisation_id=current_org_id())
         return cls.objects.select_for_update().get(organisation_id=current_org_id())
+
+
+def _display_groupname(group):
+    from .usernames import local_username
+
+    return local_username(group.name)
+
+
+def _display_username(user):
+    from .usernames import local_username
+
+    return local_username(user.username)
+
+
+# The name screens and prints show: without the organisation's prefix (apps/core/usernames.py).
+User.add_to_class("display_username", property(_display_username))
+Group.add_to_class("display_name", property(_display_groupname))
+
+
+def _user_saved(sender, instance, created, raw=False, **kwargs):
+    """Every login belongs to an organisation (its UserSecurity row): the one it was made in."""
+    if created and not raw:
+        UserSecurity._base_manager.get_or_create(user=instance)
+
+
+models.signals.post_save.connect(_user_saved, sender=User, dispatch_uid="core_user_organisation")

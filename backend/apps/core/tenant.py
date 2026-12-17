@@ -1,0 +1,90 @@
+"""Which organisation a web request is for: from the address it came to.
+
+<slug>.varintel.ai (or one of the organisation's own domains) opens that organisation. While there is only one
+organisation, every address opens it (a single client's server, localhost). The platform addresses
+(PLATFORM_HOSTS, e.g. admin.varintel.ai) open no organisation: only Varintel's platform admins work there, and only
+in the Django admin and the platform API.
+"""
+
+import os
+import time
+
+from django.http import JsonResponse
+
+from .tenancy import platform, set_user, use_org
+
+_cache = {"at": 0.0, "orgs": []}
+TTL = 30  # seconds an address -> organisation list is reused before it is read again
+
+
+def _orgs():
+    from .models import Organisation
+
+    if time.monotonic() - _cache["at"] > TTL:
+        _cache["orgs"] = list(Organisation.objects.using("default").order_by("pk"))
+        _cache["at"] = time.monotonic()
+    return _cache["orgs"]
+
+
+def forget_cache():
+    _cache["at"] = 0.0
+
+
+def platform_hosts():
+    return {h.strip().lower() for h in os.environ.get("PLATFORM_HOSTS", "").split(",") if h.strip()}
+
+
+def org_for_host(host):
+    host = (host or "").split(":")[0].strip().lower().rstrip(".")
+    orgs = _orgs()
+    for org in orgs:
+        if host in [d.lower() for d in org.domains or []]:
+            return org
+    label = host.split(".")[0] if "." in host else ""
+    for org in orgs:
+        if label and org.slug == label:
+            return org
+    active = [o for o in orgs if o.is_active]
+    return active[0] if len(active) == 1 else None
+
+
+PLATFORM_PATHS = ("/admin/", "/api/health/", "/api/platform/", "/static/")
+
+
+class TenantMiddleware:
+    """Sets the organisation (and its database) for the whole request, and refuses a signed-in session of another
+    organisation. Token sign-ins are checked the same way in authentication.py."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.path == "/api/health/":  # the container's health check: no organisation, no database
+            return self.get_response(request)
+        host = request.get_host().split(":")[0].lower()
+        if host in platform_hosts():
+            if not request.path.startswith(PLATFORM_PATHS):
+                return JsonResponse({"detail": "This address is for Varintel's platform administration only."}, status=404)
+            user = getattr(request, "user", None)
+            if request.path.startswith("/api/platform/") and not (user and user.is_authenticated and user.is_superuser):
+                pass  # the platform API checks its own token sign-in
+            with platform():
+                return self.get_response(request)
+        org = org_for_host(host)
+        if org is None:
+            return JsonResponse({"detail": "No organisation works at this address."}, status=404)
+        if not org.is_active:
+            return JsonResponse({"detail": f"{org.name} is not active on Varintel. Contact Varintel."}, status=403)
+        request.organisation = org
+        with use_org(org):
+            user = getattr(request, "user", None)
+            if user is not None and user.is_authenticated:
+                from .usernames import belongs_to
+
+                if not belongs_to(user, org.pk):
+                    from django.contrib.auth import logout
+
+                    logout(request)
+                    return JsonResponse({"detail": "This sign-in belongs to another organisation."}, status=403)
+                set_user(user)
+            return self.get_response(request)

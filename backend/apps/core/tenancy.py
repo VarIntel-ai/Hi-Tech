@@ -34,6 +34,7 @@ _org = contextvars.ContextVar("erp_org", default=None)      # Organisation id th
 _user = contextvars.ContextVar("erp_user", default=None)    # User id doing it
 _alias = contextvars.ContextVar("erp_db", default=None)     # Database alias holding that organisation's data
 _everyone = contextvars.ContextVar("erp_all", default=False)  # Varintel platform work across organisations
+_slug = contextvars.ContextVar("erp_slug", default=None)    # the organisation's short name (shown usernames)
 
 ALL = "all"  # app.org value of platform work (moving an organisation, upgrades): no row filter
 
@@ -69,6 +70,10 @@ def _fallback_org_id():
     return ids[0] if len(ids) == 1 else None
 
 
+def current_org_slug():
+    return _slug.get()
+
+
 def current_user_id():
     return _user.get()
 
@@ -94,8 +99,9 @@ def use_org(org, user=None, alias=None):
     org_id = getattr(org, "pk", org)
     if alias is None and org is not None:
         alias = alias_for(org if hasattr(org, "database") else _org_row(org_id))
+    slug = getattr(org, "slug", None) or (_org_row(org_id).slug if org_id is not None else None)
     tokens = (_org.set(org_id), _alias.set(alias), _everyone.set(False),
-              _user.set(getattr(user, "pk", user)) if user is not None else None)
+              _user.set(getattr(user, "pk", user)) if user is not None else None, _slug.set(slug))
     set_connection_org(alias, org_id)
     try:
         yield
@@ -105,6 +111,7 @@ def use_org(org, user=None, alias=None):
         _everyone.reset(tokens[2])
         if tokens[3] is not None:
             _user.reset(tokens[3])
+        _slug.reset(tokens[4])
         set_connection_org(current_alias(), _org.get())
 
 

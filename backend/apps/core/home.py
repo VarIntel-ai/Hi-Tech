@@ -1051,11 +1051,13 @@ def _preview_role(request):
     if not raw:
         return None
     require_perm(request, "auth.view_user")
-    group = Group.objects.filter(pk=int(raw)).first() if raw.isdigit() and len(raw) <= 9 else None
+    from .models import org_roles
+
+    group = org_roles().filter(pk=int(raw)).first() if raw.isdigit() and len(raw) <= 9 else None
     if group is None:
         raise NotFound("No such role.")
     perms = {f"{app}.{code}" for app, code in group.permissions.values_list("content_type__app_label", "codename")}
-    return {"role": {"id": group.pk, "name": group.name}, "permissions": perms}
+    return {"role": {"id": group.pk, "name": group.display_name}, "permissions": perms}
 
 
 @api_view(["GET"])
@@ -1157,7 +1159,7 @@ def order_stock(request):
         at = timezone.localtime(recent.created_at).strftime("%I:%M %p").lstrip("0").lower()
         return Response({"detail": f"This order was already sent to {supplier.name} at {at}."}, status=409)
     note = str(request.data.get("note") or "").strip()[:500]
-    sender = request.user.get_full_name() or request.user.username
+    sender = request.user.get_full_name() or request.user.display_username
     address = ", ".join(x for x in (company.address1, company.address2, company.city) if x)
     body = "\n".join([
         f"Dear {supplier.name},",

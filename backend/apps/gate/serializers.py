@@ -323,7 +323,7 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
     gate_entry_at = serializers.DateTimeField(source="gate_entry.entry_at", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     series_code = serializers.CharField(source="series.code", read_only=True)
-    authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    authorised_by_name = serializers.CharField(source="authorised_by.display_username", read_only=True, default="")
     total_value = serializers.SerializerMethodField()
 
     class Meta:

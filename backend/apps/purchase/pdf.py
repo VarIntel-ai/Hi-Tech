@@ -127,7 +127,7 @@ def render_order(order) -> bytes:
         [_p(f"<b>Special Instructions:</b><br/>{order.special_instructions or ''}")],
         [Table([[_p(f"<b>Validity From:</b> {_d(order.valid_from or order.date)} <b>Up To</b> {_d(order.valid_upto)}"),
                  _p(f"<b>{company.legal_name or company.name}</b><br/><br/><br/>Authorised Signature"
-                    + (f"<br/><font size=6>Authorised by {order.authorised_by.get_full_name() or order.authorised_by.username}</font>"
+                    + (f"<br/><font size=6>Authorised by {order.authorised_by.get_full_name() or order.authorised_by.display_username}</font>"
                        if order.authorised_by_id else ""), RIGHT)]], colWidths=[WIDTH * 0.6, WIDTH * 0.4])],
         [_p("Copy : 1.Supplier 2. Purchase 3. Account        Prepared By        Checked By")],
     ], colWidths=[WIDTH])
@@ -215,7 +215,7 @@ def render_bill(bill) -> bytes:
         vt.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.black), ("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.black),
                                 ("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.black)]))
         story += [Spacer(1, 6 * mm), vt]
-    prepared = bill.posted_by.get_full_name() or bill.posted_by.username if bill.posted_by_id else ""
+    prepared = bill.posted_by.get_full_name() or bill.posted_by.display_username if bill.posted_by_id else ""
     story += [Spacer(1, 3 * mm), _p(f"Remarks: {bill.remarks}"), Spacer(1, 10 * mm),
               Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Checked By</b>"), _p("<b>Accounts Manager</b>", RIGHT)]],
                     colWidths=[WIDTH / 3] * 3)]
@@ -282,7 +282,7 @@ def render_return(ret) -> bytes:
 
     note = ("We have debited your account with the above amount for the goods returned." if ret.bill_id
             else "The above goods are returned to you. Please acknowledge receipt.")
-    prepared = (ret.posted_by.get_full_name() or ret.posted_by.username) if ret.posted_by_id else ""
+    prepared = (ret.posted_by.get_full_name() or ret.posted_by.display_username) if ret.posted_by_id else ""
     story = [name, Spacer(1, 2 * mm), head, Spacer(1, 2 * mm), lines_t, Spacer(1, 2 * mm), totals, Spacer(1, 3 * mm),
              _p(note), _p(f"Remarks: {ret.remarks}") if ret.remarks else Spacer(1, 0), Spacer(1, 12 * mm),
              KeepTogether(Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Receiver's Signature</b>", CENTER_B),

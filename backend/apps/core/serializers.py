@@ -125,7 +125,7 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
-    user_name = serializers.CharField(source="user.username", read_only=True, default="")
+    user_name = serializers.CharField(source="user.display_username", read_only=True, default="")
     # The document copy this action left (documents only): its revision number.
     revision = serializers.IntegerField(source="revision.revision", read_only=True, default=None)
 
@@ -142,6 +142,11 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ["id", "username", "first_name", "last_name", "email", "is_superuser", "permissions", "must_change_password"]
 
     must_change_password = serializers.SerializerMethodField()
+
+    def to_representation(self, user):
+        data = super().to_representation(user)
+        data["username"] = user.display_username  # without the organisation's prefix
+        return data
 
     def get_must_change_password(self, user):
         sec = getattr(user, "security", None) if hasattr(user, "security") else None

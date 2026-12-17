@@ -390,7 +390,7 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "order", "order_number", "customer_po_no", "customer_po_date", "freight_amount", "freight_tax",
             "tcs_rate", "tcs_amount", "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no",
             "distance_km", "lr_no", "lr_date", "removal_at", "packages", "packages_manual", "packing_note",
-            "gross_weight_kg", "remarks", "order_warnings",
+            "gross_weight_kg", "doc_through", "remarks", "order_warnings",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
@@ -584,7 +584,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
             "against_invoice", "against_invoice_number", "reason", "reason_display", "gst_reason", "gst_reason_display",
             "customer_ref_no", "customer_ref_date", "location", "remarks",
-            "vehicle_no", "driver_name", "transporter_name", "packages", "packing_note",
+            "vehicle_no", "driver_name", "transporter_name", "packages", "packing_note", "doc_through",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
             "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]

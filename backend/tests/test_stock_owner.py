@@ -157,6 +157,22 @@ class StockOwnerTests(test_jobwork_invoice.JobWorkInvoiceTests):
         self.assertEqual(self.client.post(f"/api/inventory/item-merges/{m['id']}/cancel/", {"reason": "undo"}, format="json").status_code, 200)
         self.assertEqual((self._balance(None), self._balance(other)), (D("10"), D("60")))
 
+    def test_doc_through_on_bills_and_notes(self):
+        """CMC's Doc. Through (BILLMAS.DOCU_T) on bills and debit / credit notes: kept, printed, carried to the next one."""
+        self.assertEqual(self.client.get("/api/sales/invoices/last-doc-through/").data, {"doc_through": ""})
+        self.assertEqual(self.client.get("/api/sales/notes/last-doc-through/").data, {"doc_through": ""})
+        self._two_challans()
+        inv = self._invoice("100")
+        res = self.client.patch(f"/api/sales/invoices/{inv['id']}/", {"doc_through": "SBI BAWAL"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["doc_through"], "SBI BAWAL")
+        self.assertEqual(self.client.get("/api/sales/invoices/last-doc-through/").data, {"doc_through": "SBI BAWAL"})
+        self.assertEqual(self.client.post(f"/api/sales/invoices/{inv['id']}/post/").status_code, 200)
+        from apps.sales import pdf
+        from apps.sales.models import SalesInvoice
+
+        self.assertIn(b"%PDF", pdf.render(SalesInvoice.objects.get(pk=inv["id"]))[:8])
+
     def test_vendor_code_is_kept_as_posted(self):
         """CMC keeps our vendor code on the bill (V_CODE): a later change in the customer master does not change it."""
         from apps.sales.models import SalesInvoice

@@ -545,7 +545,7 @@ class NrgpChallanSerializer(CompanyScopedSerializer):
     class Meta:
         model = NrgpChallan
         fields = ["id", "series", "number", "date", "party", "party_code", "party_name", "party_gstin", "consignee", "invoice",
-                  "invoice_number", "reason", "reason_display", "vehicle_no", "driver_name", "packages", "removal_at", "gst_rate",
+                  "invoice_number", "reason", "reason_display", "vehicle_no", "driver_name", "packages", "removal_at", "doc_through", "gst_rate",
                   "value", "cgst_amount", "sgst_amount", "igst_amount", "total_with_tax", "remarks", "status", "status_display",
                   "posted_at", "cancel_reason", "total_qty", "eway_bill_limit", "vendor_code", "created_at", "lines"]
         read_only_fields = ["number", "value", "cgst_amount", "sgst_amount", "igst_amount", "status", "posted_at", "cancel_reason",

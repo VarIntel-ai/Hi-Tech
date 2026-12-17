@@ -3,6 +3,8 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
 
 from . import audit
 from .context import get_companies, get_company
@@ -69,6 +71,17 @@ def _has_company(model):
     # Only a model's own company column counts. A reverse relation also called "company" (State, which companies point
     # at) must not, or every state choice would be limited to the company's own state.
     return any(f.name == "company" and f.concrete for f in model._meta.get_fields())
+
+
+class LastDocThroughMixin:
+    """CMC carries "Doc. Through" (DOCU_T) from the last document into the next one: GET .../last-doc-through/ gives the
+    value of the unit's latest document of this kind (blank too, once someone clears it), for a new document to start with."""
+
+    @action(detail=False, url_path="last-doc-through")
+    def last_doc_through(self, request):
+        model = self.get_queryset().model
+        last = model.objects.filter(company=self.get_company()).order_by("-id").values_list("doc_through", flat=True).first()
+        return Response({"doc_through": last or ""})
 
 
 class CompanyScopedViewSet(viewsets.ModelViewSet):

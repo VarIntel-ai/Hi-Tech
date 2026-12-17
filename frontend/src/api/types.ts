@@ -567,6 +567,8 @@ export interface SalesInvoice extends TaxDocument {
   /** Packages typed by hand rather than added up from the lines' boxes. */
   packages_manual?: boolean
   packing_note?: string
+  /** Documents through (CMC DOCU_T), carried from the last bill on a new one. */
+  doc_through?: string
   /** Orders past their validity date (a warning; CMC bills anyway). */
   order_warnings?: string[]
   gross_weight_kg: Decimal
@@ -633,6 +635,7 @@ export interface SalesNote extends TaxDocument {
   transporter_name?: string
   packages?: number
   packing_note?: string
+  doc_through?: string
 }
 
 export interface OrderLine {

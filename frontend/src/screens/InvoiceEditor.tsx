@@ -1,4 +1,5 @@
 import { ShareMenu } from '../components/ShareMenu'
+import { DocThroughField } from '../components/DocThrough'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiInboxArchiveLine, RiPrinterLine,
   RiQrCodeLine, RiReceiptLine, RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiStickyNoteLine, RiTimeLine,
@@ -619,7 +620,7 @@ export function InvoiceEditor() {
           )}
           <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={computed}
             party={form.party} date={form.date} showCustomerCode showBoxes />
-          <PackingRow form={form} editable={editable} set={set} />
+          <PackingRow form={form} editable={editable} set={set} isNew={isNew} />
         </Card>
 
         {form.job_work && (invoice.data || editable) && (
@@ -1055,7 +1056,7 @@ export function Totals({ t }: { t?: TotalsData }) {
 }
 
 /** Packing note and total packages under the lines: packages add up the lines' boxes unless typed. */
-function PackingRow({ form, editable, set }: { form: Form; editable: boolean; set: (patch: Partial<Form>) => void }) {
+function PackingRow({ form, editable, set, isNew }: { form: Form; editable: boolean; set: (patch: Partial<Form>) => void; isNew: boolean }) {
   const fromLines = form.lines.reduce((s, l) => s + (l.item ? Number(l.packets || 0) : 0), 0)
   const manual = Boolean(form.packages_manual) || (!fromLines && Number(form.packages) > 0)
   const shown = manual ? form.packages ?? 0 : fromLines
@@ -1071,6 +1072,7 @@ function PackingRow({ form, editable, set }: { form: Form; editable: boolean; se
       <Field label="Packing" hint="Printed with the packages, e.g. 13 BIN">
         <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
       </Field>
+      <DocThroughField base="/sales/invoices" isNew={isNew} kind="bill" value={form.doc_through} onChange={(v) => set({ doc_through: v })} />
     </FormGrid>
   )
 }

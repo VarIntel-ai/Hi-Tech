@@ -13,7 +13,7 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
+from apps.core.base import CompanyScopedViewSet, LastDocThroughMixin
 from apps.core.context import get_companies, get_company
 from apps.core.grid import CHOICE, DATE, NUMBER, Col, auto_col
 from apps.core.models import State
@@ -259,7 +259,7 @@ class TransportInput(serializers.ModelSerializer):
         return digits[-10:] if len(digits) > 10 and digits.startswith("91") else digits
 
 
-class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+class SalesInvoiceViewSet(LastDocThroughMixin, DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesInvoice.objects.select_related(
         "party", "series", "location", "place_of_supply", "order", "einvoice"
     ).prefetch_related("lines__item", "eway_bills")
@@ -345,7 +345,7 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         return Response(preview_totals(self.get_company(), request.data))
 
 
-class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+class SalesNoteViewSet(LastDocThroughMixin, DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesNote.objects.select_related(
         "party", "series", "place_of_supply", "against_invoice", "einvoice"
     ).prefetch_related("lines__item")

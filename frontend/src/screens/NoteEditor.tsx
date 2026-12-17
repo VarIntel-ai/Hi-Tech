@@ -1,4 +1,5 @@
 import { ShareMenu } from '../components/ShareMenu'
+import { DocThroughField } from '../components/DocThrough'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiTruckLine, RiUser3Line,
@@ -58,7 +59,7 @@ function NoteForm() {
   const { can } = useSession()
   // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
   const [params] = useSearchParams()
-  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null, vehicle_no: '', driver_name: '', transporter_name: '', packages: 0, packing_note: '' })
+  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null, vehicle_no: '', driver_name: '', transporter_name: '', packages: 0, packing_note: '', doc_through: '' })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -219,6 +220,8 @@ function NoteForm() {
               <Field label="Packing" error={fieldError(err, 'packing_note')} hint="As printed, e.g. 1 TROLLY">
                 <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
               </Field>
+              <DocThroughField base="/sales/notes" isNew={isNew} kind="note" value={form.doc_through} error={fieldError(err, 'doc_through')}
+                onChange={(v) => set({ doc_through: v })} />
             </FormGrid>
           </Card>
         </fieldset>

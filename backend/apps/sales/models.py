@@ -148,6 +148,7 @@ class TaxDocument(models.Model):
     number = models.CharField(max_length=16, blank=True, help_text="Allocated when the document is posted")
     date = models.DateField()
     status = models.CharField(max_length=1, choices=DocStatus.choices, default=DocStatus.DRAFT)
+    doc_through = models.CharField(max_length=100, blank=True, help_text="Documents through, as typed (legacy DOCU_T); a new document starts with the last one's value")
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT)
     # Buyer details as printed, frozen at posting time.
     bill_name = models.CharField(max_length=200, blank=True)

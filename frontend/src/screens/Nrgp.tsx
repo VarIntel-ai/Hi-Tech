@@ -8,6 +8,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { NumberSeries, Party } from '../api/types'
 import { useSession } from '../auth/session'
+import { DocThroughField } from '../components/DocThrough'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { Lookup } from '../components/Lookup'
 import { ProcessChain } from '../components/ProcessChain'
@@ -41,7 +42,7 @@ interface NrgpLine {
 interface Nrgp {
   id: number; series: number | null; number: string; date: string; party: number | null; party_code: string; party_name: string
   party_gstin: string; consignee: number | null; invoice: number | null; invoice_number: string; reason: string; reason_display: string
-  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; vendor_code?: string; created_at?: string; gst_rate: string; value: string
+  vehicle_no: string; driver_name: string; packages: number; removal_at: string | null; vendor_code?: string; created_at?: string; doc_through?: string; gst_rate: string; value: string
   cgst_amount: string; sgst_amount: string; igst_amount: string; total_with_tax: string; remarks: string; status: string
   status_display: string; cancel_reason: string; total_qty: string; eway_bill_limit: number; lines: NrgpLine[]
 }
@@ -208,7 +209,7 @@ export function NrgpEditor() {
   const body = () => ({
     series: seriesId, date: form.date, party: form.party, consignee: form.consignee || null, invoice: form.invoice || null, reason: form.reason,
     vehicle_no: form.vehicle_no, driver_name: form.driver_name, packages: form.packages || 0, removal_at: form.removal_at || null,
-    gst_rate: form.gst_rate || '0', remarks: form.remarks,
+    doc_through: form.doc_through ?? '', gst_rate: form.gst_rate || '0', remarks: form.remarks,
     lines: lines.map((l) => ({ receipt_line: l.receipt_line, qty: l.qty || '0', rate: l.rate || '0', gst_rate: l.gst_rate === '' || l.gst_rate == null ? null : l.gst_rate })),
   })
   const error = save.error ?? act.error ?? remove.error ?? doc.error
@@ -258,6 +259,8 @@ export function NrgpEditor() {
             <Field label="Vehicle no."><TextInput value={form.vehicle_no ?? ''} onChange={(v) => set({ vehicle_no: v.toUpperCase() })} maxLength={15} /></Field>
             <Field label="Driver"><TextInput value={form.driver_name ?? ''} onChange={(v) => set({ driver_name: v })} maxLength={60} /></Field>
             <Field label="Packages"><TextInput inputMode="numeric" value={String(form.packages ?? 0)} onChange={(v) => set({ packages: Number(v.replace(/\D/g, '')) || 0 })} /></Field>
+            <DocThroughField base={BASE} isNew={isNew} kind="NRGP" value={form.doc_through} error={err('doc_through')}
+              onChange={(v) => set({ doc_through: v })} />
             <Field label="Removal" hint="Empty: the time it is posted">
               <TextInput type="datetime-local" value={form.removal_at ? form.removal_at.slice(0, 16) : ''} onChange={(v) => set({ removal_at: v || null })} />
             </Field>
@@ -408,6 +411,7 @@ function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
           <div><b>Vendor code:</b> {n.vendor_code || '—'}</div>
           <div><b>Prepared:</b> {n.created_at ? dateTime(n.created_at) : '—'}</div>
           <div><b>Removal:</b> {n.removal_at ? dateTime(n.removal_at) : '—'}</div>
+          {n.doc_through && <div><b>Doc. through:</b> {n.doc_through}</div>}
         </div>
       </div>
       <table className="mt-2 w-full border-collapse text-[10pt]">

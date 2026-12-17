@@ -15,7 +15,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
+from apps.core.base import CompanyScopedViewSet, LastDocThroughMixin
 from apps.core.grid import BOOL, CHOICE, DATE, DATETIME, NUMBER, Col
 from apps.core.context import get_companies
 from apps.core.permissions import require_perm
@@ -370,7 +370,7 @@ def job_work_stock_register(request):
     return Response({"from": start, "to": end, "rows": rows})
 
 
-class NrgpChallanViewSet(CompanyScopedViewSet):
+class NrgpChallanViewSet(LastDocThroughMixin, CompanyScopedViewSet):
     """NRGP challan (legacy Non Returnable Gate Pass, series NG, S5050): the customer's bins and rework / rejected
     parts going back against their job work challans."""
 

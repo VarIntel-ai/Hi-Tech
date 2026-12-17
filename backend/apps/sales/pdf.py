@@ -246,7 +246,9 @@ def _page(doc, copy, is_invoice):
             + f"<br/><b>LR no.:</b> {doc.lr_no or '-'}  "
             f"<b>Packages:</b> {doc.packages or '-'}"
             + (f" ({doc.packing_note})" if doc.packing_note else "")
-            + f"  <b>Gross weight:</b> {weight}<br/>"
+            + f"  <b>Gross weight:</b> {weight}"
+            + (f"  <b>Doc. through:</b> {doc.doc_through}" if doc.doc_through else "")
+            + "<br/>"
             f"<b>Date & time of preparation:</b> {prepared.strftime('%d-%m-%Y %I:%M %p') if prepared else '-'}  "
             f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
             + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f" dt. {ewb_date:%d-%m-%Y}" if ewb_date else "")
@@ -303,12 +305,13 @@ def signatory_text(company):
 def _note_transport(doc):
     """The transport block of a debit/credit note: how returned goods came back (CMC BILLMAS_DC VEH_NO, D_NAME,
     TRANSPORT, T_CASE, PACKING). Empty when none of it was filled."""
-    if not (doc.vehicle_no or doc.driver_name or doc.transporter_name or doc.packages or doc.packing_note):
+    if not (doc.vehicle_no or doc.driver_name or doc.transporter_name or doc.packages or doc.packing_note or doc.doc_through):
         return ""
     return (
         f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
         + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
         + f"<br/><b>Packages:</b> {doc.packages or '-'}" + (f" ({doc.packing_note})" if doc.packing_note else "")
+        + (f"  <b>Doc. through:</b> {doc.doc_through}" if doc.doc_through else "")
     )
 
 

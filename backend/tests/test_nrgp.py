@@ -91,6 +91,37 @@ class NrgpTests(TestCase):
         self.assertEqual(NrgpChallan.objects.get(pk=nid).vendor_code, "V-OLD")
         self.assertEqual(self.client.get(f"/api/gate/nrgp/{nid}/").data["vendor_code"], "V-OLD")
 
+    def test_doc_through_is_kept_and_carried_to_the_next_nrgp(self):
+        """CMC's Doc. Through (DOCU_T): typed on the challan, kept, and offered to the next one (blank too, once cleared)."""
+        self.assertEqual(self.client.get("/api/gate/nrgp/last-doc-through/").data, {"doc_through": ""})
+        first = self._nrgp(qty="100", doc_through="24").data
+        self.assertEqual(first["doc_through"], "24")
+        self.assertEqual(self.client.get("/api/gate/nrgp/last-doc-through/").data, {"doc_through": "24"})
+        self._nrgp(qty="100", doc_through="")
+        self.assertEqual(self.client.get("/api/gate/nrgp/last-doc-through/").data, {"doc_through": ""})
+        res = self.client.patch(f"/api/gate/nrgp/{first['id']}/", {"doc_through": "BY HAND"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["doc_through"], "BY HAND")
+
+    def test_cmc_doc_through_loads_onto_challans_in_the_app(self):
+        import os
+        import tempfile
+
+        from django.core.management import call_command
+
+        from apps.gate.models import NrgpChallan
+
+        nid = self._nrgp(qty="100").data["id"]
+        self.assertEqual(self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json").status_code, 200)
+        series, _fy, cc = NrgpChallan.objects.get(pk=nid).number.split("/")
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "doc_through.tsv"), "w") as fh:
+                fh.write("SR_CODE\tCC_NO\tT_DATE\tDOCU_T\n")
+                fh.write(f"{series}\t{int(cc)}\t2026-06-16\t42\n{series}\t9999\t2026-06-16\t18\n")
+            call_command("load_cmc_doc_through", dir=folder, company=self.company.code, stdout=open(os.devnull, "w"))
+            call_command("load_cmc_doc_through", dir=folder, company=self.company.code, stdout=open(os.devnull, "w"))
+        self.assertEqual(NrgpChallan.objects.get(pk=nid).doc_through, "42")
+
     def test_nrgp_of_a_part_kept_without_stock_moves_nothing(self):
         from apps.inventory.models import StockMovement
 

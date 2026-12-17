@@ -8,9 +8,13 @@ copied line by line (CMC ledger -> app ledger as in _cmc.Ledgers), so every ledg
   (NPB.BILL_NO: CJ/25-26/10437; AG bills print as B2/26-27/01205), else by CJ/25-26/<CC_NO>. A bill the app does not
   have yet (AG while the sales load is pending) is skipped and counted under "waiting for the sales bill"; run this
   command again after the sales load. A bill that already has a voucher (posted by the app) is left alone.
-- Credit / debit notes (02 credit note, D2 purchase debit note, D3 debit note): a Credit note / Debit note voucher,
-  linked to the app's SalesNote / PurchaseReturn of that number if there is one (left alone if that one has a
-  voucher), else kept as a CMC voucher (source cmc.VMAS / VMID).
+- Credit / debit notes (02 credit note, D2 / D3 debit note): a Credit note / Debit note voucher. It is the voucher of
+  the SalesNote the sales load made from that CMC note (found through dcnotes.tsv and its remarks
+  "Loaded from CMC (BILLMAS_DC n)") and takes that note's number (H2/26-27/00085, as the IRP has it); else of the
+  app's SalesNote / PurchaseReturn numbered 02/26-27/85; else it is kept as a CMC voucher (source cmc.VMAS / VMID).
+  A note that already has a voucher is left alone. The voucher has CMC's lines, not the note's: CMC's 02/26-27/85
+  credits the party 23,213.74 (its header) but has one line of 13,028.56 with no ledger (left out, see below), so
+  its sales and GST are the loaded note's 10,185.18 and 13,028.56 goes to CMCDIFF; the party keeps CMC's balance.
 - Bank and journal vouchers (B2, JV, any other series): a posted journal voucher (AccountVoucher, series B2 / ...
   monthly or daily like CMC, kind Journal because in this unit's books they carry no bank ledger: CMC pushed them
   from Unit-1 as party against EL) with one line per VDATA row, and its ledger voucher (Receipt / Payment for
@@ -33,6 +37,8 @@ Reads from --dir (tab-separated, header row; C(x) = text with CR/LF/TAB replaced
              C(CHQ_NO), D(CHQ_DT), C(UTR_NO)
       FROM VMAS WHERE COMP_CD='EM' ORDER BY VMID
   npb.tsv     (optional here; see load_cmc_open_items) for the printed sales bill numbers
+  dcnotes.tsv BILLID SR_CODE CC_NO T_DATE   (optional; the CMC note each loaded SalesNote came from)
+      SELECT BILLID, SR_CODE, CC_NO, D(T_DATE) FROM BILLMAS_DC ORDER BY BILLID
   vdata.tsv   ID VMID AC_CODE AMOUNT NARR      (AMOUNT: + debit, - credit)
       SELECT v.ID, v.VMID, ISNULL(v.AC_CODE,''), ISNULL(v.AMOUNT,0), LEFT(C(v.NARR),200)
       FROM VDATA v JOIN VMAS m ON m.VMID=v.VMID AND m.COMP_CD='EM' ORDER BY v.VMID, v.ID
@@ -52,7 +58,7 @@ from apps.purchase.models import PurchaseBill, PurchaseReturn
 from apps.sales.models import SalesInvoice, SalesNote
 
 from ._cmc import (
-    VMAS_SOURCE, ZERO, Ledgers, Years, bump_after, cmc_number, cmc_series, company_from, dec, diff_ledger, day, num,
+    VMAS_SOURCE, ZERO, Ledgers, SalesNotes, Years, bump_after, cmc_number, cmc_series, company_from, dec, diff_ledger, day, num,
     read, report, series_modes, text,
 )
 
@@ -107,6 +113,7 @@ class Command(BaseCommand):
         # The number CMC printed on each sales bill (AG prints B2/26-27/01205, one AG bill 02/2025-26/876).
         printed = {text(r[1]): text(r[5]) for r in read(folder, "npb.tsv", required=False) if num(r[1])}
         sales_notes = {n.number: n for n in SalesNote.objects.filter(company=company).exclude(number="").only("pk", "number", "voucher_id")}
+        loaded_notes = SalesNotes(company, folder, years)
         returns = {r.number: r for r in PurchaseReturn.objects.filter(company=company).exclude(number="").only("pk", "number", "voucher_id")}
         existing = set(Voucher.objects.filter(company=company).values_list("number", "voucher_type"))
         posted_bills = {int(r.split(";", 1)[0].split()[2]) for r in PurchaseBill.objects.filter(
@@ -167,7 +174,11 @@ class Command(BaseCommand):
                 number = inv.number  # AG bills print as B2/26-27/01205 (NPB.BILL_NO), not AG/26-27/1205
             elif sr in NOTES:
                 vtype = NOTES[sr]
-                doc = (sales_notes if sr != "D2" else returns).get(number)
+                doc = loaded_notes.get(sr, num(cc_no), when)
+                if doc is not None:
+                    number = doc.number
+                else:
+                    doc = sales_notes.get(number) or (returns.get(number) if sr == "D2" else None)
                 if (number, vtype) in existing or (doc is not None and doc.voucher_id):
                     stats["notes already booked"] += 1
                     continue

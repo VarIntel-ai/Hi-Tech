@@ -111,6 +111,9 @@ if env("POSTGRES_HOST"):
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 
+# One app, many organisations: each query goes to its organisation's database (apps/core/routing.py).
+DATABASE_ROUTERS = ["apps.core.routing.DatabaseRouter"]
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},

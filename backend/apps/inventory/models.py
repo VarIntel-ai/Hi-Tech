@@ -8,9 +8,10 @@ from django.db import models
 from django.db.models import F, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgStamped
 
 
-class StockMovement(models.Model):
+class StockMovement(OrgStamped):
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="stock_movements")
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="stock_movements")
@@ -77,7 +78,7 @@ class StockDocStatus(models.TextChoices):
     CANCELLED = "X", "Cancelled"
 
 
-class StockIssue(models.Model):
+class StockIssue(OrgStamped):
     """Non-returnable issue (legacy "Non Returnable Issue" / NRGP): material that leaves stock for good
     without a sale, e.g. scrap handed over, samples, consumables given out."""
 
@@ -116,7 +117,7 @@ class StockIssue(models.Model):
         return f"Non-returnable issue {self.number}"
 
 
-class StockIssueLine(models.Model):
+class StockIssueLine(OrgStamped):
     issue = models.ForeignKey(StockIssue, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -130,7 +131,7 @@ class StockIssueLine(models.Model):
         constraints = [models.CheckConstraint(condition=models.Q(qty__gt=0), name="stockissueline_qty_positive")]
 
 
-class ItemMerge(models.Model):
+class ItemMerge(OrgStamped):
     """Item merging (legacy "Item Merging"): move stock from one item code to another,
     e.g. when the same part was opened twice under two codes."""
 
@@ -166,7 +167,7 @@ class ItemMerge(models.Model):
         return f"Item merging {self.number}"
 
 
-class ReturnableIssue(models.Model):
+class ReturnableIssue(OrgStamped):
     """Returnable issue / RGP out (legacy MIMAS / MIDATA, series A0): our goods or a customer's parts sent to a supplier
     to be worked on and brought back, e.g. parts to Dakshika for sandblasting, a motor out for rewinding. It travels
     with a delivery challan carrying the value and GST of each line (CMC: tax = round(value x rate / 100, 2) per
@@ -211,7 +212,7 @@ class ReturnableIssue(models.Model):
         return f"Returnable issue {self.number}"
 
 
-class ReturnableIssueLine(models.Model):
+class ReturnableIssueLine(OrgStamped):
     issue = models.ForeignKey(ReturnableIssue, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")

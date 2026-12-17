@@ -10,9 +10,10 @@ from django.db import models
 from django.utils import timezone
 
 from apps.core.models import Company
+from apps.core.tenancy import OrgStamped
 
 
-class EInvoice(models.Model):
+class EInvoice(OrgStamped):
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
         GENERATED = "GENERATED", "Generated"
@@ -69,7 +70,7 @@ class EInvoice(models.Model):
         return bool(self.ewb_no) and self.ewb_cancelled_at is None
 
 
-class EwayBill(models.Model):
+class EwayBill(OrgStamped):
     """An e-way bill made directly on the e-way bill system, without an IRN: job work invoices
     (all lines are services), delivery challans, goods sent for job work and so on."""
 
@@ -161,7 +162,7 @@ class EwayBill(models.Model):
         return self.ewb_no or f"Draft #{self.pk}"
 
 
-class EwayBillLine(models.Model):
+class EwayBillLine(OrgStamped):
     ewb = models.ForeignKey(EwayBill, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField(default=1)
     item = models.ForeignKey("masters.Item", null=True, blank=True, on_delete=models.PROTECT, related_name="+")

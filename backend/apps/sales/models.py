@@ -12,6 +12,7 @@ from django.db import models
 from django.db.models import Q, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries, State
+from apps.core.tenancy import OrgStamped
 
 
 class DocStatus(models.TextChoices):
@@ -30,7 +31,7 @@ class InvoiceType(models.TextChoices):
     DEEMED_EXPORT = "DEXP", "Deemed export"
 
 
-class CustomerOrder(models.Model):
+class CustomerOrder(OrgStamped):
     class Status(models.TextChoices):
         OPEN = "O", "Open"
         CLOSED = "C", "Closed"
@@ -79,7 +80,7 @@ class CustomerOrder(models.Model):
         return bool(self.valid_upto and when and when > self.valid_upto)
 
 
-class CustomerOrderRevision(models.Model):
+class CustomerOrderRevision(OrgStamped):
     """One amendment of a customer order: what it looked like before, and what changed."""
 
     order = models.ForeignKey(CustomerOrder, on_delete=models.CASCADE, related_name="revisions")
@@ -99,7 +100,7 @@ class CustomerOrderRevision(models.Model):
         return f"{self.order.number} rev {self.revision_no}"
 
 
-class CustomerOrderLine(models.Model):
+class CustomerOrderLine(OrgStamped):
     """One item on a customer order. qty 0 means an open order: no quantity limit (legacy PO_QTY = 0)."""
 
     order = models.ForeignKey(CustomerOrder, on_delete=models.CASCADE, related_name="lines")
@@ -139,7 +140,7 @@ class CustomerOrderLine(models.Model):
         return self.qty == 0
 
 
-class TaxDocument(models.Model):
+class TaxDocument(OrgStamped):
     """Fields shared by invoices and debit/credit notes."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -186,7 +187,7 @@ class TaxDocument(models.Model):
         return self.cgst_amount + self.sgst_amount + self.igst_amount + self.cess_amount
 
 
-class TaxLine(models.Model):
+class TaxLine(OrgStamped):
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     description = models.CharField(max_length=300, blank=True)
@@ -368,7 +369,7 @@ class SalesInvoiceLine(TaxLine):
     challan_picks = models.JSONField(default=list, blank=True)
 
 
-class JobWorkReturn(models.Model):
+class JobWorkReturn(OrgStamped):
     """Which customer challan (job work receipt line) the parts on a job work invoice line came in on.
 
     Filled oldest challan first when the invoice is saved; printed as the invoice's

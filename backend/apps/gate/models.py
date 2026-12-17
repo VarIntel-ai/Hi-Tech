@@ -17,13 +17,14 @@ from django.core.validators import MinValueValidator
 from django.db import models
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgStamped
 
 
 # Invoice value at which a gate entry needs an e-way bill number or a "no e-way bill" reason (old CMC rule, S3002).
 EWAY_BILL_LIMIT = 50000
 
 
-class GateEntry(models.Model):
+class GateEntry(OrgStamped):
     class EntryType(models.TextChoices):
         PURCHASE = "PUR", "Purchase"
         RETURNABLE = "RET", "Returnable receipt"
@@ -117,7 +118,7 @@ class GateEntry(models.Model):
         return f"Gate entry {self.number}"
 
 
-class GateEntryLine(models.Model):
+class GateEntryLine(OrgStamped):
     gate_entry = models.ForeignKey(GateEntry, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -142,7 +143,7 @@ class GateEntryLine(models.Model):
         ordering = ["line_no"]
 
 
-class JobWorkReceipt(models.Model):
+class JobWorkReceipt(OrgStamped):
     class Status(models.TextChoices):
         DRAFT = "D", "Awaiting authorisation"
         AUTHORISED = "A", "Authorised"
@@ -194,7 +195,7 @@ class JobWorkReceipt(models.Model):
         return f"Job work receipt {self.number}"
 
 
-class JobWorkReceiptLine(models.Model):
+class JobWorkReceiptLine(OrgStamped):
     class ReceiveType(models.TextChoices):
         NORMAL = "N", "Normal"
         REWORK = "R", "Rework"
@@ -226,7 +227,7 @@ class JobWorkReceiptLine(models.Model):
         ordering = ["line_no"]
 
 
-class GateCopy(models.Model):
+class GateCopy(OrgStamped):
     """A scanned copy or photo of a challan or bill (PDF, JPG or PNG).
 
     Uploads wait in the company's photo tray (entry empty) until someone attaches them to a gate entry; once attached a
@@ -252,7 +253,7 @@ class GateCopy(models.Model):
         return self.name
 
 
-class NrgpChallan(models.Model):
+class NrgpChallan(OrgStamped):
     """NRGP challan (legacy "Non Returnable Gate Pass", series NG, S5050): the customer's own goods going back
     without a bill, mostly empty bins and rework / rejected parts. Each line knocks a quantity off one job work
     receipt line, like a job work invoice does, so the pending challan balance falls. Most go out on the same
@@ -320,7 +321,7 @@ class NrgpChallan(models.Model):
         return self.value + self.cgst_amount + self.sgst_amount + self.igst_amount
 
 
-class NrgpLine(models.Model):
+class NrgpLine(OrgStamped):
     """One part going back. GST is worked out per line, as CMC does (GPDATA SED_AMT / SHE_AMT / BED_AMT): each part
     at its own rate, so one challan can carry 12% and 18% lines.
 

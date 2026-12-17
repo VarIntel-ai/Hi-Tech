@@ -16,11 +16,12 @@ from django.db import models
 
 from apps.core.models import Company, State
 from apps.core.validators import validate_gstin, validate_ifsc, validate_pan, validate_pincode
+from apps.core.tenancy import OrgStamped
 
 GST_RATES = [Decimal(x) for x in ("0", "0.1", "0.25", "1.5", "3", "5", "6", "12", "18", "28", "40")]
 
 
-class CompanyModel(models.Model):
+class CompanyModel(OrgStamped):
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -109,7 +110,7 @@ class HsnCatalog(models.Model):
         return self.code.startswith("99")
 
 
-class HsnRate(models.Model):
+class HsnRate(OrgStamped):
     hsn = models.ForeignKey(Hsn, on_delete=models.CASCADE, related_name="rates")
     effective_from = models.DateField()
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2)

@@ -52,6 +52,9 @@ def working_for(org):
     """Hold the organisation's shared lock for the enclosed work; yields the organisation as it is now (re-read if
     it moved). Raises Moving if a move holds or waits for the lock."""
     conn = connections["default"]
+    if conn.vendor != "postgresql":  # development on SQLite: one process, and moving needs Postgres anyway
+        yield org
+        return
     conn.ensure_connection()
     with conn.cursor() as c:
         c.execute("SELECT pg_try_advisory_lock_shared(%s, %s)", [SPACE, org.pk])
@@ -79,6 +82,8 @@ def working_for(org):
 def moving(org, wait):
     """Hold the organisation's exclusive lock (a move): waits up to `wait` seconds for running work to finish."""
     conn = connections["default"]
+    if conn.vendor != "postgresql":
+        raise Moving("moving an organisation needs PostgreSQL")
     conn.ensure_connection()
     with conn.cursor() as c:
         c.execute("SELECT set_config('lock_timeout', %s, false)", [f"{max(int(wait), 1)}s"])
@@ -100,6 +105,9 @@ def working_for_all():
     """For a change made at the platform addresses (Django admin), which may touch any organisation's rows: holds
     every organisation's shared lock, so none is being moved meanwhile. Raises Moving if one is."""
     conn = connections["default"]
+    if conn.vendor != "postgresql":
+        yield
+        return
     conn.ensure_connection()
     with conn.cursor() as c:
         c.execute("SELECT id FROM core_organisation ORDER BY id")

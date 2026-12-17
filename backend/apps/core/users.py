@@ -234,9 +234,9 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 raise ValidationError({"password": "Use 'Reset password' to change a password."})
             if target.is_superuser and not request.user.is_superuser:
                 raise PermissionDenied("Only a super administrator can change a super administrator.")
-            from .usernames import is_platform_admin
+            from .usernames import is_platform_account, is_platform_admin
 
-            if is_platform_admin(target) and not is_platform_admin(request.user):
+            if is_platform_account(target) and not is_platform_admin(request.user):
                 raise PermissionDenied("Only Varintel can change a Varintel platform admin's login.")
             if target.pk == request.user.pk and (attrs.get("is_active") is False or
                                                  any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits",
@@ -412,9 +412,9 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
         user = self.get_object()
         if user.is_superuser and not request.user.is_superuser:
             raise PermissionDenied("Only a super administrator can reset a super administrator's password.")
-        from .usernames import is_platform_admin
+        from .usernames import is_platform_account, is_platform_admin
 
-        if is_platform_admin(user) and not is_platform_admin(request.user):
+        if is_platform_account(user) and not is_platform_admin(request.user):
             raise PermissionDenied("Only Varintel can reset a Varintel platform admin's password.")
         if user.pk == request.user.pk:
             raise ValidationError("Change your own password from your name at the bottom left.")

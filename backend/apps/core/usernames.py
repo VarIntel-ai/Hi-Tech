@@ -57,6 +57,13 @@ def platform_admins():
     return {n.strip().lower() for n in os.environ.get("PLATFORM_ADMINS", "").split(",") if n.strip()}
 
 
+def is_platform_account(user):
+    """Varintel's platform account (a superuser named in PLATFORM_ADMINS), switched on or not: only a platform admin
+    may change it (a client's administrator could otherwise take it over and switch it back on)."""
+    return bool(user is not None and getattr(user, "is_superuser", False)
+                and (getattr(user, "username", "") or "").lower() in platform_admins())
+
+
 def is_platform_admin(user):
     """A Varintel platform admin may work in every organisation and at the platform addresses. It takes both: being
     a superuser and being named in PLATFORM_ADMINS. Any other superuser is an administrator of its own organisation

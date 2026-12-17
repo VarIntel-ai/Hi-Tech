@@ -146,6 +146,7 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
     shared_people = {User._meta.db_table, User.groups.through._meta.db_table,
                      User.user_permissions.through._meta.db_table, Token._meta.db_table}
     counts = {}
+    outsiders = {}  # user id -> columns naming them, of people who would not move with the organisation
     src = connections[src_alias]
     dst = connections[dst_alias]
     # Every table read from one snapshot of the source, so the copy is consistent even if something writes there.
@@ -198,10 +199,10 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                                 continue
                             if kind == "user":
                                 if row[i] not in users:
-                                    if not nullable:
-                                        raise MoveError(f"{table}.{column} points at user {row[i]}, who is not in "
-                                                        "this organisation (a platform admin?).")
-                                    row[i] = None  # done by a platform admin, who is not moved
+                                    # Someone of another organisation (a platform admin) did this: moving would
+                                    # lose who it was. Refused before anything is switched or deleted.
+                                    outsiders.setdefault(row[i], set()).add(f"{table}.{column}")
+                                    continue
                             else:
                                 new = tr[kind].get(row[i])
                                 if new is None:
@@ -212,6 +213,11 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                     d.executemany(sql, rows)
                     total += len(rows)
                 counts[table] = total
+            if outsiders:
+                raise MoveError("rows name people who belong to another organisation and would not move with it, so "
+                                "who did them would be lost: " + "; ".join(
+                                    f"user {pk} in {', '.join(sorted(cols))}" for pk, cols in sorted(outsiders.items())[:5])
+                                + ". Nothing was moved.")
             if fingerprint is not None:
                 fingerprint.update(_fingerprint(s, plan(src_alias, org_id, superusers=False)[0]))
             for table, where, params in steps:  # same number of rows on both sides

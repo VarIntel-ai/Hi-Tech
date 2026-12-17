@@ -297,3 +297,11 @@ class OrganisationTests(TestCase):
             self.assertEqual(r.status_code, 403, r.content)
         varintel.refresh_from_db()
         self.assertTrue(varintel.is_active and varintel.check_password("Varintel-Pass!42"))
+        # switched off, it is still Varintel's: a client's administrator can't change it and switch it back on
+        get_user_model().objects.filter(pk=varintel.pk).update(is_active=False)
+        with mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "varintel"}):
+            r = self.client.patch(f"/api/users/{varintel.pk}/", {"is_active": True}, content_type="application/json", **auth)
+            self.assertEqual(r.status_code, 403, r.content)
+            r = self.client.post(f"/api/users/{varintel.pk}/reset-password/", {"password": "Taken-Over-Pass!99"},
+                                 content_type="application/json", **auth)
+            self.assertEqual(r.status_code, 403, r.content)

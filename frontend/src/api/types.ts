@@ -221,6 +221,16 @@ export interface Item {
   store_location_code?: string
   store_rack?: number | null
   store_rack_code?: string
+  /** Department that owns the item (CMC NITEM.D_CODE) */
+  department?: number | null
+  department_code?: string
+  is_active: boolean
+}
+
+export interface Department {
+  id: number
+  code: string
+  name: string
   is_active: boolean
 }
 
@@ -963,15 +973,25 @@ export interface MaterialReceiptLine {
   po_number?: string
   po_date?: string | null
   po_qty?: Decimal | null
+  /** 'F' = free of cost: valued at the assessable rate */
+  po_line_type?: string
+  /** Returnable receipt: the returnable issue line the goods come back against */
+  returnable_issue_line?: number | null
+  issue_number?: string
+  issue_date?: string | null
+  issue_qty?: Decimal | null
   item: number
   item_code?: string
   item_name?: string
   uom?: string
+  challan_qty?: Decimal | null
   received_qty: Decimal
   rejected_qty: Decimal
   accepted_qty?: Decimal
   billed_qty?: Decimal
   rate: Decimal
+  /** Value per unit of free-supply material (rate 0), for stock value */
+  assessable_rate?: Decimal
   value?: Decimal
   location: number | null
   location_code?: string
@@ -988,6 +1008,9 @@ export interface MaterialReceipt {
   party: number
   party_code: string
   party_name: string
+  /** N = normal purchase, R = goods back from a returnable issue */
+  receipt_type: 'N' | 'R'
+  receipt_type_display?: string
   gate_entry: number | null
   gate_entry_number: string
   challan_no: string

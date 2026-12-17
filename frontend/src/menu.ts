@@ -65,6 +65,7 @@ export const MODULES: MenuModule[] = [
           { code: 'S1002', label: 'Plant Master', path: '/masters/plants', icon: RiBuilding2Line, perm: 'masters.view_plant', keywords: 'plant factory works unit branch dispatch address gstin' },
           { code: 'S1003', label: 'Store / Location Master', path: '/masters/locations', icon: RiMapPin2Line, perm: 'masters.view_location', keywords: 'store location godown dispatch from' },
           { code: 'S1003R', label: 'Rack Master', path: '/masters/racks', icon: RiMapPin2Line, perm: 'masters.view_rack', keywords: 'rack bin shelf store location put away' },
+          { code: 'S1003D', label: 'Department Master', path: '/masters/departments', icon: RiBuilding2Line, perm: 'masters.view_department', keywords: 'department dept store purchase accounts quality dispatch' },
         ],
       },
       {
@@ -107,6 +108,14 @@ export const MODULES: MenuModule[] = [
           { code: 'S3017', label: 'Stock Register (Job Work)', path: '/gate/job-work-stock', icon: RiArchiveStackLine, perm: 'gate.view_jobworkreceipt' },
           { code: 'S3018', label: 'Daily Stock Register', path: '/gate/daily-stock-register', icon: RiCalendarLine, perm: 'inventory.view_stockmovement' },
           { code: 'S3019', label: 'Non Returnable Issue – GST', path: '/gate/issues', icon: RiLogoutBoxRLine, perm: 'inventory.view_stockissue' },
+        ],
+      },
+      {
+        label: 'Returnable (RGP)',
+        items: [
+          { code: 'RQ', label: 'Issue Requisition', path: '/purchase/indents?f_purpose=I', icon: RiFileList3Line, perm: 'purchase.view_indent', keywords: 'requisition rq repair sandblasting issue' },
+          { code: 'A0', label: 'Returnable Issue (RGP Out)', path: '/gate/returnable-issues', icon: RiLogoutBoxRLine, perm: 'inventory.view_returnableissue', keywords: 'returnable rgp delivery challan sandblasting repair job work out a0' },
+          { code: 'A0P', label: 'Pending Returnable Goods', path: '/gate/pending-returns', icon: RiTimeLine, perm: 'inventory.view_returnableissue', keywords: 'returnable pending rgp out with supplier overdue' },
         ],
       },
       {

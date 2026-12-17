@@ -1,4 +1,4 @@
-import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
+import type { Department, Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
 import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
@@ -151,9 +151,11 @@ const items: MasterConfig<Item> = {
       hint: 'Job work receipts put this item here by default' },
     { name: 'store_rack', label: 'Rack on receipt', type: 'lookup', endpoint: '/masters/racks/', display: (r: Rack) => `${r.location_code} / ${r.code}`,
       hint: 'A rack of that store' },
+    { name: 'department', label: 'Department', type: 'lookup', endpoint: '/masters/departments/', display: (d: Department) => `${d.code} - ${d.name}`,
+      hint: 'The department that owns this item' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null },
+  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null, department: null },
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {
@@ -285,6 +287,24 @@ const plants: MasterConfig<Plant> = {
     { name: 'phone', label: 'Phone', maxLength: 20 },
   ],
   blank: { is_active: true, gstin: '', legal_name: '', address1: '', address2: '', state: null },
+}
+
+const departments: MasterConfig<Department> = {
+  title: 'Department Master',
+  code: 'S1003D',
+  endpoint: '/masters/departments/',
+  perm: 'masters.department',
+  columns: [
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 260, filter: 'text', render: (r) => r.name },
+    { key: 'active', label: 'Active', width: 90, filter: YES_NO, render: (r) => (r.is_active ? 'Yes' : 'No') },
+  ],
+  fields: [
+    { name: 'code', label: 'Code', maxLength: 10, hint: 'e.g. ST01' },
+    { name: 'name', label: 'Name', maxLength: 60, hint: 'e.g. STORE DEPARTMENT' },
+    { name: 'is_active', label: 'Active', type: 'checkbox' },
+  ],
+  blank: { is_active: true },
 }
 
 const locations: MasterConfig<Location> = {
@@ -443,6 +463,7 @@ export const HsnScreen = () => <MasterScreen config={hsn} />
 export const RateListScreen = () => <MasterScreen config={rateList} />
 export const UomScreen = () => <MasterScreen config={uoms} />
 export const LocationScreen = () => <MasterScreen config={locations} />
+export const DepartmentScreen = () => <MasterScreen config={departments} />
 export const RackScreen = () => <MasterScreen config={racks} />
 export const PlantScreen = () => <MasterScreen config={plants} />
 

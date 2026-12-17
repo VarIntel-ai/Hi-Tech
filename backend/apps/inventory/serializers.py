@@ -4,7 +4,7 @@ from rest_framework import serializers
 from apps.core.base import CompanyScopedSerializer
 from apps.core.models import DocType, FinancialYear, NumberSeries
 
-from .models import ItemMerge, StockDocStatus, StockIssue, StockIssueLine
+from .models import ItemMerge, ReturnableIssue, ReturnableIssueLine, StockDocStatus, StockIssue, StockIssueLine
 
 
 def _allocate(validated, doc_type):
@@ -147,4 +147,147 @@ class ItemMergeSerializer(CompanyScopedSerializer):
             raise serializers.ValidationError({"date": f"Keep the date within financial year {instance.financial_year.name}."})
         fy.check_date(instance.date)
         instance.save()
+        return instance
+
+
+# ---------------------------------------------------------------- returnable issue (STK-01)
+
+
+class ReturnableIssueLineSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True)
+    location_code = serializers.CharField(source="location.code", read_only=True)
+    indent_number = serializers.CharField(source="indent_line.indent.number", read_only=True, default="")
+    returned_qty = serializers.SerializerMethodField()
+    # A typed GST rate replaces the item's HSN rate; leave empty to take the HSN rate on the issue date.
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True)
+
+    class Meta:
+        model = ReturnableIssueLine
+        fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "location", "location_code", "indent_line", "indent_number",
+                  "qty", "rate", "value", "hsn_code", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount", "returned_qty", "remarks"]
+        read_only_fields = ["id", "line_no", "hsn_code", "cgst_amount", "sgst_amount", "igst_amount"]
+        extra_kwargs = {"value": {"required": False}, "rate": {"required": False}}
+
+    def get_returned_qty(self, obj):
+        return str(obj.returned_qty()) if obj.pk else "0"
+
+    def validate_qty(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+
+class ReturnableIssueSerializer(CompanyScopedSerializer):
+    lines = ReturnableIssueLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    department_name = serializers.CharField(source="department.name", read_only=True, default="")
+    out_location_code = serializers.CharField(source="out_location.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    total_qty = serializers.SerializerMethodField()
+    return_status = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ReturnableIssue
+        fields = ["id", "series", "number", "date", "party", "party_code", "party_name", "department", "department_name",
+                  "out_location", "out_location_code", "vehicle_no", "expected_return_date", "purpose", "remarks",
+                  "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "grand_total", "status", "status_display",
+                  "posted_at", "cancel_reason", "total_qty", "return_status", "lines"]
+        read_only_fields = ["number", "status", "posted_at", "cancel_reason", "taxable_value", "cgst_amount", "sgst_amount",
+                            "igst_amount", "grand_total"]
+        extra_kwargs = {"out_location": {"required": False}}
+
+    def get_total_qty(self, obj):
+        return str(sum((l.qty for l in obj.lines.all()), start=0))
+
+    def get_return_status(self, obj):
+        """Not back / partly back / all back, for posted issues."""
+        if obj.status != StockDocStatus.POSTED:
+            return ""
+        lines = list(obj.lines.all())
+        back = [l.returned_qty() for l in lines]
+        if all(b >= l.qty for b, l in zip(back, lines)):
+            return "Returned"
+        return "Partly returned" if any(back) else "Pending"
+
+    def validate(self, attrs):
+        from django.core.exceptions import ValidationError as DjangoError
+
+        from .returnables import check_indent_line
+
+        _draft_only(self.instance)
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one item."})
+        for key in ("party", "department", "out_location"):
+            obj = attrs.get(key)
+            if obj is not None and obj.company_id != company.pk:
+                raise serializers.ValidationError({key: "This belongs to another company."})
+        for line in lines or []:
+            if line["item"].company_id != company.pk or line["location"].company_id != company.pk:
+                raise serializers.ValidationError({"lines": "An item or store belongs to another company."})
+            if not line["item"].is_stocked:
+                raise serializers.ValidationError({"lines": f"{line['item'].code} is not a stock item."})
+            il = line.get("indent_line")
+            if il is not None and il.indent.company_id != company.pk:
+                raise serializers.ValidationError({"lines": "A requisition belongs to another company."})
+            if il is not None and not line.get("rate") and il.rate:
+                line["rate"] = il.rate
+            try:
+                check_indent_line(line, self.instance)
+            except DjangoError as exc:
+                raise serializers.ValidationError(exc.message_dict if hasattr(exc, "message_dict") else exc.messages)
+        date, expected = attrs.get("date"), attrs.get("expected_return_date")
+        if date and expected and expected < date:
+            raise serializers.ValidationError({"expected_return_date": "The expected return date is before the issue date."})
+        return attrs
+
+    def _lines(self, issue, lines):
+        from .returnables import recalculate
+
+        issue.lines.all().delete()
+        typed = {}
+        rows = []
+        for n, data in enumerate(lines, start=1):
+            data = {k: v for k, v in data.items() if k != "id"}
+            rate = data.pop("gst_rate", None)
+            if rate is not None:
+                typed[n] = rate
+            rows.append(ReturnableIssueLine(issue=issue, line_no=n, **data))
+        ReturnableIssueLine.objects.bulk_create(rows)
+        recalculate(issue, gst_rates=typed)
+
+    @transaction.atomic
+    def create(self, validated):
+        from .returnables import out_location
+
+        lines = validated.pop("lines")
+        _allocate(validated, DocType.RETURNABLE_ISSUE)
+        if validated.get("out_location") is None:
+            validated["out_location"] = out_location(validated["company"])
+        issue = ReturnableIssue.objects.create(**validated)
+        self._lines(issue, lines)
+        return issue
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        fy = FinancialYear.for_date(instance.company, instance.date)
+        if fy.pk != instance.financial_year_id:
+            raise serializers.ValidationError({"date": f"Keep the date within financial year {instance.financial_year.name}."})
+        fy.check_date(instance.date)
+        instance.save()
+        if lines is not None:
+            self._lines(instance, lines)
+        else:
+            from .returnables import recalculate
+
+            recalculate(instance)
         return instance

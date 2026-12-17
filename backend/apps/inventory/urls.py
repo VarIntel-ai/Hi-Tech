@@ -6,6 +6,7 @@ from . import views
 router = DefaultRouter()
 router.register("issues", views.StockIssueViewSet)
 router.register("item-merges", views.ItemMergeViewSet)
+router.register("returnable-issues", views.ReturnableIssueViewSet)
 
 urlpatterns = [
     path("stock-summary/", views.stock_summary),

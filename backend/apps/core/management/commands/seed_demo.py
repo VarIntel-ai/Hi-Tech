@@ -95,10 +95,10 @@ ROLES = {
                  "purchase.purchaseorder", "purchase.purchaseorderline", "purchase.materialreceipt",
                  "purchase.materialreceiptline", "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                "inventory.stockissue", "inventory.stockissueline"],
+                "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.returnableissue"],
         "custom": [],
     },
     "Stores in-charge": {
@@ -106,11 +106,15 @@ ROLES = {
                  "purchase.materialreceipt", "purchase.materialreceiptline", "inventory.*",
                  "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "inventory.stockmovement", "purchase.materialreceipt",
-                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline"],
+                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge", "gate.nrgpchallan"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                   "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge", "gate.nrgpchallan",
+                   "inventory.returnableissue"],
         "custom": ["inventory.post_stockissue", "inventory.cancel_stockissue", "inventory.post_itemmerge", "inventory.cancel_itemmerge",
+                   "inventory.post_returnableissue", "inventory.cancel_returnableissue", "purchase.approve_indent",
                    "gate.post_nrgpchallan", "gate.cancel_nrgpchallan",
                    "gate.authorise_jobworkreceipt", "gate.cancel_jobworkreceipt", "gate.cancel_gateentry",
                    "purchase.authorise_materialreceipt", "purchase.cancel_materialreceipt"],
@@ -252,10 +256,18 @@ class Command(BaseCommand):
             return
         for doc_type, code, name in ((DocType.STOCK_ISSUE, "NRI", "Non-returnable issue"), (DocType.ITEM_MERGE, "IM", "Item merging"),
                                      (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return"),
-                                     (DocType.NRGP, "NG", "NRGP challan")):
+                                     (DocType.NRGP, "NG", "NRGP challan"), (DocType.RETURNABLE_ISSUE, "RGP", "Returnable issue (RGP out)")):
             NumberSeries.objects.get_or_create(
                 company=company, financial_year=fy, doc_type=doc_type, code=code,
                 defaults={"name": name, "prefix": f"{code}/26-27/", "is_default": True})
+        NumberSeries.objects.get_or_create(
+            company=company, financial_year=fy, doc_type=DocType.INDENT, code="RQ",
+            defaults={"name": "Issue requisition", "prefix": "RQ/26-27/", "is_default": False})
+        from apps.masters.models import Department
+
+        for code, name in (("AC01", "ACCOUNTS"), ("PR01", "PURCHASE DEPARTMENT"), ("QA01", "QUALITY ASSURANCE"),
+                           ("SA01", "DISPATCH & MARKETING"), ("ST01", "STORE DEPARTMENT")):
+            Department.objects.get_or_create(company=company, code=code, defaults={"name": name})
 
     def _seed_gate(self, company):
         """Gate entry / job work demo setup. Added later, so it also runs for existing companies."""

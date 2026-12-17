@@ -169,6 +169,22 @@ class Location(CompanyModel):
         return f"{self.code} - {self.name}"
 
 
+class Department(CompanyModel):
+    """A department of the company (legacy DEPART, e.g. ST01 STORE DEPARTMENT): owns items and asks for material on
+    indents / requisitions and returnable issues."""
+
+    code = models.CharField(max_length=10)
+    name = models.CharField(max_length=60)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+        unique_together = [("company", "code")]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
 class Rack(CompanyModel):
     """A rack or bin inside a store (legacy RACK). When a store has racks, receipts into it must name one of them."""
 
@@ -219,6 +235,8 @@ class Item(CompanyModel):
                                        help_text="Store a receipt of this item goes to by default")
     store_rack = models.ForeignKey(Rack, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
                                    help_text="Rack in that store, by default")
+    # The department that owns the item (legacy NITEM.D_CODE).
+    department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.SET_NULL, related_name="items")
     is_active = models.BooleanField(default=True)
 
     class Meta:

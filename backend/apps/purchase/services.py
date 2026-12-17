@@ -298,6 +298,39 @@ def _receipt_po_check(receipt, lines):
             raise ValidationError(f"{line.item.code}: accepted quantity is more than the balance {balance} on {pl.order}.")
 
 
+def _receipt_returnable_check(receipt, lines):
+    """A returnable receipt (GAT-04) brings back what a posted returnable issue to this party sent, up to its balance."""
+    from apps.inventory.models import StockDocStatus
+
+    returnable = receipt.receipt_type == MaterialReceipt.ReceiptType.RETURNABLE
+    for line in lines:
+        il = line.returnable_issue_line
+        if not returnable:
+            if il is not None:
+                raise ValidationError(f"{line.item.code}: only a returnable receipt is made against a returnable issue.")
+            continue
+        if il is None:
+            raise ValidationError(f"{line.item.code}: pick the returnable issue line it comes back against.")
+        if il.issue.status != StockDocStatus.POSTED or il.issue.party_id != receipt.party_id:
+            raise ValidationError(f"{line.item.code}: returnable issue {il.issue.number} is not posted or was sent to another party.")
+        if il.item_id != line.item_id:
+            raise ValidationError(f"{line.item.code} was not sent on {il.issue.number}.")
+        balance = il.qty - il.returned_qty(exclude_receipt=receipt)
+        if line.received_qty > balance:
+            raise ValidationError(f"{line.item.code}: {line.received_qty.normalize():f} is more than the {balance.normalize():f} still out on {il.issue.number}.")
+
+
+def return_from_outside(receipt, line, *, on=None):
+    """Goods back on a returnable receipt leave the issue's sent-out store (they come into our store on the receipt's
+    own stock-in), so a part that went out and came back is counted once."""
+    il = line.returnable_issue_line
+    StockMovement.objects.create(
+        company=receipt.company, item=line.item, location=il.issue.out_location, date=on or receipt.date, qty_out=line.received_qty,
+        rate=il.stock_rate, reference=f"MRN {receipt.number} (back from {il.issue.number})"[:60],
+        source_model=receipt._meta.label, source_id=receipt.pk,
+    )
+
+
 @transaction.atomic
 def authorise_receipt(receipt, *, user=None, request=None):
     """Approve a material receipt (legacy ppMRAuthorise): accepted quantity enters stock."""
@@ -307,13 +340,14 @@ def authorise_receipt(receipt, *, user=None, request=None):
     if receipt.status != MaterialReceipt.Status.DRAFT:
         raise ValidationError("Only receipts awaiting authorisation can be authorised.")
     receipt.financial_year.check_date(receipt.date)
-    lines = list(receipt.lines.select_related("item", "location", "po_line__order"))
+    lines = list(receipt.lines.select_related("item", "location", "po_line__order", "returnable_issue_line__issue__out_location"))
     if not any(l.received_qty > 0 for l in lines):
         raise ValidationError("Enter the received quantity for at least one line.")
     for line in lines:
         if line.rejected_qty > line.received_qty:
             raise ValidationError(f"{line.item.code}: rejected quantity is more than received.")
     _receipt_po_check(receipt, lines)
+    _receipt_returnable_check(receipt, lines)
     from apps.production.services import quality_settings
 
     qc_store = quality_settings(receipt.company).qc_hold_location
@@ -323,11 +357,13 @@ def authorise_receipt(receipt, *, user=None, request=None):
             held = qc_store is not None and line.item.needs_inspection
             StockMovement.objects.create(
                 company=receipt.company, item=line.item, location=qc_store if held else line.location, date=receipt.date,
-                qty_in=line.accepted_qty, rate=line.rate, reference=f"MRN {receipt.number}" + (" (QC hold)" if held else ""),
+                qty_in=line.accepted_qty, rate=line.stock_rate, reference=f"MRN {receipt.number}" + (" (QC hold)" if held else ""),
                 source_model=receipt._meta.label, source_id=receipt.pk,
             )
             if held:
                 MaterialReceiptLine.objects.filter(pk=line.pk).update(qc_location=qc_store)
+        if line.returnable_issue_line_id and line.received_qty > 0 and line.item.is_stocked:
+            return_from_outside(receipt, line)
     receipt.status = MaterialReceipt.Status.AUTHORISED
     receipt.authorised_by = user
     receipt.authorised_at = timezone.now()
@@ -363,6 +399,13 @@ def cancel_receipt(receipt, *, reason, user=None, request=None):
             StockMovement.objects.create(
                 company=m.company, item=m.item, location=m.location, date=m.date, qty_out=m.qty_in, rate=m.rate,
                 reference=f"Cancelled MRN {receipt.number}", source_model=m.source_model, source_id=m.source_id,
+            )
+        # A returnable receipt's goods go back to the sent-out store: they are again out with the supplier.
+        for m in StockMovement.objects.filter(source_model=receipt._meta.label, source_id=receipt.pk, qty_out__gt=0,
+                                              reference__startswith=f"MRN {receipt.number} (back from"):
+            StockMovement.objects.create(
+                company=m.company, item=m.item, location=m.location, date=m.date, qty_in=m.qty_out, rate=m.rate,
+                reference=f"Cancelled MRN {receipt.number}"[:60], source_model=m.source_model, source_id=m.source_id,
             )
     receipt.status = MaterialReceipt.Status.CANCELLED
     receipt.cancel_reason = reason[:200]

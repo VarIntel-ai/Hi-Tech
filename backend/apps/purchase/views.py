@@ -319,18 +319,18 @@ def calculate(request):
 class IndentFilter(DateFilter):
     class Meta:
         model = Indent
-        fields = ["status", "priority", "department"]
+        fields = ["status", "priority", "department", "purpose"]
 
 
 class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     """Indent (purchase requisition): a department asks for material; purchase orders are made from approved indents."""
 
-    queryset = Indent.objects.select_related("series", "approved_by", "created_by").prefetch_related("lines__item__uom")
+    queryset = Indent.objects.select_related("series", "approved_by", "created_by", "department", "location").prefetch_related("lines__item__uom")
     serializer_class = IndentSerializer
     filterset_class = IndentFilter
-    search_fields = ["number", "department", "requested_by_name", "lines__item__code", "lines__item__name"]
+    search_fields = ["number", "department__name", "department__code", "requested_by_name", "lines__item__code", "lines__item__name"]
     grid_fields = {
-        "number": "number", "date": "date", "department": "department", "asked_by": "requested_by_name",
+        "number": "number", "date": "date", "purpose": "purpose", "department": "department__name", "asked_by": "requested_by_name",
         "items": "lines__item__code", "needed_by": "required_by", "priority": "priority", "status": "status",
     }
 

@@ -179,12 +179,18 @@ class MaterialReceipt(models.Model):
         AUTHORISED = "A", "Authorised"
         CANCELLED = "X", "Cancelled"
 
+    class ReceiptType(models.TextChoices):
+        # Legacy CMMAS.R_TYPE: N = goods bought, R = our goods coming back on a returnable issue (series JA).
+        NORMAL = "N", "Normal (purchase)"
+        RETURNABLE = "R", "Returnable (back from a returnable issue)"
+
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
     date = models.DateField()
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="material_receipts")
+    receipt_type = models.CharField(max_length=1, choices=ReceiptType.choices, default=ReceiptType.NORMAL)
     gate_entry = models.ForeignKey(
         "gate.GateEntry", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_receipts"
     )
@@ -226,6 +232,13 @@ class MaterialReceiptLine(models.Model):
     received_qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
     rejected_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)])
     rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Net rate per unit (from the order)")
+    # Legacy CMDATA.LD_RATE / ASS_RATE: what a free-supply line (rate 0) is worth, so its stock is not valued at 0.
+    assessable_rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)],
+                                          help_text="Value per unit of free-supply material (rate 0); used for stock value")
+    # Legacy CMDATA.MIID: on a returnable receipt, the returnable issue line these goods come back against.
+    returnable_issue_line = models.ForeignKey(
+        "inventory.ReturnableIssueLine", null=True, blank=True, on_delete=models.PROTECT, related_name="receipt_lines",
+    )
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT)
     rack = models.CharField(max_length=20, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
@@ -240,6 +253,15 @@ class MaterialReceiptLine(models.Model):
     @property
     def accepted_qty(self):
         return self.received_qty - self.rejected_qty
+
+    @property
+    def stock_rate(self):
+        """Rate the stock is valued at: the bought rate, else (free supply) the assessable rate (CMC GROSS_AMT)."""
+        return self.rate if self.rate else self.assessable_rate
+
+    @property
+    def value(self):
+        return (self.accepted_qty * self.stock_rate).quantize(Decimal("0.01"))
 
     def inspected(self):
         """(accepted, rejected) on incoming inspections that are not cancelled."""
@@ -379,7 +401,13 @@ class PurchaseBillLine(LineAmounts):
 
 
 class Indent(models.Model):
-    """A department's request for material (purchase requisition). Purchase orders are made from approved indents."""
+    """A department's request for material. Purpose PURCHASE (purchase requisition): purchase orders are made from
+    approved indents. Purpose ISSUE (legacy REQMAS / REQMASRI, series RQ): material to be sent out from the store on a
+    returnable issue (sandblasting, repair); approved ones are picked into a returnable issue."""
+
+    class Purpose(models.TextChoices):
+        PURCHASE = "P", "Purchase"
+        ISSUE = "I", "Issue (returnable / repair)"
 
     class Status(models.TextChoices):
         DRAFT = "D", "Awaiting approval"
@@ -396,7 +424,10 @@ class Indent(models.Model):
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
     date = models.DateField()
-    department = models.CharField(max_length=60)
+    purpose = models.CharField(max_length=1, choices=Purpose.choices, default=Purpose.PURCHASE)
+    department = models.ForeignKey("masters.Department", on_delete=models.PROTECT, related_name="indents")
+    location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                 help_text="Store the material is to be issued from (issue requisitions)")
     requested_by_name = models.CharField(max_length=100, blank=True, help_text="Person asking for the material")
     required_by = models.DateField(null=True, blank=True)
     priority = models.CharField(max_length=1, choices=Priority.choices, default=Priority.NORMAL)
@@ -424,12 +455,21 @@ class IndentLine(models.Model):
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     qty = models.DecimalField(max_digits=14, decimal_places=3)
+    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)],
+                               help_text="Value per unit (issue requisitions, legacy REQDATARI.RATE)")
     required_by = models.DateField(null=True, blank=True)
     purpose = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ["line_no"]
         constraints = [models.CheckConstraint(condition=Q(qty__gt=0), name="indentline_qty_positive")]
+
+    def issued_qty(self, exclude_issue=None):
+        """Quantity on returnable issues that are not cancelled (drafts count, so the same need isn't issued twice)."""
+        qs = self.returnable_issue_lines.exclude(issue__status="X")
+        if exclude_issue is not None:
+            qs = qs.exclude(issue=exclude_issue)
+        return sum((l.qty for l in qs.only("qty")), ZERO)
 
     def __str__(self):
         return f"{self.indent.number}/{self.line_no}"

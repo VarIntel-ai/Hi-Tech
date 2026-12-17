@@ -199,20 +199,33 @@ class ReceiptLineSerializer(serializers.ModelSerializer):
     accepted_qty = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     billed_qty = serializers.SerializerMethodField()
     value = serializers.SerializerMethodField()
+    po_line_type = serializers.CharField(source="po_line.line_type", read_only=True, default="")
+    # Challan quantity is on the gate entry line of the same order line (CMC CMDATA.C_QTY): shown, not kept twice.
+    challan_qty = serializers.SerializerMethodField()
+    issue_number = serializers.CharField(source="returnable_issue_line.issue.number", read_only=True, default="")
+    issue_date = serializers.DateField(source="returnable_issue_line.issue.date", read_only=True, default=None)
+    issue_qty = serializers.DecimalField(source="returnable_issue_line.qty", max_digits=14, decimal_places=3, read_only=True, default=None)
 
     class Meta:
         model = MaterialReceiptLine
-        fields = ["id", "line_no", "po_line", "po_number", "po_date", "po_qty", "item", "item_code", "item_name", "uom",
-                  "received_qty", "rejected_qty", "accepted_qty", "billed_qty", "rate", "value", "location",
-                  "location_code", "rack", "remarks"]
+        fields = ["id", "line_no", "po_line", "po_number", "po_date", "po_qty", "po_line_type", "returnable_issue_line",
+                  "issue_number", "issue_date", "issue_qty", "item", "item_code", "item_name", "uom", "challan_qty",
+                  "received_qty", "rejected_qty", "accepted_qty", "billed_qty", "rate", "assessable_rate", "value",
+                  "location", "location_code", "rack", "remarks"]
         read_only_fields = ["line_no"]
-        extra_kwargs = {"item": {"required": False}, "rate": {"required": False}}
+        extra_kwargs = {"item": {"required": False}, "rate": {"required": False}, "assessable_rate": {"required": False}}
 
     def get_billed_qty(self, obj):
         return str(obj.billed_qty()) if obj.pk else "0"
 
     def get_value(self, obj):
-        return str((obj.accepted_qty * obj.rate).quantize(Decimal("0.01")))
+        return str(obj.value)
+
+    def get_challan_qty(self, obj):
+        if not (obj.pk and obj.po_line_id and obj.receipt.gate_entry_id):
+            return None
+        q = [g.challan_qty for g in obj.receipt.gate_entry.lines.all() if g.po_line_id == obj.po_line_id]
+        return str(sum(q, Decimal(0))) if q else None
 
 
 class MaterialReceiptSerializer(CompanyScopedSerializer):
@@ -223,20 +236,21 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
     gate_entry_number = serializers.CharField(source="gate_entry.number", read_only=True, default="")
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     authorised_by_name = serializers.CharField(source="authorised_by.username", read_only=True, default="")
+    receipt_type_display = serializers.CharField(source="get_receipt_type_display", read_only=True)
     total_value = serializers.SerializerMethodField()
 
     class Meta:
         model = MaterialReceipt
         fields = [
-            "id", "series", "series_code", "number", "date", "party", "party_code", "party_name", "gate_entry",
-            "gate_entry_number", "challan_no", "challan_date", "bill_no", "bill_date", "eway_bill_no", "transporter",
+            "id", "series", "series_code", "number", "date", "party", "party_code", "party_name", "receipt_type",
+            "receipt_type_display", "gate_entry", "gate_entry_number", "challan_no", "challan_date", "bill_no", "bill_date", "eway_bill_no", "transporter",
             "vehicle_no", "remarks", "status", "status_display", "authorised_by_name", "authorised_at",
             "cancel_reason", "total_value", "lines", "created_at",
         ]
         read_only_fields = ["number", "status", "authorised_at", "cancel_reason"]
 
     def get_total_value(self, obj):
-        return str(sum(((l.accepted_qty * l.rate).quantize(Decimal("0.01")) for l in obj.lines.all()), start=Decimal(0)))
+        return str(sum((l.value for l in obj.lines.all()), start=Decimal(0)))
 
     def validate(self, attrs):
         if self.instance is not None and self.instance.status != MaterialReceipt.Status.DRAFT:
@@ -260,17 +274,33 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
                 others = others.exclude(pk=self.instance.pk)
             if others.exists() or entry.receipts.exclude(status="X").exists():
                 raise serializers.ValidationError({"gate_entry": "A receipt already exists for this gate entry."})
+        returnable = attrs.get("receipt_type", self.instance.receipt_type if self.instance else MaterialReceipt.ReceiptType.NORMAL) \
+            == MaterialReceipt.ReceiptType.RETURNABLE
         for line in lines or []:
             pl = line.get("po_line")
+            il = line.get("returnable_issue_line")
+            if returnable:
+                self._returnable_line(line, il, party, company)
+            elif il is not None:
+                raise serializers.ValidationError({"lines": "Only a returnable receipt is made against a returnable issue."})
             if pl is not None:
                 if pl.order.company_id != company.pk or pl.order.party_id != party.pk:
                     raise serializers.ValidationError({"lines": "An order line belongs to another supplier."})
                 if pl.order.status != PurchaseOrder.Status.AUTHORISED:
                     raise serializers.ValidationError({"lines": f"{pl.order} is not authorised (or is closed)."})
+                if il is not None and il.item_id != pl.item_id:
+                    raise serializers.ValidationError({"lines": f"{pl.order} line is for {pl.item.code}, the issue line for {il.item.code}."})
                 line["item"] = pl.item
                 line["rate"] = pl.net_rate
+                if pl.line_type == PurchaseOrderLine.LineType.FREE and not line.get("assessable_rate") and entry is not None:
+                    # Free supply: value it as the gate entry did (CMC LD_RATE / ASS_RATE), so its stock isn't worth 0.
+                    gate = entry.lines.filter(po_line=pl, assessable_rate__gt=0).first()
+                    if gate is not None:
+                        line["assessable_rate"] = gate.assessable_rate
             elif line.get("item") is None:
                 raise serializers.ValidationError({"lines": "Pick an order line or an item for every line."})
+            elif returnable:
+                pass
             elif company.purchase_receipt_needs_po:
                 raise serializers.ValidationError({"lines": f"{line['item'].code}: pick the purchase order line; receipts need a purchase order."})
             _same_company([line["item"], line["location"]], company, "An item or location")
@@ -282,6 +312,27 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
                 if accepted > balance:
                     raise serializers.ValidationError({"lines": f"{pl.item.code}: accepted quantity is more than the order balance {balance}."})
         return attrs
+
+    def _returnable_line(self, line, il, party, company):
+        """A line of a returnable receipt comes back against a posted returnable issue line of this supplier (CMC MIID)."""
+        from apps.inventory.models import StockDocStatus
+
+        if il is None:
+            raise serializers.ValidationError({"lines": "On a returnable receipt, pick the returnable issue line each item comes back against."})
+        issue = il.issue
+        if issue.company_id != company.pk or issue.party_id != party.pk:
+            raise serializers.ValidationError({"lines": f"Returnable issue {issue.number} was sent to another party."})
+        if issue.status != StockDocStatus.POSTED:
+            raise serializers.ValidationError({"lines": f"Returnable issue {issue.number} is not posted."})
+        if line.get("item") is not None and line["item"].pk != il.item_id:
+            raise serializers.ValidationError({"lines": f"{line['item'].code} was not sent on {issue.number} line {il.line_no}."})
+        line["item"] = il.item
+        balance = il.qty - il.returned_qty(exclude_receipt=self.instance)
+        if line["received_qty"] > balance:
+            raise serializers.ValidationError({"lines": f"{il.item.code}: {line['received_qty'].normalize():f} is more than the "
+                                                        f"{balance.normalize():f} still out on {issue.number}."})
+        if line.get("po_line") is None and not line.get("rate"):
+            line["rate"] = il.stock_rate
 
     @transaction.atomic
     def create(self, validated):
@@ -491,14 +542,20 @@ class IndentLineSerializer(serializers.ModelSerializer):
     item_name = serializers.CharField(source="item.name", read_only=True)
     uom = serializers.CharField(source="item.uom.code", read_only=True)
     ordered_qty = serializers.SerializerMethodField()
+    issued_qty = serializers.SerializerMethodField()
 
     class Meta:
         model = IndentLine
-        fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "qty", "required_by", "purpose", "ordered_qty"]
+        fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "qty", "rate", "required_by", "purpose", "ordered_qty",
+                  "issued_qty"]
         read_only_fields = ["line_no"]
+        extra_kwargs = {"rate": {"required": False}}
 
     def get_ordered_qty(self, obj):
         return str(obj.ordered_qty()) if obj.pk else "0"
+
+    def get_issued_qty(self, obj):
+        return str(obj.issued_qty()) if obj.pk else "0"
 
     def validate_qty(self, value):
         if value <= 0:
@@ -513,13 +570,19 @@ class IndentSerializer(CompanyScopedSerializer):
     priority_display = serializers.CharField(source="get_priority_display", read_only=True)
     approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
     created_by_name = serializers.CharField(source="created_by.username", read_only=True, default="")
+    department_code = serializers.CharField(source="department.code", read_only=True, default="")
+    department_name = serializers.CharField(source="department.name", read_only=True, default="")
+    purpose_display = serializers.CharField(source="get_purpose_display", read_only=True)
+    location_code = serializers.CharField(source="location.code", read_only=True, default="")
     orders = serializers.SerializerMethodField()
+    issues = serializers.SerializerMethodField()
 
     class Meta:
         model = Indent
-        fields = ["id", "series", "series_code", "number", "date", "department", "requested_by_name", "required_by", "priority",
+        fields = ["id", "series", "series_code", "number", "date", "purpose", "purpose_display", "department", "department_code",
+                  "department_name", "location", "location_code", "requested_by_name", "required_by", "priority",
                   "priority_display", "remarks", "status", "status_display", "approved_by_name", "approved_at", "cancel_reason",
-                  "created_by_name", "orders", "lines", "created_at"]
+                  "created_by_name", "orders", "issues", "lines", "created_at"]
         read_only_fields = ["number", "status", "approved_at", "cancel_reason"]
 
     def get_orders(self, obj):
@@ -528,6 +591,14 @@ class IndentSerializer(CompanyScopedSerializer):
             for ol in line.order_lines.select_related("order__party").exclude(order__status=PurchaseOrder.Status.CANCELLED):
                 o = ol.order
                 seen[o.pk] = {"id": o.pk, "number": o.number, "date": o.date, "party_name": o.party.name, "status": o.status}
+        return list(seen.values())
+
+    def get_issues(self, obj):
+        seen = {}
+        for line in obj.lines.all():
+            for rl in line.returnable_issue_lines.select_related("issue__party").exclude(issue__status="X"):
+                i = rl.issue
+                seen[i.pk] = {"id": i.pk, "number": i.number, "date": i.date, "party_name": i.party.name, "status": i.status}
         return list(seen.values())
 
     def validate(self, attrs):
@@ -540,8 +611,10 @@ class IndentSerializer(CompanyScopedSerializer):
         _same_company([l["item"] for l in lines or []], self.context["company"], "An item")
         if len({l["item"].pk for l in lines or []}) != len(lines or []):
             raise serializers.ValidationError({"lines": "An item is entered twice. Put the whole quantity on one line."})
-        if not (attrs.get("department") or (self.instance and self.instance.department)):
+        if not (attrs.get("department") or (self.instance and self.instance.department_id)):
             raise serializers.ValidationError({"department": "Say which department needs the material."})
+        _same_company([x for x in (attrs.get("department"), attrs.get("location")) if x is not None], self.context["company"],
+                      "The department or store")
         return attrs
 
     def _lines(self, indent, lines):

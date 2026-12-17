@@ -198,6 +198,7 @@ class DocType(models.TextChoices):
     PURCHASE_RETURN = "PR", "Purchase return / debit note"
     ITEM_MERGE = "IM", "Item merging"
     NRGP = "NG", "NRGP challan (non-returnable)"
+    RETURNABLE_ISSUE = "RG", "Returnable issue (RGP out)"
 
 
 _SERIES_CHARS = re.compile(r"^[A-Za-z0-9/\-]*$")

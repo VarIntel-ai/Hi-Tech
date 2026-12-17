@@ -18,7 +18,7 @@ from apps.inventory.models import stock_on_hand
 
 from . import serializers as s
 from . import vendor_form
-from .models import Hsn, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Department, Hsn, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 DOCUMENT_TYPES = {".pdf", ".jpg", ".jpeg", ".png", ".xlsx", ".xls", ".doc", ".docx"}
 MAX_DOCUMENT = 10 * 1024 * 1024
@@ -83,6 +83,16 @@ class LocationViewSet(CompanyScopedViewSet):
     grid_fields = {"code": "code", "name": "name", "plant": "plant__code", "active": "is_active"}
 
 
+class DepartmentViewSet(CompanyScopedViewSet):
+    """Department master (legacy DEPART)."""
+
+    queryset = Department.objects.all()
+    serializer_class = s.DepartmentSerializer
+    search_fields = ["code", "name"]
+    filterset_fields = ["is_active"]
+    grid_fields = {"code": "code", "name": "name", "active": "is_active"}
+
+
 class RackViewSet(CompanyScopedViewSet):
     queryset = Rack.objects.select_related("location")
     serializer_class = s.RackSerializer
@@ -91,11 +101,11 @@ class RackViewSet(CompanyScopedViewSet):
 
 
 class ItemViewSet(CompanyScopedViewSet):
-    queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack")
+    queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack", "department")
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
     grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate"}
-    filterset_fields = ["item_type", "is_active", "is_stocked"]
+    filterset_fields = ["item_type", "is_active", "is_stocked", "department"]
 
     def get_queryset(self):
         return limit_items(super().get_queryset(), self.request)

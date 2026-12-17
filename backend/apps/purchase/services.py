@@ -67,28 +67,35 @@ def supply_kind(company, party):
     return tax.supply_kind(party.state.code, company.state.code, "B2B")
 
 
-def compute(company, party, when, lines, *, charges=ZERO):
-    """GST for purchase lines given as dicts with item, qty, rate, discount_pct and optional line_type.
+def compute(company, party, when, lines, *, charges=ZERO, non_gst=False):
+    """GST for purchase lines given as dicts with item, qty, rate, discount_pct and optional line_type and gst_rate.
 
+    A typed `gst_rate` (service / expense lines) replaces the item's HSN rate: one generic item such as High Tech's
+    'ADMIN COST' is billed at 18%, 12%, 5% and 0%. A non-GST bill carries no GST at all.
     Returns (kind, per-line info, totals). Free-of-cost lines are valued at zero.
     """
-    kind = supply_kind(company, party)
+    kind = tax.NIL if non_gst else supply_kind(company, party)
     inputs, info = [], []
     for line in lines:
         item = line["item"]
-        hsn_rate = item.hsn.rate_on(when)
+        typed = line.get("gst_rate")
+        if typed is not None and typed != "":
+            gst_rate, cess_rate = Decimal(typed), ZERO
+        else:
+            hsn_rate = item.hsn.rate_on(when)
+            gst_rate, cess_rate = hsn_rate.gst_rate, hsn_rate.cess_rate
         rate = ZERO if line.get("line_type") == PurchaseOrderLine.LineType.FREE else Decimal(line["rate"] or 0)
-        inputs.append(tax.LineIn(Decimal(line["qty"]), rate, hsn_rate.gst_rate, Decimal(line.get("discount_pct") or 0), hsn_rate.cess_rate))
-        info.append({"hsn_code": item.hsn.code, "uqc": item.uom.gst_uqc, "gst_rate": hsn_rate.gst_rate,
-                     "cess_rate": hsn_rate.cess_rate, "rate": rate})
+        inputs.append(tax.LineIn(Decimal(line["qty"]), rate, gst_rate, Decimal(line.get("discount_pct") or 0), cess_rate))
+        info.append({"hsn_code": item.hsn.code, "uqc": item.uom.gst_uqc, "gst_rate": gst_rate,
+                     "cess_rate": cess_rate, "rate": rate})
     totals = tax.compute_document(inputs, kind, freight=charges, round_off=False)
     return kind, info, totals
 
 
 def _apply(doc, lines, *, charges=ZERO):
     rows = [{"item": l.item, "qty": l.qty, "rate": l.rate, "discount_pct": l.discount_pct,
-             "line_type": getattr(l, "line_type", None)} for l in lines]
-    kind, info, totals = compute(doc.company, doc.party, doc.date, rows, charges=charges)
+             "line_type": getattr(l, "line_type", None), "gst_rate": getattr(l, "typed_gst_rate", None)} for l in lines]
+    kind, info, totals = compute(doc.company, doc.party, doc.date, rows, charges=charges, non_gst=getattr(doc, "non_gst", False))
     for line, meta, out in zip(lines, info, totals.lines):
         line.hsn_code, line.uqc = meta["hsn_code"], meta["uqc"]
         line.gst_rate, line.cess_rate, line.rate = meta["gst_rate"], meta["cess_rate"], meta["rate"]
@@ -116,7 +123,8 @@ def bill_totals(bill_values, totals):
     """Grand total, TDS and net payable from computed GST totals and the bill's own adjustments."""
     grand = totals.grand_total + bill_values["other_add"] - bill_values["other_less"] + bill_values["tcs_amount"] + bill_values["round_off"]
     tds_basic = bill_values["tds_basic"] or (totals.taxable_value if bill_values["tds_rate"] else ZERO)
-    tds = (tds_basic * bill_values["tds_rate"] / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP) if bill_values["tds_rate"] else ZERO
+    # TDS in paise, as CMC keeps it (bill 723: 12,536.25 at 1% = 125.36; 126 of 129 High Tech bills).
+    tds = (tds_basic * bill_values["tds_rate"] / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if bill_values["tds_rate"] else ZERO
     return {"grand_total": grand, "tds_basic": tds_basic if bill_values["tds_rate"] else ZERO, "tds_amount": tds,
             "net_payable": grand - tds, "charges_tax": totals.freight_tax}
 
@@ -419,6 +427,79 @@ def duplicate_bill(bill, fy):
     )
 
 
+POSTABLE_SYSTEM = {K.PURCHASE, K.PURCHASE_IGST, K.FREIGHT_INWARD, ""}
+BOOK_GROUPS = ("Cash-in-hand", "Bank Accounts", "Sundry Debtors", "Sundry Creditors", "Duties & Taxes", "Branch / Divisions")
+
+
+def check_bill_account(account, company, label):
+    """A ledger a bill line may be debited to: this unit's purchase, expense or asset ledger (not a party, bank, cash
+    or tax ledger)."""
+    if account is None:
+        return
+    if account.company_id != company.pk or not account.is_active:
+        raise ValidationError({"lines": f"{label}: {account} cannot be used."})
+    if account.system_key not in POSTABLE_SYSTEM or account.group.name in BOOK_GROUPS or account.inter_unit_company_id \
+            or account.group.nature not in ("E", "A"):
+        raise ValidationError({"lines": f"{label}: {account.name} is not a purchase, expense or asset ledger."})
+    if hasattr(account, "party"):
+        raise ValidationError({"lines": f"{label}: {account.name} is a party's ledger."})
+
+
+def check_bill_lines(bill, lines):
+    """Rules of the bill type: material bills take GST from the item's HSN; service and expense bills have no
+    receipts, may type the GST rate, and expense bills name a ledger on every line."""
+    T = PurchaseBill.BillType
+    check_bill_account(bill.purchase_account, bill.company, "Purchase ledger")
+    if bill.tds_section_id and bill.tds_section.company_id != bill.company_id:
+        raise ValidationError({"tds_section": "This TDS section belongs to another unit."})
+    for line in lines:
+        label = f"Line {line.line_no}"
+        if bill.bill_type == T.MATERIAL and line.typed_gst_rate is not None:
+            raise ValidationError({"lines": f"{label}: on a material bill the GST rate comes from the item's HSN code."})
+        if bill.bill_type != T.MATERIAL and line.mrn_line_id:
+            raise ValidationError({"lines": f"{label}: a {bill.get_bill_type_display().lower()} bill is not passed against receipts."})
+        if bill.bill_type == T.EXPENSE and line.account_id is None:
+            raise ValidationError({"lines": f"{label}: pick the expense or asset ledger."})
+        if line.typed_gst_rate is not None and line.typed_gst_rate not in tax_rates():
+            raise ValidationError({"lines": f"{label}: {line.typed_gst_rate}% is not a GST rate."})
+        check_bill_account(line.account, bill.company, label)
+
+
+def tax_rates():
+    return {Decimal(r) for r in ("0", "0.1", "0.25", "1", "1.5", "3", "5", "6", "7.5", "12", "18", "28", "40")}
+
+
+def bill_debits(bill, lines):
+    """[(ledger, amount)] debited for the bill's value, one row per ledger in line order.
+
+    Each line goes to its own ledger (legacy MBDATA.SAC_CODE), else the bill's purchase ledger (PAC_CODE), else
+    Purchase within state / inter-state. Like CMC, round off and the untaxed other add / less are folded into the
+    main ledger (the one with the largest value): bill 732 books 8,980.15 + 0.43 round off = 8,980.58 to
+    MANUFACTURING EXPENSES. Without input credit the GST is part of the cost of each line.
+    """
+    company = bill.company
+    default = bill.purchase_account or LedgerAccount.system(
+        company, K.PURCHASE_IGST if supply_kind(company, bill.party) == tax.INTER else K.PURCHASE)
+    debits = {}
+    order = []
+    for line in lines:
+        account = line.account or default
+        amount = line.taxable_value + (ZERO if bill.itc_eligible else line.cgst_amount + line.sgst_amount + line.igst_amount + line.cess_amount)
+        if account.pk not in debits:
+            debits[account.pk] = [account, ZERO]
+            order.append(account.pk)
+        debits[account.pk][1] += amount
+    if not order:
+        debits[default.pk] = [default, ZERO]
+        order.append(default.pk)
+    main = max(order, key=lambda pk: debits[pk][1])  # first of the largest
+    extra = bill.other_add - bill.other_less + bill.round_off
+    if not bill.itc_eligible:
+        extra += bill.tax_amount - sum((l.cgst_amount + l.sgst_amount + l.igst_amount + l.cess_amount for l in lines), ZERO)
+    debits[main][1] += extra
+    return [tuple(debits[pk]) for pk in order if debits[pk][1]]
+
+
 @transaction.atomic
 def post_bill(bill, *, user=None, request=None):
     bill = PurchaseBill.objects.select_for_update().select_related("company__state", "party__state", "series").get(pk=bill.pk)
@@ -435,9 +516,10 @@ def post_bill(bill, *, user=None, request=None):
     other = duplicate_bill(bill, fy)
     if other is not None:
         raise ValidationError({"bill_no": f"Bill {bill.bill_no} of {party.name} is already entered ({other})."})
-    lines = list(bill.lines.select_related("item", "mrn_line__receipt", "mrn_line__po_line"))
+    lines = list(bill.lines.select_related("item", "account__group", "mrn_line__receipt", "mrn_line__po_line"))
     if not lines:
         raise ValidationError("Add at least one line.")
+    check_bill_lines(bill, lines)
     for line in lines:
         if line.qty <= 0:
             raise ValidationError(f"Line {line.line_no}: quantity must be more than zero.")
@@ -452,6 +534,8 @@ def post_bill(bill, *, user=None, request=None):
         if line.qty > balance:
             raise ValidationError(f"Line {line.line_no}: quantity is more than the unbilled balance {balance} on {mrn.receipt}.")
     recalculate_bill(bill)
+    # Read the lines again: recalculating has just set their taxable value and GST.
+    lines = list(bill.lines.select_related("item", "account__group"))
     diffs = rate_differences(bill)
     if diffs and not bill.rate_difference_ok:
         detail = "; ".join(f"{d['item_code']} bill {d['bill_rate']} vs order {d['po_rate']}" for d in diffs)
@@ -460,28 +544,23 @@ def post_bill(bill, *, user=None, request=None):
     ensure_company_ledgers(company)
     supplier = ensure_party_ledger(party)
     bill.number = NumberSeries.allocate(bill.series_id)
-    kind = supply_kind(company, party)
-    purchase = LedgerAccount.system(company, K.PURCHASE_IGST if kind == tax.INTER else K.PURCHASE)
-    goods_value = bill.taxable_value - bill.charges + bill.other_add - bill.other_less
     rows = []
     if bill.itc_eligible:
         for key, amount in ((K.INPUT_CGST, bill.cgst_amount), (K.INPUT_SGST, bill.sgst_amount),
                             (K.INPUT_IGST, bill.igst_amount), (K.INPUT_CESS, bill.cess_amount)):
             if amount:
                 rows.append((LedgerAccount.system(company, key), amount, 0, ""))
-    else:
-        goods_value += bill.tax_amount
-    rows.append((purchase, goods_value, 0, "") if goods_value >= 0 else (purchase, 0, -goods_value, ""))
+    for account, amount in bill_debits(bill, lines):
+        rows.append((account, amount, 0, "") if amount >= 0 else (account, 0, -amount, ""))
     if bill.charges:
         rows.append((LedgerAccount.system(company, K.FREIGHT_INWARD), bill.charges, 0, ""))
     if bill.tcs_amount:
         rows.append((LedgerAccount.system(company, K.TCS_RECEIVABLE), bill.tcs_amount, 0, ""))
-    if bill.round_off:
-        account = LedgerAccount.system(company, K.ROUND_OFF)
-        rows.append((account, bill.round_off, 0, "") if bill.round_off > 0 else (account, 0, -bill.round_off, ""))
     rows.append((supplier, 0, bill.net_payable, f"Bill {bill.bill_no} dt. {bill.bill_date:%d-%m-%Y}"))
     if bill.tds_amount:
-        rows.append((LedgerAccount.system(company, K.TDS_PAYABLE), 0, bill.tds_amount, f"TDS @ {bill.tds_rate:g}%"))
+        tds_ledger = bill.tds_section.ledger if bill.tds_section_id else LedgerAccount.system(company, K.TDS_PAYABLE)
+        label = f"TDS u/s {bill.tds_section.code}" if bill.tds_section_id else "TDS"
+        rows.append((tds_ledger, 0, bill.tds_amount, f"{label} @ {bill.tds_rate:g}% on {bill.tds_basic}"))
     bill.voucher = create_voucher(
         company=company, financial_year=bill.financial_year, voucher_type=Voucher.VoucherType.PURCHASE,
         number=bill.number, date=bill.date, narration=f"Purchase bill {bill.bill_no} dt. {bill.bill_date:%d-%m-%Y} from {party.name}",

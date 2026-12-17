@@ -166,12 +166,13 @@ class PurchaseFlowTests(TestCase):
         body["lines"][0]["qty"] = "95"
         body["lines"][0]["rate"] = "52"
         bill = self._ok(self.client.post("/api/purchase/bills/", body, format="json"), 201)
-        # 95 x 52 = 4,940 + freight 500 = 5,440 taxable; IGST 18% = 979.20; total 6,419.20; TDS 0.1% of 5,440 = 5
+        # 95 x 52 = 4,940 + freight 500 = 5,440 taxable; IGST 18% = 979.20; total 6,419.20; TDS 0.1% of 5,440 = 5.44
+        # (kept in paise as CMC does, ACC-02)
         self.assertEqual(D(bill["taxable_value"]), D("5440.00"))
         self.assertEqual(D(bill["igst_amount"]), D("979.20"))
         self.assertEqual(D(bill["grand_total"]), D("6419.20"))
-        self.assertEqual(D(bill["tds_amount"]), D("5"))
-        self.assertEqual(D(bill["net_payable"]), D("6414.20"))
+        self.assertEqual(D(bill["tds_amount"]), D("5.44"))
+        self.assertEqual(D(bill["net_payable"]), D("6413.76"))
         self.assertEqual(len(bill["rate_differences"]), 1)
         self.assertEqual(self.client.post(f"/api/purchase/bills/{bill['id']}/post/").status_code, 400)  # rate above PO
         self._ok(self.client.patch(f"/api/purchase/bills/{bill['id']}/", {"rate_difference_ok": True}, format="json"))
@@ -180,8 +181,8 @@ class PurchaseFlowTests(TestCase):
         self.assertEqual(accounts["Purchase IGST"], (D("4940.00"), 0))
         self.assertEqual(accounts["Freight, Packing & Insurance Inward"], (D("500.00"), 0))
         self.assertEqual(accounts["IGST Input Account"], (D("979.20"), 0))
-        self.assertEqual(accounts["TDS Payable"], (0, D("5.00")))
-        self.assertEqual(accounts[self.outside.name], (0, D("6414.20")))
+        self.assertEqual(accounts["TDS Payable"], (0, D("5.44")))
+        self.assertEqual(accounts[self.outside.name], (0, D("6413.76")))
         pdf = self.client.get(f"/api/purchase/bills/{bill['id']}/pdf/")
         self.assertTrue(pdf.content.startswith(b"%PDF"))
 

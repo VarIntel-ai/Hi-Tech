@@ -182,6 +182,9 @@ function flatten(value: unknown): string {
   return String(value)
 }
 
+/** sessionStorage key: why the app signed the user out, shown once on the sign-in page. */
+export const SIGNOUT_REASON = 'signout_reason'
+
 let onUnauthorized: () => void = () => {}
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
@@ -198,8 +201,12 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   }
   const res = await fetch(`/api${path}`, { ...init, headers, body })
   if (res.status === 401) {
+    // Signed out because this address is outside the office network (SYS-10): the sign-in page says why.
+    const body = (await res.json().catch(() => null)) as { code?: string; detail?: string } | null
+    const reason = body?.code === 'network_refused' && body.detail ? body.detail : null
+    if (reason) sessionStorage.setItem(SIGNOUT_REASON, reason)
     onUnauthorized()
-    throw new ApiError(401, { detail: 'Your session has ended. Please sign in again.' })
+    throw new ApiError(401, { detail: reason ?? 'Your session has ended. Please sign in again.' })
   }
   if (res.status === 204) return undefined as T
   const type = res.headers.get('Content-Type') ?? ''

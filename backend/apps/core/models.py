@@ -159,6 +159,8 @@ class UserSecurity(models.Model):
     manager_right = models.BooleanField(default=False, help_text="May approve and authorise documents (legacy MANAGER_RIGHT)")
     order_value_limit = models.DecimalField(max_digits=16, decimal_places=2, default=0,
                                             help_text="Highest purchase order value this user may authorise; 0 means no limit (legacy ORD_VALUE_N)")
+    # The organisation's office-network rule (LoginNetwork) does not apply to this user (SYS-10).
+    login_from_anywhere = models.BooleanField(default=False, help_text="May sign in from outside the office network")
 
     class Meta:
         verbose_name_plural = "user security"
@@ -535,5 +537,36 @@ class Branding(models.Model):
     @classmethod
     def for_update(cls):
         """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
+        cls.objects.get_or_create(pk=1)
+        return cls.objects.select_for_update().get(pk=1)
+
+
+class LoginNetwork(models.Model):
+    """Sign in only from the office network (SYS-10; legacy CMC let only registered PCs connect, CONN_MACS).
+
+    One row for the whole app copy (each customer organisation runs its own copy, as Branding). When on, a login or
+    any signed-in request from an address outside `allowed` is refused, in the web app and the desktop app alike,
+    except for users ticked "may sign in from outside" and Varintel's superusers. Off by default. See network.py.
+    """
+
+    enabled = models.BooleanField(default=False)
+    # [{"address": "203.0.113.10" or "10.1.0.0/16", "label": "Bawal plant"}, ...]
+    allowed = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "login network"
+        verbose_name_plural = "login network"
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="login_network_single_row")]
+
+    def __str__(self):
+        return "Login network: " + ("on" if self.enabled else "off")
+
+    @classmethod
+    def get(cls):
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @classmethod
+    def for_update(cls):
         cls.objects.get_or_create(pk=1)
         return cls.objects.select_for_update().get(pk=1)

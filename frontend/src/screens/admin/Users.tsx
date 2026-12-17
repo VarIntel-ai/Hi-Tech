@@ -18,6 +18,8 @@ interface Limits { account_groups: number[]; item_types: string[]; series_codes:
 interface ManagedUser {
   id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
   role_tag: string; manager_right: boolean; order_value_limit: string; limits: Limits
+  /** The organisation's office-network sign-in rule does not apply to this person. */
+  login_from_anywhere?: boolean
   /** Rights of this person alone, on top of their roles ("app.codename"), e.g. from the CMC rights import. */
   extra_rights?: string[]
   is_active: boolean; is_superuser: boolean; roles: number[]; role_names: string[]; company_ids: number[]
@@ -166,6 +168,7 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
     companies: user?.company_ids ?? (company ? [company.id] : []), is_active: user?.is_active ?? true, password: isNew ? suggestPassword() : '',
     role_tag: user?.role_tag ?? '', manager_right: user?.manager_right ?? false, order_value_limit: user?.order_value_limit ?? '0',
     limits: user?.limits ?? NO_LIMITS, extra_rights: user?.extra_rights ?? [] as string[],
+    login_from_anywhere: user?.login_from_anywhere ?? false,
   }))
   const options = useQuery({ queryKey: ['/users/limit-options'], queryFn: () => api<LimitOptions>('/users/limit-options/') })
   const [copiedFrom, setCopiedFrom] = useState('')
@@ -269,6 +272,14 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
             <span>
               <span className="block text-label-sm text-text-strong-950">Manager Right</span>
               <span className="block text-paragraph-xs text-text-sub-600">May approve and authorise: purchase orders, indents, receipts, suppliers, work orders, BOMs, check sheets, held parts.</span>
+            </span>
+          </label>
+          <label className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
+            f.login_from_anywhere ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50')}>
+            <Checkbox label="" checked={f.login_from_anywhere} onChange={(v) => set({ login_from_anywhere: v })} disabled={self} />
+            <span>
+              <span className="block text-label-sm text-text-strong-950">May sign in from outside the office</span>
+              <span className="block text-paragraph-xs text-text-sub-600">Only matters when the organisation allows sign-in from the office network only (Group Branding). Then this person can still work from home or on the road.</span>
             </span>
           </label>
           <Field label="Order value limit (Rs.)" error={err('order_value_limit')} hint="Highest purchase order value this person may authorise. 0 = no limit.">

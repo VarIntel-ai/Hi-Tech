@@ -50,6 +50,11 @@ def login(request):
     if user is None or not user.is_active:
         audit.record("LOGIN", request=request, changes={"result": "failed", "username": str(request.data.get("username") or "")[:150]})
         return Response({"detail": "Invalid username or password."}, status=status.HTTP_400_BAD_REQUEST)
+    from . import network
+
+    why = network.refusal(user, request)
+    if why:  # outside the office network (SYS-10)
+        return network.refuse_login(user, request, why)
     token = Token.objects.filter(user=user).first()
     if token is not None and token_expired(token):
         token.delete()

@@ -1,7 +1,9 @@
 import datetime
+import ipaddress
 from decimal import Decimal
 
 from django.apps import apps
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.forms.models import model_to_dict
 
@@ -9,10 +11,17 @@ from .models import AuditLog, DocumentRevision
 
 
 def client_ip(request):
+    """The visitor's address: the first value of settings.CLIENT_IP_HEADER (set by the proxy in front, see
+    settings), else the connecting address. None when it isn't a valid IP address."""
     if request is None:
         return None
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-    return (forwarded.split(",")[0].strip() if forwarded else request.META.get("REMOTE_ADDR")) or None
+    header = "HTTP_" + settings.CLIENT_IP_HEADER.upper().replace("-", "_")
+    forwarded = request.META.get(header)
+    value = (forwarded.split(",")[0].strip() if forwarded else request.META.get("REMOTE_ADDR")) or ""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
 
 
 def _plain(value):

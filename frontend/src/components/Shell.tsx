@@ -241,9 +241,9 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
 
   return (
     <>
-      {/* No Home row: the logo at the top goes home. The screen list takes only the room it needs, so the modules sit
-          right under it instead of at the foot of the menu; it scrolls when a module has more screens than fit. */}
-      <nav className="min-h-0 shrink overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
+      {/* No Home row: the logo at the top goes home. The screen list fills the room above and scrolls on its own;
+          the module list stays fixed at the foot of the menu, just above the signed-in user. */}
+      <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
         {current && (
           <div key={current.label} className="nav-tree">
             <div className="side-heading">
@@ -279,7 +279,7 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
           </div>
         )}
       </nav>
-      <div className="side-modules" role="group" aria-label="Modules">
+      <div className="side-modules shrink-0" role="group" aria-label="Modules">
         {modules.map((m) => {
           const selected = m.label === current?.label
           return (
@@ -297,7 +297,6 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
           )
         })}
       </div>
-      <div className="flex-1" aria-hidden="true" />
     </>
   )
 }

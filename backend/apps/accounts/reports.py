@@ -178,3 +178,33 @@ def tally_xml(company, start, end):
             "<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME>"
             f"<STATICVARIABLES><SVCURRENTCOMPANY>{escape(company.legal_name or company.name)}</SVCURRENTCOMPANY></STATICVARIABLES>"
             f"</REQUESTDESC><REQUESTDATA>{body}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>")
+
+
+def tds_register(company, start, end, section=None):
+    """TDS deducted on purchase bills (legacy TDS register): one row per bill, plus totals by section and month
+    (what is paid by challan 281 each month and filed in the quarterly 26Q)."""
+    from apps.purchase.models import BillStatus, PurchaseBill
+
+    bills = (PurchaseBill.objects.filter(company=company, status=BillStatus.POSTED, tds_amount__gt=0,
+                                         date__gte=start, date__lte=end)
+             .select_related("party", "tds_section").order_by("date", "number"))
+    if section:
+        bills = bills.filter(tds_section_id=section) if section != "none" else bills.filter(tds_section__isnull=True)
+    rows, summary = [], defaultdict(lambda: {"bills": 0, "base": ZERO, "tds": ZERO})
+    for b in bills:
+        code = b.tds_section.code if b.tds_section_id else ""
+        deductee = b.party.deductee_type
+        rows.append({
+            "bill": b.pk, "number": b.number, "date": b.date, "bill_no": b.bill_no, "bill_date": b.bill_date,
+            "party": b.party_id, "party_code": b.party.code, "party_name": b.party.name, "pan": b.party.pan,
+            "deductee": "Company" if deductee == "C" else "Other", "section": code, "base": str(b.tds_basic),
+            "rate": str(b.tds_rate), "tds": str(b.tds_amount), "bill_total": str(b.grand_total),
+        })
+        key = (code, b.date.strftime("%Y-%m"), deductee)
+        s = summary[key]
+        s["bills"] += 1
+        s["base"] += b.tds_basic
+        s["tds"] += b.tds_amount
+    totals = [{"section": k[0], "month": k[1], "deductee": "Company" if k[2] == "C" else "Other", "bills": v["bills"],
+               "base": str(v["base"]), "tds": str(v["tds"])} for k, v in sorted(summary.items())]
+    return {"rows": rows, "summary": totals, "total": str(sum((b.tds_amount for b in bills), ZERO))}

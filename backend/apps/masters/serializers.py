@@ -259,6 +259,7 @@ SUPPLIER_FIELDS = [
     "factory_pincode", "quality_certification", "bank_account_name", "bank_account_no", "bank_name", "bank_branch",
     "bank_ifsc", "approval_status", "approval_status_display", "registration_no", "approved_items", "yearly_audit",
     "approval_remarks", "approved_by_name", "approved_at", "documents",
+    "tds_applicable", "tds_section", "tds_section_code", "tds_rate", "tds_deductee", "tds_default_rate",
 ]
 
 
@@ -273,6 +274,8 @@ class PartySerializer(CompanyScopedSerializer):
     approval_status_display = serializers.CharField(source="get_approval_status_display", read_only=True)
     approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
     documents = PartyDocumentSerializer(many=True, read_only=True)
+    tds_section_code = serializers.CharField(source="tds_section.code", read_only=True, default="")
+    tds_default_rate = serializers.SerializerMethodField()
 
     class Meta:
         model = Party
@@ -284,6 +287,11 @@ class PartySerializer(CompanyScopedSerializer):
         ]
         # Approval is changed only through the approve action, by someone with the right.
         read_only_fields = ["ledger", "approval_status", "registration_no", "approved_by", "approved_at", "approval_remarks"]
+
+    def get_tds_default_rate(self, obj):
+        """The TDS rate a new bill of this supplier starts with ('' when no TDS is deducted)."""
+        section, rate = obj.default_tds()
+        return str(rate) if section is not None else ""
 
     def validate(self, attrs):
         for key in ("bank_ifsc", "udyam_no", "pan", "gstin"):

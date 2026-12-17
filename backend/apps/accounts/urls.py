@@ -10,6 +10,7 @@ router.register("vouchers", views.VoucherViewSet)
 router.register("outstanding", views.OpenItemViewSet)
 router.register("account-vouchers", views.AccountVoucherViewSet)
 router.register("adjustments", views.AdjustmentViewSet)
+router.register("tds-sections", views.TdsSectionViewSet)
 urlpatterns = [
     path("party-bills/", views.party_bills),
     path("books/", views.books),
@@ -19,5 +20,6 @@ urlpatterns = [
     path("reports/day-book/", views.day_book),
     path("reports/bank-reco/", views.bank_reco),
     path("reports/tally-export/", views.tally_export),
+    path("reports/tds-register/", views.tds_register),
     *router.urls,
 ]

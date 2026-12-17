@@ -305,3 +305,20 @@ class OrganisationTests(TestCase):
             r = self.client.post(f"/api/users/{varintel.pk}/reset-password/", {"password": "Taken-Over-Pass!99"},
                                  content_type="application/json", **auth)
             self.assertEqual(r.status_code, 403, r.content)
+
+    def test_a_django_admin_change_at_the_first_address_waits_while_another_organisation_moves(self):
+        from unittest import mock
+
+        from django.db import connections
+
+        from apps.core import fence
+
+        mover = connections.create_connection("default")
+        try:
+            with mover.cursor() as c:
+                c.execute("SELECT pg_advisory_lock(%s, %s)", [fence.SPACE, self.other.pk])
+            with mock.patch.dict("os.environ", {"PLATFORM_HOSTS": ""}):
+                self.assertEqual(self.client.post("/admin/login/", {}, HTTP_HOST="hitech.localhost").status_code, 503)
+                self.assertEqual(self.client.get("/admin/", HTTP_HOST="hitech.localhost").status_code, 302)
+        finally:
+            mover.close()

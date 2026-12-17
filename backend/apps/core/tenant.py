@@ -123,6 +123,10 @@ class TenantMiddleware:
         from . import fence
 
         try:
+            if request.path.startswith("/admin/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+                # A Django admin change may touch any organisation's logins: not while any of them is moving.
+                with fence.working_for_all(), fence.working_for(org) as org:
+                    return self._for(request, org)
             with fence.working_for(org) as org:  # held to the end of the request: a move waits for it
                 return self._for(request, org)
         except fence.Moving:

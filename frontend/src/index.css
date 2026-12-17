@@ -879,9 +879,16 @@
   }
 }
 
+.print-only {
+  display: none;
+}
+
 @media print {
   .no-print {
     display: none !important;
+  }
+  .print-only {
+    display: block !important;
   }
   /* On paper nothing scrolls into view, so every mark is shown finished. */
   .dash-rise,
@@ -2421,4 +2428,27 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
     .ld-art .ld-gear, .ld-art .ld-gear-rev, .ld-art .ld-dip, .ld-art .ld-bubble { animation: none; }
     .ld-art .ld-bubble { opacity: 0.5; }
   }
+}
+
+/* List headers wear the theme's plating green whether or not the see-through look is on. */
+.grid-head { background: #2b7a75; }
+.dark .grid-head { background: #1f5f5b; }
+
+/* High Tech's theme colour is plating green, not the template's blue: buttons, links, focus rings, selected rows and
+   badges that use the main colour all follow it. Dark mode takes a lighter step so it stays readable. */
+:root {
+  --primary-base: #2b7a75;
+  --primary-darker: #22625e;
+  --primary-dark: #1a4b48;
+  --primary-alpha-24: #2b7a753d;
+  --primary-alpha-16: #2b7a7529;
+  --primary-alpha-10: #2b7a751a;
+}
+.dark {
+  --primary-base: #3f9a94;
+  --primary-darker: #2b7a75;
+  --primary-dark: #22625e;
+  --primary-alpha-24: #3f9a943d;
+  --primary-alpha-16: #3f9a9429;
+  --primary-alpha-10: #3f9a941a;
 }

@@ -194,28 +194,7 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function NavItem({ to, icon: Icon, label, end, title }: { to: string; icon: MenuItem['icon']; label: string; end?: boolean; title?: string }) {
-  return (
-    <NavLink
-      to={to}
-      end={end}
-      title={title}
-      className={({ isActive }) =>
-        cn(
-          'side-item group no-underline hover:no-underline',
-          isActive && 'is-active',
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <Icon className={cn('size-[18px] shrink-0', isActive ? 'text-primary-base' : 'text-text-soft-400 group-hover:text-text-sub-600')} />
-          <span className="flex-1 truncate">{label}</span>
-        </>
-      )}
-    </NavLink>
-  )
-}
+
 
 /** One screen in the module tree. */
 function TreeItem({ item }: { item: MenuItem }) {
@@ -261,10 +240,11 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
 
   return (
     <>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
-        <NavItem to="/" end icon={RiHome5Line} label="Home" />
+      {/* No Home row: the logo at the top goes home. The screen list takes only the room it needs, so the modules sit
+          right under it instead of at the foot of the menu; it scrolls when a module has more screens than fit. */}
+      <nav className="min-h-0 shrink overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
         {current && (
-          <div key={current.label} className="nav-tree mt-5">
+          <div key={current.label} className="nav-tree">
             <div className="side-heading">
               <span className="truncate">{current.label}</span>
             </div>
@@ -316,6 +296,7 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
           )
         })}
       </div>
+      <div className="flex-1" aria-hidden="true" />
     </>
   )
 }

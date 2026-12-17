@@ -212,6 +212,7 @@ export const MODULES: MenuModule[] = [
         label: 'Billing',
         items: [
           { code: 'S5052', label: 'Sale Bill Entry', path: '/sales/invoices', icon: RiReceiptLine, perm: 'sales.view_salesinvoice' },
+          { code: 'S5050', label: 'NRGP Challan', path: '/sales/nrgp', icon: RiTruckLine, perm: 'gate.view_nrgpchallan' },
           { code: 'EWB', label: 'E-Way Bill', path: '/gst/eway-bills', icon: RiTruckLine, perm: 'gst.view_ewaybill' },
           { code: 'S5052E', label: 'E-Invoice', path: '/gst/einvoices', icon: RiQrCodeLine, perm: 'gst.view_einvoice' },
         ],

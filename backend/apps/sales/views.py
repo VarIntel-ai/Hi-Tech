@@ -35,7 +35,7 @@ class InvoiceFilter(DocumentFilter):
 
     class Meta:
         model = SalesInvoice
-        fields = ["status", "party", "invoice_type", "series", "order"]
+        fields = ["status", "party", "invoice_type", "series", "order", "job_work"]
 
     def filter_ewb(self, qs, name, value):
         return services.without_eway_bill(qs) if value == "missing" else qs

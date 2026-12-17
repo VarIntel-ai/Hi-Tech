@@ -10,7 +10,7 @@ from apps.core import audit
 from apps.inventory.models import StockMovement, stock_on_hand
 from apps.sales.models import DocStatus, SalesInvoiceLine
 
-from .models import GateEntry, JobWorkReceipt, JobWorkReceiptLine
+from .models import GateEntry, JobWorkReceipt, JobWorkReceiptLine, NrgpChallan, NrgpLine
 
 ZERO = Decimal(0)
 
@@ -110,7 +110,7 @@ def _take_out_of_stock(receipt, label, verb):
     rlines = list(receipt.lines.all())
     sent = returned_by_receipt_line(receipt.company, party_ids=[receipt.party_id], item_ids=[l.item_id for l in rlines])
     if any(sent[l.pk] > 0 for l in rlines):
-        raise ValidationError(f"Parts from this challan have already been sent back on an invoice, so it can't be {verb}.")
+        raise ValidationError(f"Parts from this challan have already been sent back on an invoice or NRGP challan, so it can't be {verb}.")
     # What the receipt still holds in each store: a receipt reopened and authorised again has its earlier
     # movements in and out, so only the net is taken back.
     held = {}
@@ -158,10 +158,10 @@ def _refresh_drafts(receipt):
     refresh_job_work_drafts(receipt.company, receipt.party_id)
 
 
-def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclude_invoice=None):
-    """Quantity already sent back against each job work receipt line, from posted invoices.
+def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclude_invoice=None, exclude_nrgp=None):
+    """Quantity already sent back against each job work receipt line, from posted invoices and NRGP challans.
 
-    Job work invoices record exactly which challan they return (JobWorkReturn).
+    Job work invoices record exactly which challan they return (JobWorkReturn), and so does each NRGP line.
     Older invoices without that record are matched to the oldest open challans."""
     from apps.sales.models import JobWorkReturn
 
@@ -179,6 +179,16 @@ def returned_by_receipt_line(company, *, party_ids, item_ids, as_on=None, exclud
     for row in explicit.values("receipt_line_id").annotate(q=Sum("qty")):
         returned[row["receipt_line_id"]] = row["q"] or ZERO
     _less_credited(units, returned, party_ids=party_ids, item_ids=item_ids, as_on=as_on)
+    nrgp = NrgpLine.objects.filter(
+        challan__company__in=units, challan__status=NrgpChallan.Status.POSTED,
+        receipt_line__receipt__party_id__in=party_ids, receipt_line__item_id__in=item_ids,
+    )
+    if as_on:
+        nrgp = nrgp.filter(challan__date__lte=as_on)
+    if exclude_nrgp is not None:
+        nrgp = nrgp.exclude(challan=exclude_nrgp)
+    for row in nrgp.values("receipt_line_id").annotate(q=Sum("qty")):
+        returned[row["receipt_line_id"]] += row["q"] or ZERO
 
     implicit = SalesInvoiceLine.objects.filter(
         invoice__company__in=units, invoice__status=DocStatus.POSTED, invoice__party_id__in=party_ids,
@@ -351,3 +361,111 @@ def waiting_at_gate(entries):
     live_mrn = MaterialReceipt.objects.filter(gate_entry=OuterRef("pk")).exclude(status=MaterialReceipt.Status.CANCELLED)
     return (entries.filter(status=GateEntry.Status.OPEN, entry_type__in=[GateEntry.EntryType.JOB_WORK, GateEntry.EntryType.PURCHASE])
             .exclude(Exists(live_jw)).exclude(Exists(live_mrn)))
+
+
+# ---------------------------------------------------------------------------------------------------- NRGP challan
+
+def nrgp_pending_lines(company, party, *, exclude_nrgp=None):
+    """The customer's authorised challan lines with goods still with us, oldest first: [(receipt line, balance)]."""
+    lines = list(
+        JobWorkReceiptLine.objects.filter(
+            receipt__company=company, receipt__status=JobWorkReceipt.Status.AUTHORISED, receipt__party=party,
+        ).select_related("receipt", "item__uom", "item__hsn", "gate_line", "location").order_by("receipt__date", "receipt_id", "line_no")
+    )
+    if not lines:
+        return []
+    returned = returned_by_receipt_line(company, party_ids=[party.pk], item_ids={l.item_id for l in lines}, exclude_nrgp=exclude_nrgp)
+    out = []
+    for line in lines:
+        balance = line.received_qty - line.rejected_qty - returned[line.pk]
+        if balance > 0:
+            out.append((line, balance))
+    return out
+
+
+def recalculate_nrgp(challan):
+    """Line values, the goods' value and the GST shown on the print (not charged): CGST + SGST inside the
+    company's state, IGST outside it."""
+    total = ZERO
+    for line in challan.lines.all():
+        line.value = (line.qty * line.rate).quantize(Decimal("0.01"))
+        line.save(update_fields=["value"])
+        total += line.value
+    challan.value = total
+    tax = (total * challan.gst_rate / 100).quantize(Decimal("0.01"))
+    if challan.party.state_id and challan.party.state_id != challan.company.state_id:
+        challan.igst_amount, challan.cgst_amount, challan.sgst_amount = tax, ZERO, ZERO
+    else:
+        half = (total * challan.gst_rate / 200).quantize(Decimal("0.01"))
+        challan.igst_amount, challan.cgst_amount, challan.sgst_amount = ZERO, half, half
+    challan.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount", "updated_at"])
+
+
+@transaction.atomic
+def post_nrgp(challan, *, user=None, request=None):
+    from apps.masters.models import Party
+
+    challan = NrgpChallan.objects.select_for_update().select_related("company", "party").get(pk=challan.pk)
+    if challan.status != NrgpChallan.Status.DRAFT:
+        raise ValidationError("Only a draft can be posted.")
+    challan.financial_year.check_date(challan.date)
+    lines = list(challan.lines.select_related("item", "receipt_line__receipt", "receipt_line__location"))
+    if not lines:
+        raise ValidationError("Add at least one line.")
+    # One NRGP at a time per customer, so two users can't both send back the same challan balance.
+    Party.objects.select_for_update().get(pk=challan.party_id)
+    balance = {rl.pk: bal for rl, bal in nrgp_pending_lines(challan.company, challan.party, exclude_nrgp=challan)}
+    asked = defaultdict(lambda: ZERO)
+    for line in lines:
+        asked[line.receipt_line_id] += line.qty
+    for line in lines:
+        rl = line.receipt_line
+        if rl.receipt.party_id != challan.party_id:
+            raise ValidationError(f"Line {line.line_no}: challan {rl.receipt.number} is another customer's.")
+        if rl.receipt.date > challan.date:
+            raise ValidationError(f"Line {line.line_no}: {rl.receipt.number} is dated after this challan.")
+        left = balance.get(rl.pk, ZERO)
+        if asked[rl.pk] > left:
+            raise ValidationError(
+                f"Line {line.line_no}: {asked[rl.pk].normalize():f} {line.item.code} is more than is left on "
+                f"{rl.receipt.number} ({left.normalize():f})."
+            )
+    if not challan.company.allow_negative_stock:
+        need = defaultdict(lambda: ZERO)
+        for line in lines:
+            need[(line.item, line.receipt_line.location)] += line.qty
+        for (item, location), qty in need.items():
+            on_hand = stock_on_hand(item, location, lock=True)
+            if on_hand < qty:
+                raise ValidationError(f"Not enough stock of {item.code} at {location.code}: {on_hand} on hand, {qty} needed.")
+    recalculate_nrgp(challan)
+    for line in lines:
+        StockMovement.objects.create(
+            company=challan.company, item=line.item, location=line.receipt_line.location, date=challan.date, qty_out=line.qty,
+            rate=line.rate, reference=f"NRGP {challan.number}", source_model=challan._meta.label, source_id=challan.pk,
+        )
+    challan.status, challan.posted_by, challan.posted_at = NrgpChallan.Status.POSTED, user, timezone.now()
+    if not challan.removal_at:
+        challan.removal_at = challan.posted_at
+    challan.save(update_fields=["status", "posted_by", "posted_at", "removal_at", "updated_at"])
+    audit.record("POST", challan, user=user, request=request, changes={"number": challan.number, "value": str(challan.value)})
+    return challan
+
+
+@transaction.atomic
+def cancel_nrgp(challan, *, reason, user=None, request=None):
+    challan = NrgpChallan.objects.select_for_update().get(pk=challan.pk)
+    if challan.status != NrgpChallan.Status.POSTED:
+        raise ValidationError("Only a posted challan can be cancelled. Delete drafts instead.")
+    if not reason:
+        raise ValidationError({"reason": "Give a reason for cancelling."})
+    challan.financial_year.check_date(challan.date)
+    for m in list(StockMovement.objects.filter(source_model=challan._meta.label, source_id=challan.pk)):
+        StockMovement.objects.create(
+            company=m.company, item=m.item, location=m.location, date=m.date, qty_in=m.qty_out, qty_out=m.qty_in,
+            rate=m.rate, reference=f"Cancelled NRGP {challan.number}", source_model=m.source_model, source_id=m.source_id,
+        )
+    challan.status, challan.cancel_reason = NrgpChallan.Status.CANCELLED, reason[:200]
+    challan.save(update_fields=["status", "cancel_reason", "updated_at"])
+    audit.record("CANCEL", challan, user=user, request=request, changes={"reason": reason})
+    return challan

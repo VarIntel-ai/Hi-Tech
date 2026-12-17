@@ -196,6 +196,7 @@ class DocType(models.TextChoices):
     INDENT = "IN", "Indent (purchase requisition)"
     PURCHASE_RETURN = "PR", "Purchase return / debit note"
     ITEM_MERGE = "IM", "Item merging"
+    NRGP = "NG", "NRGP challan (non-returnable)"
 
 
 _SERIES_CHARS = re.compile(r"^[A-Za-z0-9/\-]*$")

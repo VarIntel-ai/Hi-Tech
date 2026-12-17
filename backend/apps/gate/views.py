@@ -19,8 +19,8 @@ from apps.core.context import get_companies
 from apps.core.permissions import require_perm
 
 from . import reports, services
-from .models import GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine
-from .serializers import GateEntrySerializer, JobWorkReceiptSerializer
+from .models import GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine, NrgpChallan, NrgpLine
+from .serializers import GateEntrySerializer, JobWorkReceiptSerializer, NrgpChallanSerializer
 
 ALLOWED_UPLOADS = {".pdf", ".jpg", ".jpeg", ".png"}
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -366,3 +366,74 @@ def job_work_stock_register(request):
     rows = reports.job_work_stock_register(get_companies(request), date_from=start, date_to=end,
                                            party=_id(p.get("party"), "party"), item=_id(p.get("item"), "item"))
     return Response({"from": start, "to": end, "rows": rows})
+
+
+class NrgpChallanViewSet(CompanyScopedViewSet):
+    """NRGP challan (legacy Non Returnable Gate Pass, series NG, S5050): the customer's bins and rework / rejected
+    parts going back against their job work challans."""
+
+    queryset = NrgpChallan.objects.select_related("party", "invoice", "series").prefetch_related(
+        "lines__item__uom", "lines__item__hsn", "lines__receipt_line__receipt", "lines__receipt_line__location"
+    )
+    serializer_class = NrgpChallanSerializer
+    filterset_fields = ["status", "party", "reason", "invoice"]
+    search_fields = ["number", "party__name", "party__code", "vehicle_no", "remarks", "invoice__number"]
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "reason": Col("reason", CHOICE),
+        "invoice": Col("invoice__number"),
+        "vehicle_no": Col("vehicle_no"),
+        "qty": Col("grid_qty", NUMBER, annotate=Coalesce(Subquery(
+            NrgpLine.objects.filter(challan=OuterRef("pk")).order_by().values("challan").annotate(t=Sum("qty")).values("t"),
+            output_field=DecimalField(max_digits=20, decimal_places=3)), Value(0), output_field=DecimalField(max_digits=20, decimal_places=3))),
+        "value": Col("value", NUMBER),
+        "status": Col("status", CHOICE),
+    }
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+        audit.record("CREATE", serializer.instance, request=self.request)
+
+    def perform_destroy(self, instance):
+        if instance.status != NrgpChallan.Status.DRAFT:
+            raise ValidationError("Only drafts can be deleted. Cancel a posted challan instead.")
+        super().perform_destroy(instance)
+
+    def _done(self, doc):
+        return Response(self.get_serializer(self.get_queryset().get(pk=doc.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_doc(self, request, pk=None):
+        require_perm(request, "gate.post_nrgpchallan")
+        return self._done(services.post_nrgp(self.get_object(), user=request.user, request=request))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        require_perm(request, "gate.cancel_nrgpchallan")
+        return self._done(services.cancel_nrgp(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
+
+    @action(detail=False, methods=["get"], url_path="pending-lines")
+    def pending_lines(self, request):
+        """The customer's challan lines with goods still with us, to pick from. ?party=ID [&exclude=challan id]."""
+        from apps.masters.models import Party
+
+        require_perm(request, "gate.view_nrgpchallan")
+        company = self.get_company()
+        party_id = request.query_params.get("party", "")
+        if not party_id.isdigit():
+            raise ValidationError({"party": "Choose a customer."})
+        party = Party.objects.filter(company=company, pk=party_id).first()
+        if party is None:
+            raise Http404
+        exclude = request.query_params.get("exclude", "")
+        exclude = NrgpChallan.objects.filter(company=company, pk=exclude).first() if exclude.isdigit() else None
+        rows = [{
+            "receipt_line": rl.pk, "receipt": rl.receipt_id, "receipt_number": rl.receipt.number, "receipt_date": rl.receipt.date,
+            "challan_no": rl.receipt.challan_no, "item": rl.item_id, "item_code": rl.item.code, "item_name": rl.item.name,
+            "uom": rl.item.uom.code if rl.item.uom_id else "", "hsn_code": rl.item.hsn.code if rl.item.hsn_id else "",
+            "location_code": rl.location.code,
+            "received_qty": str(rl.received_qty), "balance": str(balance), "rate": str(rl.rate),
+        } for rl, balance in services.nrgp_pending_lines(company, party, exclude_nrgp=exclude)]
+        return Response(rows)

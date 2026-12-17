@@ -10,6 +10,7 @@ import { UploadPhotos } from './screens/gate/UploadPhotos'
 import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
+import { NrgpEditor, NrgpList } from './screens/Nrgp'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
 import { CompanyRules } from './screens/admin/Rules'
@@ -111,6 +112,8 @@ export default function App() {
         <Route path="purchase/returns/:id" element={<PurchaseReturnEditor />} />
         <Route path="sales/orders" element={<OrderList />} />
         <Route path="sales/orders/:id" element={<OrderEditor />} />
+        <Route path="sales/nrgp" element={<NrgpList />} />
+        <Route path="sales/nrgp/:id" element={<NrgpEditor />} />
         <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
         {/* The stage (bill / transport / irn) and the transport page are part of the address, so a refresh stays there. */}
         <Route path="sales/invoices/:id/:stage?/:page?" element={<InvoiceEditorFor />} />

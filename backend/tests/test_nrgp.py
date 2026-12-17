@@ -1,0 +1,99 @@
+"""NRGP challan (CMC S5050, series NG): the customer's bins and rework / rejected parts going back against their job
+work challans. Each line knocks its quantity off one receipt line, so the pending challan balance falls; value and GST
+are worked out for the print but not charged."""
+
+from decimal import Decimal as D
+
+from django.test import TestCase
+
+from apps.core.models import NumberSeries
+from apps.gate.services import returned_by_receipt_line
+from apps.inventory.models import stock_on_hand
+
+from . import test_gate
+
+
+class NrgpTests(TestCase):
+    # The gate flow's fixtures and helpers, without running its own tests again here.
+    setUpTestData = test_gate.GateFlowTests.__dict__["setUpTestData"]
+    _gate_entry = test_gate.GateFlowTests._gate_entry
+    _receipt = test_gate.GateFlowTests._receipt
+
+    def setUp(self):
+        test_gate.GateFlowTests.setUp(self)
+        self.ng_series = NumberSeries.objects.get(company=self.company, doc_type="NG")
+        self.receipt = self._receipt(self._gate_entry())
+        self.plate_line = self.receipt["lines"][0]["id"]
+
+    def _nrgp(self, qty="300", **extra):
+        body = {"series": self.ng_series.pk, "date": "2026-06-16", "party": self.party.pk, "reason": "RWK", "vehicle_no": "HR47E3653",
+                "lines": [{"receipt_line": self.plate_line, "qty": qty}], **extra}
+        res = self.client.post("/api/gate/nrgp/", body, format="json")
+        self.assertIn(res.status_code, (201, 400), res.data)
+        return res
+
+    def _pending(self):
+        res = self.client.get(f"/api/gate/nrgp/pending-lines/?party={self.party.pk}")
+        self.assertEqual(res.status_code, 200, res.data)
+        return {r["receipt_line"]: D(r["balance"]) for r in res.data}
+
+    def test_pending_lines_list_the_customers_open_challans(self):
+        pending = self._pending()
+        self.assertEqual(pending[self.plate_line], D("1000"))
+
+    def test_draft_takes_the_challan_rate_and_shows_gst(self):
+        res = self._nrgp()
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["number"], "NG/26-27/0001")
+        line = res.data["lines"][0]
+        self.assertEqual((D(line["rate"]), D(line["value"])), (D("120"), D("36000")))
+        self.assertEqual(D(res.data["value"]), D("36000"))
+        self.assertEqual(D(res.data["cgst_amount"]) + D(res.data["sgst_amount"]) + D(res.data["igst_amount"]), D("6480"))
+        self.assertEqual(self._pending()[self.plate_line], D("1000"))  # a draft knocks nothing off
+
+    def test_posting_knocks_off_the_challan_and_stock_and_cancel_puts_it_back(self):
+        before = stock_on_hand(self.plate, self.jws)
+        nid = self._nrgp().data["id"]
+        res = self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["status"], "P")
+        self.assertEqual(self._pending()[self.plate_line], D("700"))
+        self.assertEqual(stock_on_hand(self.plate, self.jws), before - 300)
+        sent = returned_by_receipt_line(self.company, party_ids=[self.party.pk], item_ids=[self.plate.pk])
+        self.assertEqual(sent[self.plate_line], D("300"))
+
+        res = self.client.post(f"/api/gate/nrgp/{nid}/cancel/", {"reason": "wrong truck"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self._pending()[self.plate_line], D("1000"))
+        self.assertEqual(stock_on_hand(self.plate, self.jws), before)
+
+    def test_more_than_is_pending_is_refused(self):
+        first = self._nrgp(qty="800").data["id"]
+        self.client.post(f"/api/gate/nrgp/{first}/post/", {}, format="json")
+        second = self._nrgp(qty="300").data["id"]
+        res = self.client.post(f"/api/gate/nrgp/{second}/post/", {}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("more than is left", str(res.data))
+
+    def test_posted_receipt_cannot_be_reopened_once_goods_went_back(self):
+        nid = self._nrgp().data["id"]
+        self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json")
+        res = self.client.post(f"/api/gate/job-work-receipts/{self.receipt['id']}/reopen/", {}, format="json")
+        self.assertNotEqual(res.status_code, 200)
+
+    def test_another_customers_challan_is_refused(self):
+        from apps.masters.models import Party
+
+        other = Party.objects.filter(company=self.company, party_type="C").exclude(pk=self.party.pk).first()
+        res = self._nrgp(party=other.pk)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("not this customer's", str(res.data))
+
+    def test_process_chain_shows_the_nrgp(self):
+        nid = self._nrgp().data["id"]
+        self.client.post(f"/api/gate/nrgp/{nid}/post/", {}, format="json")
+        res = self.client.get(f"/api/gate/process-chain/?kind=jw_receipt&id={self.receipt['id']}")
+        labels = [s["label"] for s in res.data["steps"]]
+        self.assertIn("NRGP (bins, rework back)", labels)
+        res = self.client.get(f"/api/gate/process-chain/?kind=nrgp&id={nid}")
+        self.assertTrue(any(d["current"] for s in res.data["steps"] for d in s["docs"]))

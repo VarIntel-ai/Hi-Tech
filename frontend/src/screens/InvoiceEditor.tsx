@@ -406,6 +406,9 @@ export function InvoiceEditor() {
       >
         <ButtonLink icon={RiArrowLeftLine} to="/sales/invoices">List</ButtonLink>
         <ButtonLink icon={RiAddLine} to="/sales/invoices/new" reloadDocument={isNew}>New</ButtonLink>
+        {status === 'P' && form.job_work && invoice.data && can('gate.add_nrgpchallan') && (
+          <ButtonLink icon={RiTruckLine} to={`/sales/nrgp/new?invoice=${invoice.data.id}`}>Make NRGP</ButtonLink>
+        )}
         {!isNew && <ShareMenu pdf={`/sales/invoices/${id}/pdf/`} fileName={`Invoice ${invoice.data?.number ?? id}`} onError={setPostError}
           email={status === 'P' ? { onSend: () => action.mutate({ verb: 'email' }), pending: action.isPending } : undefined} />}
         {status === 'P' && can('sales.cancel_salesinvoice') && (() => {

@@ -337,6 +337,7 @@ class Loader:
             (DocType.INDENT, "IN", "Indent", "IND/{}/", 4),
             (DocType.PURCHASE_RETURN, "PR", "Purchase return", "PRN/{}/", 4),
             (DocType.ITEM_MERGE, "IM", "Item merging", "IM/{}/", 4),
+            (DocType.NRGP, "NG", "NRGP challan", "NG/{}/", 0),
         ]
         self.series_by, self.fys = {}, {}
         day = self.start

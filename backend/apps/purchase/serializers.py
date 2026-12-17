@@ -63,8 +63,8 @@ class OrderLineSerializer(serializers.ModelSerializer):
         model = PurchaseOrderLine
         fields = ["id", "line_no", "item", "item_code", "item_name", "uom", "description", "line_type", "line_type_display",
                   "qty", "conv_qty", "rate", "discount_pct", "delivery_days", "eta", "ship_date", "remarks",
-                  "received_qty", "indent_line", "indent_number", *LINE_COMPUTED]
-        read_only_fields = ["line_no", *LINE_COMPUTED]
+                  "received_qty", "indent_line", "indent_number", "is_closed", "closed_at", "close_reason", *LINE_COMPUTED]
+        read_only_fields = ["line_no", "is_closed", "closed_at", "close_reason", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}}
 
     def get_received_qty(self, obj):
@@ -94,7 +94,7 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
         fields = [
             "id", "series", "series_code", "number", "date", "po_type", "po_type_display", "party", "party_code",
             "party_name", "party_gstin", "revision_no", "revision_date", "quotation_ref", "quotation_date",
-            "valid_from", "valid_upto", "shipping_at", "payment_terms", "terms", "special_instructions", "remarks",
+            "valid_from", "valid_upto", "shipping_at", "payment_terms", "credit_days", "terms", "special_instructions", "remarks",
             "status", "status_display", "authorised_by_name", "authorised_at", "cancel_reason", "taxable_value",
             "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total", "total_qty", "lines",
             "created_at",
@@ -149,6 +149,8 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
         validated["financial_year"] = fy
         validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         validated.setdefault("valid_from", validated["date"])
+        if validated.get("credit_days") is None:
+            validated["credit_days"] = validated["party"].credit_days  # legacy POMAS.CR_DAYS starts from the supplier's
         order = PurchaseOrder.objects.create(**validated)
         _save_order_lines(order, lines)
         services.recalculate_order(order)
@@ -267,6 +269,8 @@ class MaterialReceiptSerializer(CompanyScopedSerializer):
                     raise serializers.ValidationError({"lines": "An order line belongs to another supplier."})
                 if pl.order.status != PurchaseOrder.Status.AUTHORISED:
                     raise serializers.ValidationError({"lines": f"{pl.order} is not authorised (or is closed)."})
+                if pl.is_closed:
+                    raise serializers.ValidationError({"lines": f"Line {pl.line_no} of {pl.order} is closed; nothing more is received on it."})
                 line["item"] = pl.item
                 line["rate"] = pl.net_rate
             elif line.get("item") is None:

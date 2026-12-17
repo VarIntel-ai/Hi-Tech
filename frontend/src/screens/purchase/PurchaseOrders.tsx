@@ -159,6 +159,7 @@ export function PurchaseOrderEditor() {
   const [form, setForm] = useState<Form>(blank)
   const [notice, setNotice] = useState('')
   const [dialog, setDialog] = useState<'cancel' | 'close' | null>(null)
+  const [closingLine, setClosingLine] = useState<number | null>(null)
   const [fileError, setFileError] = useState<unknown>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -205,17 +206,21 @@ export function PurchaseOrderEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel'; body?: unknown }) =>
+    mutationFn: ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel' | 'close-line' | 'reopen-line'; body?: unknown }) =>
       api<PurchaseOrder>(`/purchase/orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
     onSuccess: (saved, { verb }) => {
       queryClient.setQueryData(['/purchase/orders', String(saved.id)], saved)
       void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] })
       setDialog(null)
+      setClosingLine(null)
+      setForm({ ...saved })
       setNotice({
         authorise: 'Order authorised. Stores can now receive material against it.',
         amend: `Revision ${saved.revision_no} opened. Make the changes, save, and authorise again.`,
         close: 'Order closed. No more material will be received against it.',
         cancel: 'Order cancelled.',
+        'close-line': saved.status === 'C' ? 'Line closed. Every line is done, so the order is closed.' : 'Line closed. The rest of the order stays open.',
+        'reopen-line': 'Line reopened; material can be received against it again.',
       }[verb])
     },
   })
@@ -310,7 +315,7 @@ export function PurchaseOrderEditor() {
             <thead><tr>
               <Th className="w-8">#</Th><Th className="min-w-[230px]">Item</Th><Th>Type</Th><Th align="right">Qty</Th><Th>Unit</Th><Th align="right">Conv. qty</Th>
               <Th align="right">Rate</Th><Th align="right">Disc. %</Th><Th align="right">D. days</Th><Th>ETA</Th><Th>HSN</Th><Th align="right">GST %</Th>
-              <Th align="right">Taxable</Th><Th align="right">GST</Th>{!isNew && <Th align="right">Received</Th>}{editable && <Th />}
+              <Th align="right">Taxable</Th><Th align="right">GST</Th>{!isNew && <Th align="right">Received</Th>}{!isNew && <Th>Line</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
               {form.lines.map((l, i) => {
@@ -336,6 +341,15 @@ export function PurchaseOrderEditor() {
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(c.taxable_value) : ''}</Td>
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(sumTax(c)) : ''}</Td>
                     {!isNew && <Td align="right" className="tabular-nums">{qty(l.received_qty)}</Td>}
+                    {!isNew && <Td className="whitespace-nowrap">
+                      {l.is_closed
+                        ? <span className="text-paragraph-xs text-text-sub-600" title={l.close_reason}>Closed{l.close_reason ? `: ${l.close_reason}` : ''}
+                            {(status === 'A' || (status === 'C' && !o?.cancel_reason)) && can('purchase.cancel_purchaseorder') && l.id &&
+                              <button type="button" className="ml-1.5 font-medium text-primary-base underline" onClick={() => action.mutate({ verb: 'reopen-line', body: { line: l.id } })}>Reopen</button>}</span>
+                        : status === 'A' && can('purchase.cancel_purchaseorder') && l.id
+                          ? <Button size="xsmall" tone="ghost" icon={RiCloseCircleLine} onClick={() => setClosingLine(l.id!)}>Close line</Button>
+                          : <span className="text-paragraph-xs text-text-sub-600">Open</span>}
+                    </Td>}
                     {editable && <Td>{!lockedItem && <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} />}</Td>}
                   </Tr>
                 )
@@ -357,7 +371,10 @@ export function PurchaseOrderEditor() {
           <div className="flex min-w-0 flex-col gap-6">
             <Card title="Terms & instructions" icon={RiStickyNoteLine}>
               <FormGrid as="fieldset" disabled={!editable} className="lg:grid-cols-2 xl:grid-cols-2">
-                <Field label="Payment terms" wide><TextInput value={form.payment_terms} placeholder="e.g. 30 days from receipt" onChange={(v) => set({ payment_terms: v })} /></Field>
+                <Field label="Payment terms"><TextInput value={form.payment_terms} placeholder="e.g. 30 days from receipt" onChange={(v) => set({ payment_terms: v })} /></Field>
+                <Field label="Credit days" hint="Printed with the payment terms. Blank = the supplier's credit days">
+                  <TextInput type="number" min="0" value={form.credit_days ?? ''} onChange={(v) => set({ credit_days: v === '' ? null : Number(v) })} />
+                </Field>
                 <Field label="Terms & conditions" wide><TextArea rows={3} value={form.terms} onChange={(v) => set({ terms: v })} /></Field>
                 <Field label="Special instructions" wide><TextArea rows={2} value={form.special_instructions} onChange={(v) => set({ special_instructions: v })} /></Field>
                 <Field label="Remarks" wide><TextInput value={form.remarks} maxLength={300} onChange={(v) => set({ remarks: v })} /></Field>
@@ -373,6 +390,10 @@ export function PurchaseOrderEditor() {
           </Card>
         </div>
       </div>
+      {closingLine !== null && (
+        <ReasonDialog title="Close this line short?" busy={action.isPending} onClose={() => setClosingLine(null)}
+          onSubmit={(reason) => action.mutate({ verb: 'close-line', body: { line: closingLine, reason } })} />
+      )}
       {dialog && (
         <ReasonDialog title={dialog === 'cancel' ? 'Cancel this order?' : 'Close this order short?'} busy={action.isPending} onClose={() => setDialog(null)}
           onSubmit={(reason) => action.mutate({ verb: dialog, body: { reason } })} />

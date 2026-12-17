@@ -149,8 +149,9 @@ def _close_or_reopen(order):
     """Close an authorised order once every goods line is fully received; reopen it if a receipt is cancelled."""
     order.refresh_from_db(fields=["status"])
     lines = [l for l in order.lines.all() if l.line_type != PurchaseOrderLine.LineType.SERVICE]
-    # An open line (qty 0) is never "fully received": the order stays open until someone closes it.
-    done = bool(lines) and all(not l.is_open_ended and l.received_qty() >= l.qty for l in lines)
+    # An open line (qty 0) is never "fully received": the order stays open until someone closes it. A line closed on
+    # its own (legacy PODATA.E_YN) counts as done.
+    done = bool(lines) and all(l.is_closed or (not l.is_open_ended and l.received_qty() >= l.qty) for l in lines)
     if order.status == PurchaseOrder.Status.AUTHORISED and done:
         order.status = PurchaseOrder.Status.CLOSED
         order.save(update_fields=["status", "updated_at"])
@@ -252,11 +253,48 @@ def cancel_order(order, *, reason, user=None, request=None):
     return order
 
 
+@transaction.atomic
+def close_order_line(line, *, reason="", user=None, request=None):
+    """Close one line short (legacy PODATA.E_YN) while the rest of the order stays open. Nothing more is received on it;
+    when every other line is done too, the order closes."""
+    line = PurchaseOrderLine.objects.select_for_update().select_related("order").get(pk=line.pk)
+    order = line.order
+    if order.status != PurchaseOrder.Status.AUTHORISED:
+        raise ValidationError("Lines can be closed only on an authorised, open order.")
+    if line.is_closed:
+        raise ValidationError(f"Line {line.line_no} is already closed.")
+    line.is_closed = True
+    line.closed_at = timezone.now()
+    line.close_reason = (reason or "Closed short")[:200]
+    line.save(update_fields=["is_closed", "closed_at", "close_reason"])
+    _close_or_reopen(order)
+    audit.record("CLOSE", order, user=user, request=request,
+                 changes={"line": line.line_no, "item": line.item.code, "reason": line.close_reason})
+    return order
+
+
+@transaction.atomic
+def reopen_order_line(line, *, user=None, request=None):
+    line = PurchaseOrderLine.objects.select_for_update().select_related("order").get(pk=line.pk)
+    order = line.order
+    if not line.is_closed:
+        raise ValidationError(f"Line {line.line_no} is not closed.")
+    if order.status not in (PurchaseOrder.Status.AUTHORISED, PurchaseOrder.Status.CLOSED) or order.cancel_reason:
+        raise ValidationError("Reopen the order itself first; this line was closed with it.")
+    line.is_closed = False
+    line.closed_at = None
+    line.close_reason = ""
+    line.save(update_fields=["is_closed", "closed_at", "close_reason"])
+    _close_or_reopen(order)
+    audit.record("REOPEN", order, user=user, request=request, changes={"line": line.line_no, "item": line.item.code})
+    return order
+
+
 def pending_po_lines(company, *, party=None, on=None):
     """Authorised order lines with a balance to receive (legacy F6 'Pending P.O' help). With `on` (the gate entry's
     date), only orders dated on or before it and still valid then, as the legacy gate screen lists them."""
     lines = (
-        PurchaseOrderLine.objects.filter(order__company=company, order__status=PurchaseOrder.Status.AUTHORISED)
+        PurchaseOrderLine.objects.filter(order__company=company, order__status=PurchaseOrder.Status.AUTHORISED, is_closed=False)
         .exclude(line_type=PurchaseOrderLine.LineType.SERVICE)
         .select_related("order", "item__uom")
         .order_by("order__date", "order_id", "line_no")
@@ -293,6 +331,8 @@ def _receipt_po_check(receipt, lines):
             raise ValidationError(f"{pl.order} is not authorised.")
         if pl.order.party_id != receipt.party_id:
             raise ValidationError(f"{pl.order} belongs to another supplier.")
+        if pl.is_closed:
+            raise ValidationError(f"Line {pl.line_no} of {pl.order} is closed; nothing more can be received on it.")
         if not pl.is_open_ended and pl.received_qty(exclude_receipt=receipt) + line.accepted_qty > pl.qty:
             balance = pl.qty - pl.received_qty(exclude_receipt=receipt)
             raise ValidationError(f"{line.item.code}: accepted quantity is more than the balance {balance} on {pl.order}.")

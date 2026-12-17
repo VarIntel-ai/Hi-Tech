@@ -91,10 +91,17 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
         fields = [
             "id", "financial_year", "financial_year_name", "doc_type", "doc_type_display", "code", "name",
             "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "no_back_date", "reset_period",
-            "reset_period_display", "preview",
+            "reset_period_display", "preview", "book_ledger", "book_ledger_name", "entry_mode",
         ]
 
     reset_period_display = serializers.CharField(source="get_reset_period_display", read_only=True)
+    book_ledger_name = serializers.CharField(source="book_ledger.name", read_only=True, default="")
+
+    def validate_book_ledger(self, value):
+        company = self.context.get("company")
+        if value is not None and company is not None and value.company_id != company.pk:
+            raise serializers.ValidationError("This ledger belongs to another unit.")
+        return value
 
     def get_preview(self, obj):
         # A monthly / daily series shows the number the next document dated today would get.

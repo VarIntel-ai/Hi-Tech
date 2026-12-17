@@ -1,7 +1,9 @@
 import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
+import { useQuery } from '@tanstack/react-query'
+import { api, qs } from '../api/client'
+import { Button, Field, fieldError, HintText, IconButton, Notice, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
 import { AddressBox } from '../components/AddressBox'
 import { date, money } from '../format'
 import { NextYearCard } from './NextYear'
@@ -15,6 +17,24 @@ const REGISTRATION = [
   { value: 'SEZ', label: 'SEZ unit / developer' },
   { value: 'OVS', label: 'Overseas' },
 ]
+
+/** SYS-07: a new party's code is numbered from its account group (prefix + digits, legacy AGROUP.PRE_CODE / PRE_NO)
+ *  when left blank. Shows the code it would get. */
+function NextPartyCode({ form, set }: { form: Record<string, any>; set: (patch: Record<string, unknown>) => void }) {
+  const isNew = !form.id
+  const next = useQuery({
+    queryKey: ['/masters/parties/next-code', form.party_type],
+    queryFn: () => api<{ code: string; group: string }>(`/masters/parties/next-code/${qs({ party_type: form.party_type || 'C' })}`),
+    enabled: isNew,
+  })
+  if (!isNew || !next.data?.code || form.code) return null
+  return (
+    <Notice tone="information">
+      Leave the code blank and it is numbered from {next.data.group}: the next code is <b>{next.data.code}</b>.{' '}
+      <button type="button" className="font-medium text-primary-base underline" onClick={() => set({ code: next.data!.code })}>Use it now</button>
+    </Notice>
+  )
+}
 
 /** Delivery (ship-to) addresses, each laid out like the customer's own address. */
 function AddressGrid({ rows, onChange, error, party }: { rows: PartyAddress[]; onChange: (rows: PartyAddress[]) => void; error: unknown; party: Record<string, any> }) {
@@ -91,7 +111,7 @@ const parties: MasterConfig<Party> = {
     { key: 'credit_days', label: 'Credit days', width: 110, filter: 'number', render: (r) => r.credit_days, align: 'right' },
   ],
   fields: [
-    { name: 'code', label: 'Code', maxLength: 20, section: 'Customer' },
+    { name: 'code', label: 'Code', maxLength: 20, section: 'Customer', hint: 'Blank = next number of the account group (e.g. SD011113)' },
     { name: 'party_type', label: 'Type', type: 'select', options: [{ value: 'C', label: 'Customer' }, { value: 'S', label: 'Supplier' }, { value: 'B', label: 'Both' }] },
     { name: 'name', label: 'Name', wide: true },
     { name: 'registration', label: 'GST registration', type: 'select', options: REGISTRATION, section: 'GST' },
@@ -110,7 +130,10 @@ const parties: MasterConfig<Party> = {
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
   blank: { party_type: 'C', registration: 'REG', credit_days: 30, credit_limit: '0', is_active: true, addresses: [], state: null },
-  extra: (form, set, error) => <AddressGrid rows={form.addresses ?? []} onChange={(addresses) => set({ addresses })} error={error} party={form} />,
+  extra: (form, set, error) => <>
+    <NextPartyCode form={form} set={set} />
+    <AddressGrid rows={form.addresses ?? []} onChange={(addresses) => set({ addresses })} error={error} party={form} />
+  </>,
 }
 
 const ITEM_TYPES = [
@@ -356,8 +379,43 @@ const ledgers: MasterConfig<any> = {
     { name: 'group', label: 'Group', type: 'lookup', endpoint: '/accounts/account-groups/', display: (g: { name: string }) => g.name },
     { name: 'opening_balance', label: 'Opening balance (debit positive)', type: 'number' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
+    { name: 'billwise', label: 'Keep bill by bill (in outstanding and ageing; payments set against bills)', type: 'checkbox', wide: true,
+      section: 'Bills and depreciation' },
+    { name: 'depreciable', label: 'Fixed asset: depreciate at the year end', type: 'checkbox' },
+    { name: 'depreciation_rate', label: 'Depreciation rate % (written-down value)', type: 'number',
+      hint: 'Half the rate on additions in use less than 180 days of the year' },
   ],
-  blank: { opening_balance: '0', is_active: true, group: null },
+  blank: { opening_balance: '0', is_active: true, group: null, billwise: true, depreciable: false, depreciation_rate: '0' },
+}
+
+const NATURES = [{ value: 'A', label: 'Asset' }, { value: 'L', label: 'Liability' }, { value: 'I', label: 'Income' }, { value: 'E', label: 'Expense' }]
+
+const accountGroups: MasterConfig<any> = {
+  title: 'Account groups',
+  code: 'S1014G',
+  endpoint: '/accounts/account-groups/',
+  perm: 'accounts.accountgroup',
+  paginated: false,
+  columns: [
+    { key: 'code', label: 'Code', width: 100, filter: 'text', render: (r) => r.code },
+    { key: 'name', label: 'Name', width: 240, filter: 'text', render: (r) => r.name },
+    { key: 'nature', label: 'Nature', width: 110, render: (r) => r.nature_display },
+    { key: 'schedule', label: 'Balance-sheet schedule', width: 240, render: (r) => r.schedule },
+    { key: 'numbering', label: 'Party codes', width: 170,
+      render: (r) => (r.code_typed ? 'Typed by hand' : r.code_digits && r.code_prefix ? `${r.code_prefix}${'0'.repeat(Math.max(r.code_digits - 1, 0))}1 …` : '—') },
+  ],
+  fields: [
+    { name: 'code', label: 'Code', maxLength: 10, hint: 'e.g. SD01 (CMC group code)' },
+    { name: 'name', label: 'Name', readOnlyOnEdit: true },
+    { name: 'nature', label: 'Nature', type: 'select', options: NATURES, readOnlyOnEdit: true },
+    { name: 'schedule', label: 'Balance-sheet schedule line', maxLength: 60, wide: true, section: 'Balance sheet',
+      hint: 'Groups with the same line are added together on the balance sheet, e.g. "Trade receivables"' },
+    { name: 'schedule_order', label: 'Order on the balance sheet', type: 'number' },
+    { name: 'code_prefix', label: 'Party code prefix', maxLength: 10, section: 'Numbering of party codes', hint: 'e.g. SD01 or SC' },
+    { name: 'code_digits', label: 'Digits after the prefix', type: 'number', hint: '0 = no automatic codes' },
+    { name: 'code_typed', label: 'Codes are typed by hand', type: 'checkbox' },
+  ],
+  blank: { nature: 'A', code: '', schedule: '', schedule_order: null, code_prefix: '', code_digits: 0, code_typed: false },
 }
 
 const DOC_TYPES = [
@@ -407,11 +465,16 @@ const series: MasterConfig<NumberSeries> = {
       hint: 'Monthly adds the month after the prefix (P4/06/0001), daily the day and month (P3/1705/0001), so numbers never repeat in the year',
     },
     { name: 'gstin', label: 'Only for GSTIN', maxLength: 15, hint: "Empty = any. Set it when a plant has its own GSTIN: GST wants a separate number run per GSTIN" },
+    { name: 'book_ledger', label: 'Fixed cash / bank ledger', type: 'lookup', endpoint: '/accounts/ledgers/',
+      display: (l: { code: string; name: string }) => `${l.code} - ${l.name}`,
+      hint: 'Vouchers of this series always use this account (CMC: B1 = SBI current account)' },
+    { name: 'entry_mode', label: 'Voucher entry', type: 'select',
+      options: [{ value: 'S', label: 'Single entry (cash / bank line added by itself)' }, { value: 'D', label: 'Double entry (both sides shown)' }] },
     { name: 'is_default', label: 'Default for this document type', type: 'checkbox' },
     { name: 'no_back_date', label: "No back dates: a new document can't be dated before the latest one", type: 'checkbox' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { gstin: '', doc_type: 'SI', reset_period: 'Y', next_number: 1, padding: 4, is_default: false, is_active: true, prefix: '', financial_year: null },
+  blank: { gstin: '', book_ledger: null, entry_mode: 'S', doc_type: 'SI', reset_period: 'Y', next_number: 1, padding: 4, is_default: false, is_active: true, prefix: '', financial_year: null },
 }
 
 const years: MasterConfig<any> = {
@@ -499,5 +562,6 @@ const vehicles: MasterConfig<Vehicle> = {
 export const TransporterScreen = () => <MasterScreen config={transporters} />
 export const VehicleScreen = () => <MasterScreen config={vehicles} />
 export const LedgerScreen = () => <MasterScreen config={ledgers} />
+export const AccountGroupScreen = () => <MasterScreen config={accountGroups} />
 export const SeriesScreen = () => <MasterScreen config={series} />
 export const YearsScreen = () => <><MasterScreen config={years} /><NextYearCard /></>

@@ -109,6 +109,27 @@ def inter_unit_ledger(company, other):
 PARTY_GROUPS = ("Sundry Debtors", "Sundry Creditors")
 
 
+def party_group(company, party_type):
+    """The account group a new party's ledger goes into: Sundry Creditors for suppliers, Sundry Debtors otherwise."""
+    ensure_company_ledgers(company)
+    return AccountGroup.objects.get(company=company, name="Sundry Creditors" if party_type == "S" else "Sundry Debtors")
+
+
+def next_party_code(company, party_type, *, lock=False):
+    """Legacy AGROUP.PRE_CODE / PRE_NO / PRE_CH: the code a new party of this type gets, or None when its group's codes
+    are typed by hand. With lock=True (inside a transaction, when saving) the group row is locked, so two people
+    adding a party at once never get the same code."""
+    from apps.masters.models import Party
+
+    group = party_group(company, party_type)
+    if lock:
+        group = AccountGroup.objects.select_for_update().get(pk=group.pk)
+    if not group.numbers_codes:
+        return None
+    taken = Party.objects.filter(company=company, code__startswith=group.code_prefix).values_list("code", flat=True)
+    return group.next_code(list(taken))
+
+
 def ensure_party_ledger(party):
     group_name = "Sundry Creditors" if party.party_type == "S" else "Sundry Debtors"
     if party.ledger_id:

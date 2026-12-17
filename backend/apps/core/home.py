@@ -213,7 +213,7 @@ def _open_items(companies, today):
     week_end = today + timedelta(days=7)
     out = {}
     for side, key in ((OpenItem.Side.RECEIVABLE, "receivable"), (OpenItem.Side.PAYABLE, "payable")):
-        items = (OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False).exclude(amount=F("settled"))
+        items = (OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False).billwise().exclude(amount=F("settled"))
                  .select_related("party"))
         total = due_week = ZERO
         late = defaultdict(lambda: ZERO)
@@ -314,7 +314,7 @@ def _finance(companies, today, has):
         due = {}
         for side, key in ((OpenItem.Side.RECEIVABLE, "from_customers"), (OpenItem.Side.PAYABLE, "to_suppliers")):
             items = [it for it in OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False, amount__gt=0,
-                                                          due_date__gte=today, due_date__lte=end)
+                                                          due_date__gte=today, due_date__lte=end).billwise()
                      .exclude(amount=F("settled")).select_related("party").order_by("due_date", "id") if it.outstanding > 0]
             due[key] = {"total": _s(sum((it.outstanding for it in items), ZERO)), "bills": len(items)}
             if side == OpenItem.Side.RECEIVABLE:
@@ -976,7 +976,7 @@ def _ageing(companies, today):
     from apps.accounts.models import OpenItem
 
     buckets = {"not_due": ZERO, **{f"{lo}_{hi or 'plus'}": ZERO for lo, hi in AGE_BUCKETS}}
-    items = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).exclude(amount=F("settled"))
+    items = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).billwise().exclude(amount=F("settled"))
     for it in items.only("amount", "settled", "due_date"):
         o = it.outstanding
         if o <= 0:

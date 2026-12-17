@@ -95,6 +95,8 @@ def check_voucher(voucher):
             raise ValidationError({"book": "Choose the cash or bank account."})
         if not is_book(book):
             raise ValidationError({"book": f"{book} is not a cash or bank account."})
+        if voucher.series.book_ledger_id and voucher.series.book_ledger_id != book.pk:
+            raise ValidationError({"book": f"Series {voucher.series.code} always uses {voucher.series.book_ledger.name}."})
         if voucher.kind == AccountVoucher.Kind.CASH and book.group.name == "Bank Accounts":
             raise ValidationError({"book": "Use a bank voucher for a bank account."})
         if voucher.kind == AccountVoucher.Kind.BANK and book.group.name != "Bank Accounts":
@@ -118,6 +120,8 @@ def check_voucher(voucher):
         party = party_of(line.account)
         if party is None:
             raise ValidationError({"lines": f"Line {line.line_no}: only party accounts can be adjusted against bills."})
+        if not line.account.billwise:
+            raise ValidationError({"lines": f"Line {line.line_no}: {party.name} is not kept bill by bill; leave its bills out."})
         side = allocs[0].open_item.side
         target = target_for(side, line.debit, line.credit)
         total = ZERO
@@ -176,8 +180,8 @@ def post_account_voucher(voucher, *, user=None, request=None):
 
     for line in lines:
         party = party_of(line.account)
-        if party is None:
-            continue
+        if party is None or not line.account.billwise:
+            continue  # not a party, or a party not kept bill by bill (no bills, no on-account balance)
         allocs = list(line.allocations.select_related("open_item"))
         side = allocs[0].open_item.side if allocs else default_side(party, line)
         for a in allocs:

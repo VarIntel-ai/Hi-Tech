@@ -113,6 +113,25 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
         require_perm(request, "purchase.cancel_purchaseorder")
         return self._fresh(services.close_order(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
 
+    def _order_line(self, request):
+        order = self.get_object()
+        line = order.lines.filter(pk=request.data.get("line") or 0).first()
+        if line is None:
+            raise ValidationError({"line": "Choose a line of this order."})
+        return line
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Close one line short (legacy PODATA.E_YN); the rest of the order stays open."""
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.close_order_line(self._order_line(request), reason=request.data.get("reason", ""),
+                                                     user=request.user, request=request))
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.reopen_order_line(self._order_line(request), user=request.user, request=request))
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         require_perm(request, "purchase.cancel_purchaseorder")

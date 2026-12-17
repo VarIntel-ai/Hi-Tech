@@ -26,7 +26,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  AccountGroupScreen, HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -44,7 +44,7 @@ import { MaterialShortage, ProductionPlan } from './screens/production/Planning'
 import { PlanVsActual, ProductionRegister, RejectionAnalysis } from './screens/production/Reports'
 import { WorkOrderEditor, WorkOrderList } from './screens/production/WorkOrders'
 import { PaymentAllocation } from './screens/accounts/Allocation'
-import { BalanceSheet, BankReconciliation, DayBook, LedgerStatement, ProfitLoss, TdsRegister, TrialBalance } from './screens/accounts/Books'
+import { BalanceSheet, BankReconciliation, DayBook, Depreciation, LedgerStatement, ProfitLoss, TdsRegister, TrialBalance } from './screens/accounts/Books'
 import { AccountVoucherEditor, AccountVoucherList } from './screens/accounts/Vouchers'
 import { Autopack, PackingExpire } from './screens/despatch/Autopack'
 import { PackingListEditor, PackingListList } from './screens/despatch/PackingLists'
@@ -83,6 +83,7 @@ export default function App() {
         <Route path="masters/transporters" element={<TransporterScreen />} />
         <Route path="masters/vehicles" element={<VehicleScreen />} />
         <Route path="masters/ledgers" element={<LedgerScreen />} />
+        <Route path="masters/account-groups" element={<AccountGroupScreen />} />
         <Route path="gate/photos" element={<UploadPhotos />} />
         <Route path="gate/entries" element={<GateEntryList />} />
         <Route path="gate/entries/:id" element={<GateEntryEditor />} />
@@ -165,6 +166,7 @@ export default function App() {
         <Route path="accounts/trial-balance" element={<TrialBalance />} />
         <Route path="accounts/profit-loss" element={<ProfitLoss />} />
         <Route path="accounts/balance-sheet" element={<BalanceSheet />} />
+        <Route path="accounts/depreciation" element={<Depreciation />} />
         <Route path="gst/einvoices" element={<EInvoiceQueue />} />
         <Route path="gst/einvoices/new" element={<EInvoiceNew />} />
         <Route path="gst/einvoices/:id" element={<EInvoiceDetail />} />

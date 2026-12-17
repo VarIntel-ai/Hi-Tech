@@ -235,6 +235,17 @@ class NumberSeries(models.Model):
     # P4/06/0001 stay two different numbers within the year. A yearly series counts on next_number, as before.
     reset_period = models.CharField(max_length=1, choices=Reset.choices, default=Reset.YEARLY)
 
+    class EntryMode(models.TextChoices):
+        SINGLE = "S", "Single entry (book line added by itself)"
+        DOUBLE = "D", "Double entry (both sides typed)"
+
+    # Legacy SERIES.BOOK_CODE: the series always uses this book (B1 = SBI current account, AG = the domestic sale book).
+    # A cash / bank voucher in it takes this ledger as its cash or bank account and cannot change it.
+    book_ledger = models.ForeignKey("accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                    help_text="Fixed cash / bank (or sales) ledger of this series")
+    # Legacy SERIES.SD_YN: D = the voucher is entered journal-style with both sides (B2 bank vouchers).
+    entry_mode = models.CharField(max_length=1, choices=EntryMode.choices, default=EntryMode.SINGLE)
+
     class Meta:
         ordering = ["doc_type", "code"]
         unique_together = [("company", "financial_year", "doc_type", "code")]

@@ -5,6 +5,7 @@ VMAS/VDATA -> Voucher/VoucherLine, NPB (pending bills) -> OpenItem
 (customer bills are receivables, supplier bills are payables).
 """
 
+import re
 from decimal import Decimal
 
 from django.conf import settings
@@ -26,10 +27,40 @@ class AccountGroup(models.Model):
     nature = models.CharField(max_length=1, choices=Nature.choices)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
     is_system = models.BooleanField(default=False)
+    # Legacy AGROUP.G_CODE: the group's own code (ledger codes and CMC imports refer to it).
+    code = models.CharField(max_length=10, blank=True, help_text="Group code, e.g. SD01 (legacy G_CODE)")
+    # Legacy AGROUP.SCH_CODE: the balance-sheet (Schedule III) line the group is shown under. Groups with the same
+    # schedule are added together on the balance sheet, in schedule_order.
+    schedule = models.CharField(max_length=60, blank=True, help_text="Balance-sheet schedule line, e.g. 'Property, plant & equipment'")
+    schedule_order = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Order of the schedule line on the balance sheet")
+    # Legacy AGROUP.PRE_CODE / PRE_NO / PRE_CH: party codes of this group are numbered prefix + digits (SD01 + 4 digits
+    # = SD011113), unless the code is typed by hand (PRE_CH).
+    code_prefix = models.CharField(max_length=10, blank=True, help_text="New party codes start with this, e.g. SD01")
+    code_digits = models.PositiveSmallIntegerField(default=0, help_text="Digits after the prefix (0 = no automatic codes)")
+    code_typed = models.BooleanField(default=False, help_text="Codes are typed by hand, not numbered")
 
     class Meta:
         ordering = ["name"]
         unique_together = [("company", "name")]
+        constraints = [models.UniqueConstraint(fields=["company", "code"], condition=~models.Q(code=""), name="uniq_account_group_code")]
+
+    @property
+    def numbers_codes(self):
+        return bool(self.code_prefix) and self.code_digits > 0 and not self.code_typed
+
+    def next_code(self, taken):
+        """The next party code of this group: prefix + (highest number in use + 1), zero-padded. `taken` = codes in use."""
+        pattern = re.compile(rf"^{re.escape(self.code_prefix)}(\d{{{self.code_digits}}})$")
+        used = [int(m.group(1)) for c in taken if (m := pattern.match(c or ""))]
+        n = max(used, default=0) + 1
+        code = f"{self.code_prefix}{str(n).zfill(self.code_digits)}"
+        taken = set(taken)
+        while code in taken:
+            n += 1
+            code = f"{self.code_prefix}{str(n).zfill(self.code_digits)}"
+        if len(str(n)) > self.code_digits:
+            raise ValueError(f"Group {self.name}: all {self.code_digits}-digit codes after {self.code_prefix} are used.")
+        return code
 
     def __str__(self):
         return self.name
@@ -68,6 +99,12 @@ class LedgerAccount(models.Model):
     # group in this unit's books. Payments one unit makes for the other go through it (see vouchers.post_account_voucher).
     inter_unit_company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                                            help_text="The other unit this ledger stands for")
+    # Legacy ACMAS.DREF_YN: the party is not kept bill by bill. It is left out of outstanding and ageing lists, and
+    # vouchers do not ask which bills a payment settles.
+    billwise = models.BooleanField(default=True, help_text="Keep this party's bills one by one (outstanding, ageing)")
+    # Legacy ACMAS.DEP_YN / DEP_RATE: a fixed asset depreciated on the written-down value at this rate a year.
+    depreciable = models.BooleanField(default=False, help_text="Fixed asset: depreciate at the year end")
+    depreciation_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0, help_text="Written-down-value rate % a year")
 
     class Meta:
         ordering = ["name"]
@@ -167,6 +204,12 @@ class VoucherLine(models.Model):
         ordering = ["id"]
 
 
+class OpenItemQuerySet(models.QuerySet):
+    def billwise(self):
+        """Leave out parties whose ledger is not kept bill by bill (legacy ACMAS.DREF_YN): outstanding and ageing skip them."""
+        return self.exclude(party__ledger__billwise=False)
+
+
 class OpenItem(models.Model):
     """A bill awaiting settlement.
 
@@ -190,6 +233,8 @@ class OpenItem(models.Model):
     source_model = models.CharField(max_length=60, blank=True)
     source_id = models.PositiveBigIntegerField(null=True, blank=True)
     is_cancelled = models.BooleanField(default=False)
+
+    objects = OpenItemQuerySet.as_manager()
 
     class Meta:
         ordering = ["due_date", "id"]

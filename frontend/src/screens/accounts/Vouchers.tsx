@@ -166,9 +166,17 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
     if (voucher.data) setForm({ ...voucher.data, lines: voucher.data.lines.map((l) => ({ ...l, key: `s${l.id}` })) })
   }, [voucher.data])
   const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
+  // Legacy SERIES.BOOK_CODE: a series tied to one bank / cash ledger (B1 = SBI) always uses it; the box is locked.
+  const currentSeries = (series.data ?? []).find((x) => x.id === form.series)
+  const fixedBook = kind !== 'J' ? currentSeries?.book_ledger ?? null : null
+  // Legacy SERIES.SD_YN = D: the voucher is shown journal-style, with the cash / bank line as well.
+  const doubleEntry = kind !== 'J' && currentSeries?.entry_mode === 'D'
   useEffect(() => {
-    if (isNew && kind !== 'J' && !form.book && bookOptions.length) setForm((f) => ({ ...f, book: bookOptions[0].id }))
-  }, [isNew, kind, form.book, bookOptions])
+    if (editable && fixedBook && form.book !== fixedBook) setForm((f) => ({ ...f, book: fixedBook }))
+  }, [editable, fixedBook, form.book])
+  useEffect(() => {
+    if (isNew && kind !== 'J' && !form.book && !fixedBook && bookOptions.length) setForm((f) => ({ ...f, book: bookOptions[0].id }))
+  }, [isNew, kind, form.book, fixedBook, bookOptions])
 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<Line>) => setForm((f) => ({ ...f, lines: f.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) }))
@@ -206,6 +214,12 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   const cr = form.lines.reduce((s, l) => s + num(l.credit), 0)
   const net = cr - dr // + money comes in to the book
   const book = (books.data ?? []).find((b) => b.id === form.book)
+  const bookChoices = bookOptions.map((b) => ({ value: b.id, label: b.name }))
+  if (fixedBook && !bookChoices.some((b) => b.value === fixedBook)) bookChoices.push({ value: fixedBook, label: currentSeries?.book_ledger_name ?? 'Series account' })
+  const bookName = book?.name ?? bookChoices.find((b) => b.value === form.book)?.label ?? 'book'
+  // Double entry: the book's own line balances the others, so both totals come out equal.
+  const showDr = dr + (doubleEntry ? Math.max(net, 0) : 0)
+  const showCr = cr + (doubleEntry ? Math.max(-net, 0) : 0)
   const facts: [string, string][] = v && !isNew ? [
     ...(v.voucher_type ? [['Entry type', v.voucher_type] as [string, string]] : []),
     ...(v.posted_at ? [['Posted', dateTime(v.posted_at)] as [string, string]] : []),
@@ -241,8 +255,8 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(val) => set({ date: val })} /></Field>
               {kind !== 'J' && (
                 <Field label={kind === 'C' ? 'Cash account' : 'Bank account'} error={fieldError(err, 'book')}
-                  hint={book ? `Balance today ₹ ${money(book.balance)}` : undefined}>
-                  <Select value={form.book ?? ''} onChange={(val) => set({ book: Number(val) })} options={bookOptions.map((b) => ({ value: b.id, label: b.name }))} />
+                  hint={fixedBook ? `Fixed by series ${currentSeries?.code}` : book ? `Balance today ₹ ${money(book.balance)}` : undefined}>
+                  <Select value={form.book ?? ''} disabled={Boolean(fixedBook)} onChange={(val) => set({ book: Number(val) })} options={bookChoices} />
                 </Field>
               )}
               {kind === 'B' && <>
@@ -268,6 +282,15 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
               <Th className="min-w-[180px]">Line narration</Th><Th>Bills adjusted</Th>{editable && <Th />}
             </tr></thead>
             <tbody>
+              {doubleEntry && form.book && (
+                <Tr>
+                  <Td muted>—</Td>{otherUnits.length > 0 && <Td />}
+                  <Td><span className="font-medium">{bookName}</span> <span className="text-paragraph-xs text-text-sub-600">balances the lines</span></Td>
+                  <Td align="right" className="tabular-nums">{net > 0 ? money(net) : ''}</Td>
+                  <Td align="right" className="tabular-nums">{net < 0 ? money(-net) : ''}</Td>
+                  <Td /><Td />{editable && <Td />}
+                </Tr>
+              )}
               {form.lines.map((l, i) => {
                 const adjusted = l.allocations.reduce((s, a) => s + Math.abs(num(a.amount)), 0)
                 return (
@@ -304,13 +327,13 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
             <tfoot>
               <tr>
                 <Tf colSpan={otherUnits.length > 0 ? 3 : 2} align="right" className="font-normal text-text-sub-600">Total</Tf>
-                <Tf align="right" className="tabular-nums">{money(dr)}</Tf>
-                <Tf align="right" className="tabular-nums">{money(cr)}</Tf>
+                <Tf align="right" className="tabular-nums">{money(showDr)}</Tf>
+                <Tf align="right" className="tabular-nums">{money(showCr)}</Tf>
                 <Tf colSpan={editable ? 3 : 2}>
                   {kind === 'J'
                     ? <span className={cn(dr === cr ? 'text-success-base' : 'text-error-base')}>{dr === cr ? 'Balanced' : `Difference ₹ ${money(Math.abs(dr - cr))}`}</span>
-                    : net > 0 ? <span>Received into {book?.name ?? 'book'}: <b className="tabular-nums">₹ {money(net)}</b></span>
-                    : net < 0 ? <span>Paid from {book?.name ?? 'book'}: <b className="tabular-nums">₹ {money(-net)}</b></span> : ''}
+                    : net > 0 ? <span>Received into {bookName}: <b className="tabular-nums">₹ {money(net)}</b></span>
+                    : net < 0 ? <span>Paid from {bookName}: <b className="tabular-nums">₹ {money(-net)}</b></span> : ''}
                 </Tf>
               </tr>
             </tfoot>
@@ -361,6 +384,13 @@ function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable
     return (
       <Modal title="Not a party account" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
         <p className="text-paragraph-sm text-text-sub-600">Only customer and supplier accounts have bills to adjust.</p>
+      </Modal>
+    )
+  }
+  if (party.billwise === false) {
+    return (
+      <Modal title={party.name} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+        <p className="text-paragraph-sm text-text-sub-600">This party is not kept bill by bill (ledger master), so there are no bills to set the payment against.</p>
       </Modal>
     )
   }

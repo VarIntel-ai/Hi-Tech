@@ -28,7 +28,7 @@ recomputes OpenItem.settled from all allocations and adjustments (so the app's o
 
 Reads from --dir (tab-separated, header row; C(x) = text with CR/LF/TAB replaced by spaces, D(x) = CONVERT(varchar(10),x,23)):
 
-  series.tsv, vmas.tsv, vdata.tsv   (see load_cmc_vouchers)
+  series.tsv, vmas.tsv, vdata.tsv, dcnotes.tsv   (see load_cmc_vouchers)
   npb.tsv     NPID BILLID MBID VMDATAID SR_CODE BILL_NO BILL_DATE AC_CODE T_BAMT P_DO
       SELECT NPID, ISNULL(BILLID,0), ISNULL(MBID,0), ISNULL(VMDATAID,0), ISNULL(SR_CODE,''), C(BILL_NO), D(BILL_DATE),
              AC_CODE, ISNULL(T_BAMT,0), D(P_DO)
@@ -51,7 +51,10 @@ from apps.accounts.models import (
 from apps.purchase.models import PurchaseBill
 from apps.sales.models import DocStatus, SalesInvoice
 
-from ._cmc import KO_REMARK, KO_SOURCE, ZERO, Ledgers, Years, cmc_number, company_from, dec, day, num, read, report, series_modes, text
+from ._cmc import (
+    KO_REMARK, KO_SOURCE, ZERO, Ledgers, SalesNotes, Years, cmc_number, company_from, dec, day, num, read, report, series_modes,
+    text,
+)
 from .load_cmc_vouchers import NOTES, vdata_by_vmid
 
 R, P = OpenItem.Side.RECEIVABLE, OpenItem.Side.PAYABLE
@@ -100,10 +103,14 @@ class Command(BaseCommand):
         self.vm = {}
         self.note_vmid = {}  # (SR, CC_NO, date) -> VMID
         self.mb_vmid = {}  # MBID -> VMID
+        loaded_notes = SalesNotes(company, folder, years)
         for row in read(folder, "vmas.tsv"):
             row += [""] * (11 - len(row))
             vmid, sr, cc_no, t_date = row[0], row[1], num(row[2]), day(row[3])
             number = cmc_number(sr, modes.get(sr, "Y"), cc_no, t_date, years(t_date))
+            note = loaded_notes.get(sr, cc_no, t_date) if sr in NOTES else None
+            if note is not None:
+                number = note.number  # step 3 gave the voucher the loaded SalesNote's number (H2/26-27/00085)
             self.vm[vmid] = {"sr": sr, "date": t_date, "number": number, "billid": num(row[4]), "mbid": num(row[5])}
             if sr in NOTES:
                 self.note_vmid[(sr, cc_no, t_date)] = vmid

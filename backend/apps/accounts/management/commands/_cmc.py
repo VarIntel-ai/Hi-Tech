@@ -115,6 +115,29 @@ class Years:
         raise CommandError(f"{self.company.code} has no financial year for {when}. Add it under Financial years first.")
 
 
+class SalesNotes:
+    """The SalesNote the sales load (load_cmc_sale_bills) made for a CMC note voucher. That load numbers notes as the
+    IRP has them (H2/26-27/00085), not 02/26-27/85, and tags each "Loaded from CMC (BILLMAS_DC n)"; dcnotes.tsv
+    (BILLMAS_DC: BILLID SR_CODE CC_NO T_DATE) gives n for a VMAS note (SR_CODE, CC_NO, financial year)."""
+
+    def __init__(self, company, folder, years):
+        from apps.sales.models import SalesNote
+
+        self.years = years
+        by_id = {}
+        for note in SalesNote.objects.filter(company=company, remarks__startswith="Loaded from CMC (BILLMAS_DC ").only(
+                "pk", "number", "voucher_id", "remarks"):
+            by_id[note.remarks.split("BILLMAS_DC ", 1)[1].split(")", 1)[0]] = note
+        self.notes = {}
+        for billid, sr, cc_no, t_date, *_ in read(folder, "dcnotes.tsv", required=False):
+            note, when = by_id.get(text(billid)), day(t_date)
+            if note is not None and when:
+                self.notes[(text(sr), num(cc_no), years(when).pk)] = note
+
+    def get(self, sr, cc_no, when):
+        return self.notes.get((sr, cc_no, self.years(when).pk))
+
+
 def series_modes(folder):
     """SR_CODE -> SERIES.YMD (Y yearly, M monthly, D daily) from series.tsv; CMC's values if the file is missing."""
     modes = {"S1": "M", "P4": "M", "B2": "M", "P3": "D", "JV": "D"}

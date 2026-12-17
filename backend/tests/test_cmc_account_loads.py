@@ -202,3 +202,38 @@ class CmcLoadDryRunAndWaitTests(TestCase):
         self.assertEqual(Item.objects.get(company=self.company, code="M-5102-000 (RE-WORK)").sale_rate, 0)
         self.assertIn("left out: no rate / 0.0001 placeholder: 1", out)
         self.assertIn("left out: item not in the app: 2", out)
+
+
+class CmcLoadedSalesNoteTests(TestCase):
+    """A note the sales load made (numbered as the IRP has it, tagged with its BILLMAS_DC id) gets CMC's voucher under
+    its own number; the open item follows it."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from apps.sales.models import SalesNote
+
+        cls.company = setup_company()
+        run("load_cmc_ledgers")
+        fy = FinancialYear.objects.get(company=cls.company, name="2026-27")
+        series, _ = NumberSeries.objects.get_or_create(company=cls.company, financial_year=fy, doc_type=DocType.DEBIT_NOTE,
+                                                       code="D3", defaults={"name": "D3", "prefix": "D3/2026-27/", "padding": 5})
+        cls.note = SalesNote.objects.create(
+            company=cls.company, financial_year=fy, series=series, number="D3/2026-27/00003", date=date(2026, 10, 9),
+            status=DocStatus.POSTED, note_type=SalesNote.NoteType.DEBIT, party=Party.objects.get(company=cls.company, code="SD00046"),
+            grand_total=D("187513.03"), remarks="Loaded from CMC (BILLMAS_DC 300)")
+        add_cj_bills(cls.company)
+        run("load_cmc_vouchers")
+        run("load_cmc_open_items")
+
+    def test_note_voucher_takes_the_notes_number(self):
+        self.note.refresh_from_db()
+        self.assertEqual((self.note.voucher.number, self.note.voucher.voucher_type), ("D3/2026-27/00003", "DBN"))
+        self.assertFalse(Voucher.objects.filter(company=self.company, number="D3/26-27/3").exists())
+        item = OpenItem.objects.get(company=self.company, doc_number="D3/2026-27/00003")
+        self.assertEqual((item.doc_type, item.amount, item.source_id), ("DN", D("187513.03"), self.note.voucher_id))
+
+    def test_second_run_books_nothing_twice(self):
+        before = counts()
+        self.assertIn("notes already booked: 2", run("load_cmc_vouchers"))
+        run("load_cmc_open_items")
+        self.assertEqual(counts(), before)

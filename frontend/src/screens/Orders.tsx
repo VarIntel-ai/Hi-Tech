@@ -30,6 +30,9 @@ const ORDER_COLUMNS: GridColumn<CustomerOrder>[] = [
     cell: (o) => <>{o.customer_po_no} {o.customer_po_date && <span className="text-text-sub-600">{date(o.customer_po_date)}</span>}</> },
   { key: 'lines', label: 'Lines', width: 80, align: 'right', filter: 'number', cell: (o) => o.lines.length },
   { key: 'status', label: 'Status', width: 120, filter: { options: ORDER_STATUSES }, text: (o) => o.status_display, cell: (o) => <StatusBadge status={o.status} label={o.status_display} /> },
+  { key: 'approval', label: 'Authorised', width: 130, filter: { options: [{ value: 'P', label: 'Waiting' }, { value: 'A', label: 'Authorised' }] },
+    text: (o) => (o.approval_status === 'P' ? 'Waiting' : 'Authorised'),
+    cell: (o) => (o.approval_status === 'P' ? <StatusBadge status="PENDING" label="Waiting" /> : <span className="text-text-sub-600">Authorised</span>) },
 ]
 
 export function OrderList() {
@@ -99,6 +102,14 @@ export function OrderEditor() {
     mutationFn: () => api(`/sales/orders/${id}/close/`, { method: 'POST' }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/sales/orders'] }),
   })
+  const authorise = useMutation({
+    mutationFn: () => api<CustomerOrder>(`/sales/orders/${id}/authorise/`, { method: 'POST' }),
+    onSuccess: (saved) => {
+      setForm(saved)
+      void queryClient.invalidateQueries({ queryKey: ['/sales/orders'] })
+      setNotice(`Order ${saved.number} authorised.`)
+    },
+  })
   const amendSave = useMutation({
     mutationFn: (a: { date: string; reason: string }) => {
       const { lines, customer_po_no, customer_po_date, ship_to, remarks, valid_upto } = form
@@ -126,7 +137,7 @@ export function OrderEditor() {
   })
   const canChange = !isNew && order.data?.status !== 'X' && can('sales.change_customerorder')
   const total = form.lines.reduce((s, l) => s + Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100), 0)
-  const err = save.error ?? close.error ?? lineAction.error
+  const err = save.error ?? close.error ?? lineAction.error ?? authorise.error
   const linesError = fieldError(err, 'lines')
 
   if (!isNew && order.isLoading) return <Loading />
@@ -140,10 +151,14 @@ export function OrderEditor() {
           <span className="flex items-center gap-1.5">
             <StatusBadge status={order.data?.status ?? 'O'} label={order.data?.status_display} />
             {order.data?.expired && order.data.status === 'O' && <StatusBadge status="PENDING" label={`Expired ${date(order.data.valid_upto)}`} />}
+            {order.data?.approval_status === 'P' && <StatusBadge status="PENDING" label="Waiting for authorisation" />}
           </span>
         ) : undefined}
       >
         <ButtonLink icon={RiArrowLeftLine} to="/sales/orders">List</ButtonLink>
+        {!isNew && order.data?.approval_status === 'P' && order.data.status === 'O' && can('sales.authorise_customerorder') && (
+          <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => authorise.mutate()} disabled={authorise.isPending}>Authorise</Button>
+        )}
         {!isNew && order.data?.status === 'O' && can('sales.change_customerorder') && <Button icon={RiCheckDoubleLine} onClick={() => close.mutate()}>Close order</Button>}
         {editable && !isNew && <Button icon={RiEditLine} onClick={() => { setNotice(''); setAmend({ date: today(), reason: '' }) }}
           title="Save the changes as a new revision; the order as it is now is kept in the history">Save as amendment</Button>}

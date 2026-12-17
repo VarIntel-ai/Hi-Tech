@@ -318,10 +318,16 @@ class Item(CompanyModel):
     # The department that owns the item (legacy NITEM.D_CODE).
     department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.SET_NULL, related_name="items")
     is_active = models.BooleanField(default=True)
+    # Item authorisation (legacy S1061 Item Authorization): a new item can wait for approval; the home screen lists
+    # the ones waiting. Existing items are approved.
+    approval_status = models.CharField(max_length=1, choices=[("P", "Pending approval"), ("A", "Approved")], default="A")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    approved_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["code"]
         unique_together = [("company", "code")]
+        permissions = [("approve_item", "Can authorise items")]
 
     def __str__(self):
         return f"{self.code} - {self.name}"

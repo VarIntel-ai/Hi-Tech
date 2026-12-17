@@ -1,7 +1,7 @@
 import { ShareMenu } from '../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
-  RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
+  RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -58,7 +58,7 @@ function NoteForm() {
   const { can } = useSession()
   // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
   const [params] = useSearchParams()
-  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null })
+  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null, vehicle_no: '', driver_name: '', transporter_name: '', packages: 0, packing_note: '' })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -107,7 +107,11 @@ function NoteForm() {
   const payload = () => ({
     ...form,
     customer_ref_date: form.customer_ref_date || null,
-    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct, against_line }) => ({ item, description, qty, rate, discount_pct: discount_pct || '0', against_line: against_line ?? null })),
+    packages: form.packages || 0,
+    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct, against_line, pack_qty, packets, box_breakdown }) => ({
+      item, description, qty, rate, discount_pct: discount_pct || '0', against_line: against_line ?? null,
+      pack_qty: pack_qty || '0', packets: packets || 0, box_breakdown: box_breakdown ?? '',
+    })),
   })
   const save = useMutation({
     mutationFn: () =>
@@ -198,11 +202,30 @@ function NoteForm() {
               )}
             </FormGrid>
           </Card>
+          <Card title="Transport" icon={RiTruckLine} description="How returned goods came back: printed on the note">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Vehicle no." error={fieldError(err, 'vehicle_no')}>
+                <TextInput value={form.vehicle_no ?? ''} maxLength={15} onChange={(v) => set({ vehicle_no: v.toUpperCase().replace(/\s/g, '') })} />
+              </Field>
+              <Field label="Driver" error={fieldError(err, 'driver_name')}>
+                <TextInput value={form.driver_name ?? ''} maxLength={60} onChange={(v) => set({ driver_name: v })} />
+              </Field>
+              <Field label="Transporter" error={fieldError(err, 'transporter_name')} wide>
+                <TextInput value={form.transporter_name ?? ''} maxLength={100} onChange={(v) => set({ transporter_name: v })} />
+              </Field>
+              <Field label="Packages" error={fieldError(err, 'packages')} hint="Boxes or packages that came back">
+                <TextInput type="number" min={0} value={String(form.packages ?? 0)} onChange={(v) => set({ packages: Math.max(0, Math.floor(Number(v) || 0)) })} />
+              </Field>
+              <Field label="Packing" error={fieldError(err, 'packing_note')} hint="As printed, e.g. 1 TROLLY">
+                <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
+              </Field>
+            </FormGrid>
+          </Card>
         </fieldset>
 
         <Card title="Items" icon={RiShoppingCart2Line} description="For a rate difference, enter the quantity and the difference in rate per unit." bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
-          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines} />
+          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines} showBoxes />
         </Card>
 
         {Boolean(form.against_invoice) && (

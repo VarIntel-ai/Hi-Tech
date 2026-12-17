@@ -9,8 +9,10 @@ import { Button, Card, Checkbox, ErrorBanner, Notice, PageHeader } from '../../c
 
 /** The switches that change how this company works (the legacy company settings). Only rules the system
  *  enforces are listed here; each one says what it changes. */
-type Rules = Pick<Company, 'einvoice_enabled' | 'round_off_invoice' | 'allow_negative_stock' | 'f57_mandatory' | 'allow_over_order_invoice' | 'purchase_receipt_needs_po'>
-const KEYS: (keyof Rules)[] = ['einvoice_enabled', 'round_off_invoice', 'allow_negative_stock', 'f57_mandatory', 'allow_over_order_invoice', 'purchase_receipt_needs_po']
+type Rules = Pick<Company, 'einvoice_enabled' | 'round_off_invoice' | 'allow_negative_stock' | 'f57_mandatory' | 'allow_over_order_invoice' | 'purchase_receipt_needs_po'
+  | 'gate_entry_required' | 'multi_po_receipt' | 'item_authorisation' | 'order_authorisation'>
+const KEYS: (keyof Rules)[] = ['einvoice_enabled', 'round_off_invoice', 'allow_negative_stock', 'f57_mandatory', 'allow_over_order_invoice', 'purchase_receipt_needs_po',
+  'gate_entry_required', 'multi_po_receipt', 'item_authorisation', 'order_authorisation']
 
 function Rule({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -63,10 +65,20 @@ export function CompanyRules() {
             'When off, anything that takes stock out (invoices, store issues, despatch, production, cancelling a receipt) is refused if the store does not hold the quantity.')}
           {rule('allow_over_order_invoice', 'Allow an invoice above the customer order balance',
             'When off, an invoice line linked to an order line is refused if it takes more than the quantity still open on that order.')}
+          {rule('order_authorisation', 'New customer orders wait for authorisation',
+            'A new order is listed under "needs attention" for whoever may authorise orders, until they authorise it.')}
+        </Card>
+        <Card title="Masters">
+          {rule('item_authorisation', 'New items wait for authorisation',
+            'A new item is listed under "needs attention" for whoever may authorise items, until they authorise it.')}
         </Card>
         <Card title="Purchase">
           {rule('purchase_receipt_needs_po', 'Purchase receipts need a purchase order',
             'Every line of a purchase receipt must be picked from an authorised purchase order; items without an order are refused.')}
+          {rule('gate_entry_required', 'Purchase receipts need a gate entry',
+            'Goods are entered at the gate first: a purchase receipt without its gate entry is refused.')}
+          {rule('multi_po_receipt', 'One receipt may take several purchase orders',
+            'When off, all lines of a purchase receipt must come from the same purchase order.')}
           <div className="py-3 text-paragraph-xs text-text-sub-600">
             <p className="text-label-sm text-text-strong-950">Always on, for every company</p>
             <ul className="mt-1 list-disc pl-5">

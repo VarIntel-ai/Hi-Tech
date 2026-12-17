@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from django.contrib.auth.models import Group
 from django.core.cache import cache
-from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, Subquery, Sum
+from django.db.models import CharField, Count, DecimalField, Exists, F, Max, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view
@@ -703,7 +703,7 @@ TONE_RANK = {"error": 0, "warning": 1, "information": 2}
 PRIORITY = [
     "jw_over_limit", "einvoice_failed", "einvoice_late", "despatch_due", "ewb_expiring", "stock_low", "qc_hold", "jw_near_limit", "payments_late",
     "packed_unbilled", "qc_pending", "gate_open", "jw_receipt_auth", "mrn_auth", "incoming_qc",
-    "draft_invoices", "wo_approval", "po_approval", "mrn_unbilled", "pdc_due",
+    "draft_invoices", "wo_approval", "po_approval", "order_auth", "item_auth", "party_auth", "mrn_unbilled", "pdc_due",
 ]
 
 
@@ -887,13 +887,31 @@ def _attention(companies, has, today, sections):
     if has("gate.view_gateentry"):
         add("gate_open", "Loads waiting at the gate", waiting_at_gate(GateEntry.objects.filter(company__in=companies)).count(),
             tone="information", to="/gate/entries?waiting=true")
-    if has("gate.view_jobworkreceipt"):
-        add("jw_receipt_auth", "Receipts to approve", JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.DRAFT).count(),
-            tone="information", to="/gate/receipts?status=D")
+    # Documents and masters waiting for someone's approval, each shown to whoever may approve it (items, accounts and
+    # customer orders are CMC's TASKMAS Item / Account / Customer Order Authorization reminders). One query for all of
+    # them: a UNION with one part per row shown.
+    from apps.masters.models import Item, Party
+    from apps.sales.models import CustomerOrder
 
-    if has("purchase.authorise_purchaseorder"):
-        add("po_approval", "Purchase orders to approve", PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT).count(),
-            tone="information", to="/purchase/approval")
+    waiting = [
+        ("jw_receipt_auth", "gate.view_jobworkreceipt", "Receipts to approve", "/gate/receipts?status=D",
+         JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.DRAFT)),
+        ("po_approval", "purchase.authorise_purchaseorder", "Purchase orders to approve", "/purchase/approval",
+         PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT)),
+        ("item_auth", "masters.approve_item", "Items to authorise", "/masters/items",
+         Item.objects.filter(company__in=companies, approval_status="P", is_active=True)),
+        ("party_auth", "masters.approve_party", "Accounts to approve", "/purchase/suppliers",
+         Party.objects.filter(company__in=companies, approval_status="P", is_active=True)),
+        ("order_auth", "sales.authorise_customerorder", "Customer orders to authorise", "/sales/orders",
+         CustomerOrder.objects.filter(company__in=companies, approval_status="P", status=CustomerOrder.Status.OPEN)),
+    ]
+    waiting = [w for w in waiting if has(w[1])]
+    if waiting:
+        parts = [qs.order_by().annotate(k=Value(key, output_field=CharField())).values("k").annotate(n=Count("pk")).values_list("k", "n")
+                 for key, _perm, _label, _to, qs in waiting]
+        counts = dict(parts[0].union(*parts[1:], all=True)) if len(parts) > 1 else dict(parts[0])
+        for key, _perm, label, to, _qs in waiting:
+            add(key, label, counts.get(key, 0), tone="information", to=to)
     if has("purchase.view_materialreceipt"):
         add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company__in=companies, status=MaterialReceipt.Status.DRAFT).count(),
             tone="information", to="/purchase/receipts?status=D")

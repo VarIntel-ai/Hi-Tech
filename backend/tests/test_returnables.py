@@ -95,7 +95,7 @@ class ReturnableApiTests(TestCase):
     def test_department_codes_made_from_indent_text(self):
         from importlib import import_module
 
-        mig = import_module("apps.purchase.migrations.0005_indent_location_indent_purpose_indentline_rate_and_more")
+        mig = import_module("apps.purchase.migrations.0006_indent_location_indent_purpose_indentline_rate_and_more")
         taken = {"STORES"}
         self.assertEqual(mig._code("Stores", taken), "STORES2")
         self.assertEqual(mig._code("Quality Assurance", taken), "QUALITYASS")

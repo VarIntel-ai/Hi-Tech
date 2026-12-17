@@ -171,6 +171,9 @@ const SENTENCES: Record<string, Writer> = {
   draft_invoices: (n) => one(n, '1 bill is saved as draft.', '{n} bills are saved as draft.'),
   wo_approval: (n) => one(n, 'Approval pending for 1 work order.', 'Approval pending for {n} work orders.'),
   po_approval: (n) => one(n, 'Approval pending for 1 purchase order.', 'Approval pending for {n} purchase orders.'),
+  order_auth: (n) => one(n, 'Authorisation pending for 1 customer order.', 'Authorisation pending for {n} customer orders.'),
+  item_auth: (n) => one(n, 'Authorisation pending for 1 new item.', 'Authorisation pending for {n} new items.'),
+  party_auth: (n) => one(n, 'Approval pending for 1 account.', 'Approval pending for {n} accounts.'),
   mrn_unbilled: (n) => one(n, "Supplier's bill pending for 1 purchase.", "Supplier's bill pending for {n} purchases."),
   pdc_due: (n) => one(n, '1 cheque is due this week.', '{n} cheques are due this week.'),
 }

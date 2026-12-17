@@ -60,7 +60,7 @@ class NoteFilter(DocumentFilter):
 class OrderFilter(DocumentFilter):
     class Meta:
         model = CustomerOrder
-        fields = ["status", "party", "series"]
+        fields = ["status", "party", "series", "approval_status"]
 
 
 # The invoice and note lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
@@ -110,11 +110,27 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     grid_columns = {
         "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
         "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
+        "approval": Col("approval_status", CHOICE),
     }
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        company = self.get_company()
+        # With order authorisation on (legacy S5018), a new order waits for someone who may authorise it.
+        extra = {"approval_status": "P"} if company.order_authorisation else {}
+        serializer.save(company=company, created_by=self.request.user, **extra)
         audit.record("CREATE", serializer.instance, request=self.request)
+
+    @action(detail=True, methods=["post"])
+    def authorise(self, request, pk=None):
+        """Authorise an order waiting for it (legacy S5018 Customer Order Authorization: POMAST.A_YN / AUTH_USER)."""
+        require_perm(request, "sales.authorise_customerorder")
+        order = self.get_object()
+        if order.approval_status != "P":
+            raise ValidationError("This order is already authorised.")
+        order.approval_status, order.authorised_by, order.authorised_at = "A", request.user, timezone.now()
+        order.save(update_fields=["approval_status", "authorised_by", "authorised_at", "updated_at"])
+        audit.record("AUTHORISE", order, request=request, changes={"authorised": True, "screen": "Customer order authorisation"})
+        return Response(self.get_serializer(order).data)
 
     def perform_destroy(self, instance):
         if any(line.invoiced_qty() for line in instance.lines.all()):
@@ -231,6 +247,12 @@ class TransportInput(serializers.ModelSerializer):
 
     def validate_lr_no(self, value):
         return (value or "").strip()
+
+    def validate_manual_ewb_no(self, value):
+        value = "".join((value or "").split())
+        if value and (len(value) != 12 or not value.isdigit()):
+            raise serializers.ValidationError("An e-way bill no. is 12 digits.")
+        return value
 
     def validate_driver_mobile(self, value):
         digits = "".join(ch for ch in (value or "") if ch.isdigit())

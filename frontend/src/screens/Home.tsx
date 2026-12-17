@@ -75,6 +75,25 @@ export function CompanySettings() {
             {text('bank_account_no', 'Bank account no.')}
             {text('bank_ifsc', 'IFSC', { maxLength: 11 })}
             {text('bank_branch', 'Bank branch')}
+            {text('bank_micr', 'MICR', { maxLength: 9 })}
+          </FormGrid>
+        </Card>
+        <Card title="Signatory and forms" description="Printed on invoices, notes and purchase orders">
+          <FormGrid>
+            {text('signatory_name', 'Authorised signatory', { hint: 'Printed under the signature, e.g. HARI OM CHAUHAN' })}
+            {text('signatory_designation', 'Designation', { hint: 'e.g. ACCOUNT MANAGER' })}
+            {text('po_form_no', 'Purchase order form no.', { hint: 'ISO form no. printed on purchase orders, e.g. FM/PR/01 REV NO. 1' })}
+          </FormGrid>
+        </Card>
+        <Card title="Person responsible" description="For TDS and other returns">
+          <FormGrid>
+            {(['name', 'designation', 'pan', 'address', 'city', 'state', 'pin'] as const).map((k) => (
+              <Field key={k} label={{ name: 'Name', designation: 'Designation', pan: 'PAN', address: 'Address', city: 'City', state: 'State', pin: 'PIN code' }[k]}
+                wide={k === 'address'}>
+                <TextInput value={form.responsible_person?.[k] ?? ''} maxLength={k === 'pan' ? 10 : k === 'pin' ? 6 : 100}
+                  onChange={(v) => set({ responsible_person: { ...(form.responsible_person ?? {}), [k]: k === 'pan' ? v.toUpperCase() : v } })} />
+              </Field>
+            ))}
           </FormGrid>
         </Card>
         <Card title="Invoicing">

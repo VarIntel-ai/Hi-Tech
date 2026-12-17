@@ -16,5 +16,6 @@ router.register("items", views.ItemViewSet)
 router.register("parties", views.PartyViewSet)
 router.register("party-items", views.PartyItemViewSet)
 router.register("supplier-groups", views.SupplierGroupViewSet)
+router.register("departments", views.DepartmentViewSet)
 router.register("party-categories", views.PartyCategoryViewSet)
 urlpatterns = router.urls

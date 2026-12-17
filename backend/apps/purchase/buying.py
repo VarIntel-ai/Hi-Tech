@@ -64,7 +64,7 @@ def cancel_indent(indent, *, reason, close=False, user=None, request=None):
     indent = Indent.objects.select_for_update().get(pk=indent.pk)
     if not reason:
         raise ValidationError({"reason": "Give a reason."})
-    ordered = any(l.ordered_qty() for l in indent.lines.all())
+    ordered = any(l.ordered_qty() or l.issued_qty() for l in indent.lines.all())
     if close:
         if indent.status != Indent.Status.APPROVED:
             raise ValidationError("Only an approved indent can be closed.")
@@ -73,7 +73,7 @@ def cancel_indent(indent, *, reason, close=False, user=None, request=None):
         if indent.status in (Indent.Status.CANCELLED, Indent.Status.CLOSED):
             raise ValidationError("This indent is already closed or cancelled.")
         if ordered:
-            raise ValidationError("Purchase orders are made against this indent. Close it instead, so the rest is not ordered.")
+            raise ValidationError("Purchase orders or returnable issues are made against this indent. Close it instead, so the rest is not used.")
         indent.status = Indent.Status.CANCELLED
     indent.cancel_reason = reason[:200]
     indent.save(update_fields=["status", "cancel_reason", "updated_at"])
@@ -101,6 +101,8 @@ def check_order_indents(order):
             continue
         if il.indent.company_id != order.company_id or il.item_id != line.item_id:
             raise ValidationError(f"Line {line.line_no}: the indent line is for another item.")
+        if il.indent.purpose != Indent.Purpose.PURCHASE:
+            raise ValidationError(f"Line {line.line_no}: {il.indent} is an issue requisition; it is issued from the store, not ordered.")
         if il.indent.status not in (Indent.Status.APPROVED, Indent.Status.CLOSED):
             raise ValidationError(f"Line {line.line_no}: {il.indent} is not approved.")
         others = il.ordered_qty(exclude_order=order)
@@ -116,13 +118,13 @@ def refresh_order_indents(order):
 def pending_indent_lines(company, *, item=None, department=None):
     units = units_of(company)
     lines = (
-        IndentLine.objects.filter(indent__company__in=units, indent__status=Indent.Status.APPROVED)
-        .select_related("indent", "item__uom").order_by("indent__date", "indent_id", "line_no")
+        IndentLine.objects.filter(indent__company__in=units, indent__status=Indent.Status.APPROVED, indent__purpose=Indent.Purpose.PURCHASE)
+        .select_related("indent__department", "item__uom").order_by("indent__date", "indent_id", "line_no")
     )
     if item:
         lines = lines.filter(item_id=item)
     if department:
-        lines = lines.filter(indent__department__iexact=department)
+        lines = lines.filter(indent__department_id=department) if str(department).isdigit() else lines.filter(indent__department__name__iexact=department)
     today = timezone.localdate()
     rows = []
     for l in lines:
@@ -133,7 +135,7 @@ def pending_indent_lines(company, *, item=None, department=None):
         need = l.required_by or l.indent.required_by
         rows.append(tag_unit({
             "indent_line": l.pk, "indent": l.indent_id, "indent_number": l.indent.number, "indent_date": l.indent.date,
-            "department": l.indent.department, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
+            "department": l.indent.department.name, "department_id": l.indent.department_id, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "qty": _q(l.qty), "ordered_qty": _q(ordered), "balance_qty": _q(balance),
             "required_by": need, "overdue": bool(need and need < today), "purpose": l.purpose,
             "stock": _q(stock_on_hand(l.item)), "last_rate": str(last_rate(l.indent.company_id, l.item) or ""),

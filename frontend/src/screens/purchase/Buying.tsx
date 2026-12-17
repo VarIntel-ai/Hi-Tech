@@ -7,7 +7,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
-import type { Item, Location, NumberSeries, Party } from '../../api/types'
+import type { Department, Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
@@ -54,11 +54,19 @@ function useDoc<T extends { id: number; status: string }>(base: string, path: st
 const PRIORITIES = [{ value: 'N', label: 'Normal' }, { value: 'U', label: 'Urgent' }]
 const INDENT_STATUS = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]
 
-interface IndentLine { id?: number; item: number | null; item_code?: string; item_name?: string; uom?: string; qty: string; required_by: string | null; purpose: string; ordered_qty?: string }
+const PURPOSES = [{ value: 'P', label: 'Purchase' }, { value: 'I', label: 'Issue (returnable / repair)' }]
+
+interface IndentLine {
+  id?: number; item: number | null; item_code?: string; item_name?: string; uom?: string; qty: string; rate?: string; required_by: string | null; purpose: string
+  ordered_qty?: string; issued_qty?: string
+}
+interface DocRef { id: number; number: string; date: string; party_name: string; status: string }
 interface Indent {
-  id: number; series: number | null; number: string; date: string; department: string; requested_by_name: string; required_by: string | null
+  id: number; series: number | null; number: string; date: string; purpose: string; purpose_display: string
+  department: number | null; department_code: string; department_name: string; location: number | null; location_code: string
+  requested_by_name: string; required_by: string | null
   priority: string; priority_display: string; remarks: string; status: string; status_display: string; approved_by_name: string; cancel_reason: string
-  created_by_name: string; orders: { id: number; number: string; date: string; party_name: string; status: string }[]; lines: IndentLine[]
+  created_by_name: string; orders: DocRef[]; issues: DocRef[]; lines: IndentLine[]
 }
 interface PendingIndentLine {
   indent_line: number; indent: number; indent_number: string; indent_date: string; department: string; priority: string; item: number; item_code: string
@@ -70,7 +78,9 @@ const INDENT_COLUMNS: GridColumn<Indent>[] = [
   { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
     text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
   { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
-  { key: 'department', label: 'Department', width: 160, filter: 'text', cell: (r) => r.department },
+  { key: 'purpose', label: 'For', width: 130, filter: { options: PURPOSES }, text: (r) => r.purpose_display,
+    cell: (r) => (r.purpose === 'I' ? <StatusBadge status="D" label="issue" /> : 'Purchase') },
+  { key: 'department', label: 'Department', width: 160, filter: 'text', text: (r) => r.department_name, cell: (r) => r.department_name },
   { key: 'asked_by', label: 'Asked by', width: 150, filter: 'text', cell: (r) => r.requested_by_name },
   { key: 'items', label: 'Items', width: 240, filter: 'text', sortable: false, cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
   { key: 'needed_by', label: 'Needed by', width: 110, filter: 'date', text: (r) => date(r.required_by), cell: (r) => date(r.required_by) },
@@ -99,7 +109,7 @@ export function IndentList() {
   return (
     <div>
       <PageHeader title="Indents" code="S2001" icon={RiFileList3Line}
-        description="A department asks for material. Once approved, purchase makes orders from it and it closes when everything is ordered." />
+        description="A department asks for material. Once approved, purchase makes orders from it (or, for an issue requisition, the store sends it out on a returnable issue); it closes when everything is ordered or issued." />
       <DataGrid listKey="purchase-indents" title="Indents" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
         rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/indents/${r.id}`)} actions={actions} noun="indents"
         onRefresh={() => void list.refetch()} empty="No indents match." />
@@ -107,16 +117,17 @@ export function IndentList() {
   )
 }
 
-const blankIndentLine = (): IndentLine => ({ item: null, qty: '', required_by: null, purpose: '' })
+const blankIndentLine = (): IndentLine => ({ item: null, qty: '', rate: '0', required_by: null, purpose: '' })
 
 export function IndentEditor() {
   const { id } = useParams()
   const { can } = useSession()
   const series = useSeries('IN')
   const d = useDoc<Indent>('/purchase/indents', '/purchase/indents', id, {
-    date: today(), department: '', requested_by_name: '', required_by: null, priority: 'N', remarks: '', lines: [blankIndentLine()],
+    date: today(), purpose: 'P', department: null, location: null, requested_by_name: '', required_by: null, priority: 'N', remarks: '', lines: [blankIndentLine()],
   })
   const { form, setForm, status } = d
+  const forIssue = form.purpose === 'I'
   const [closing, setClosing] = useState<'' | 'cancel' | 'close'>('')
   const lines = form.lines ?? []
   const editable = status === 'D' && (d.isNew ? can('purchase.add_indent') : can('purchase.change_indent'))
@@ -126,9 +137,10 @@ export function IndentEditor() {
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, department: form.department, requested_by_name: form.requested_by_name,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, purpose: form.purpose ?? 'P', department: form.department ?? null,
+    location: forIssue ? form.location ?? null : null, requested_by_name: form.requested_by_name,
     required_by: form.required_by || null, priority: form.priority, remarks: form.remarks,
-    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', required_by: l.required_by || null, purpose: l.purpose })),
+    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', rate: forIssue ? l.rate || '0' : '0', required_by: l.required_by || null, purpose: l.purpose })),
   })
   return (
     <div>
@@ -140,22 +152,32 @@ export function IndentEditor() {
           <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
             onClick={async () => { if (editable) await d.save.mutateAsync(body()); d.act.mutate({ action: 'approve' }) }}>Approve</Button>
         )}
-        {status === 'A' && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiShoppingBag3Line} to="/purchase/pending-indents">Make purchase order</ButtonLink>}
+        {status === 'A' && !forIssue && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiShoppingBag3Line} to="/purchase/pending-indents">Make purchase order</ButtonLink>}
+        {status === 'A' && forIssue && can('inventory.add_returnableissue') && <ButtonLink tone="primary" icon={RiTruckLine} to={`/gate/returnable-issues/new?indent=${form.id}`}>Make returnable issue</ButtonLink>}
         {!d.isNew && status === 'D' && can('purchase.delete_indent') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this indent?') && d.remove.mutate()}>Delete</Button>}
         {status === 'A' && can('purchase.cancel_indent') && <Button icon={RiStopCircleLine} onClick={() => setClosing('close')}>Close (stop ordering)</Button>}
-        {(status === 'D' || (status === 'A' && !(form.orders ?? []).length)) && !d.isNew && can('purchase.cancel_indent') &&
+        {(status === 'D' || (status === 'A' && !(form.orders ?? []).length && !(form.issues ?? []).length)) && !d.isNew && can('purchase.cancel_indent') &&
           <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing('cancel')}>Cancel</Button>}
       </PageHeader>
       <ErrorBanner error={d.error} />
       {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}</Notice>}
       {status === 'C' && <Notice tone="success" className="mb-4">Closed{form.cancel_reason ? `: ${form.cancel_reason}` : ' — everything on it has been ordered'}.</Notice>}
-      {status === 'A' && <Notice tone="information" className="mb-4">Approved by {form.approved_by_name}. Purchase can now order it.</Notice>}
+      {status === 'A' && <Notice tone="information" className="mb-4">Approved{form.approved_by_name ? ` by ${form.approved_by_name}` : ''}. {forIssue ? 'The store can now send it out on a returnable issue.' : 'Purchase can now order it.'}</Notice>}
       <Card title="Indent">
         <FormGrid as="fieldset" disabled={!editable}>
           <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
-          <Field label="Department" required error={err('department')} hint="Plating, maintenance, stores, office…">
-            <TextInput value={form.department ?? ''} onChange={(v) => set({ department: v })} maxLength={60} />
+          <Field label="For" hint={forIssue ? 'Material the store sends out and gets back (sandblasting, repair)' : 'Material to be bought'}>
+            <Select value={form.purpose ?? 'P'} onChange={(v) => set({ purpose: v })} options={PURPOSES} />
           </Field>
+          <Field label="Department" required error={err('department')}>
+            <Lookup<Department> endpoint="/masters/departments/" value={form.department ?? null} display={(x) => `${x.code} - ${x.name}`}
+              onChange={(v) => set({ department: v })} disabled={!editable} params={{ is_active: 'true' }} />
+          </Field>
+          {forIssue && (
+            <Field label="Issue from store" error={err('location')}>
+              <Lookup<Location> endpoint="/masters/locations/" value={form.location ?? null} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => set({ location: v })} disabled={!editable} />
+            </Field>
+          )}
           <Field label="Asked by" error={err('requested_by_name')}><TextInput value={form.requested_by_name ?? ''} onChange={(v) => set({ requested_by_name: v })} maxLength={60} /></Field>
           <Field label="Needed by" error={err('required_by')}><TextInput type="date" value={form.required_by ?? ''} onChange={(v) => set({ required_by: v || null })} /></Field>
           <Field label="Priority"><Select value={form.priority ?? 'N'} onChange={(v) => set({ priority: v })} options={PRIORITIES} /></Field>
@@ -166,15 +188,17 @@ export function IndentEditor() {
         <div className="p-2">
           {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
           <Table dense>
-            <thead><tr><Th>Item</Th><Th align="right">Quantity</Th><Th>Needed by</Th><Th>Purpose</Th>{!d.isNew && status !== 'D' && <Th align="right">Ordered</Th>}<Th /></tr></thead>
+            <thead><tr><Th>Item</Th><Th align="right">Quantity</Th>{forIssue && <Th align="right">Value per unit</Th>}<Th>Needed by</Th><Th>Purpose</Th>
+              {!d.isNew && status !== 'D' && <Th align="right">{forIssue ? 'Issued' : 'Ordered'}</Th>}<Th /></tr></thead>
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i}>
                   <Td className="min-w-72"><Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v })} disabled={!editable} aria-label="Item" /></Td>
                   <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} disabled={!editable} aria-label="Quantity" suffix={l.uom} /></Td>
+                  {forIssue && <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.rate ?? ''} onChange={(v) => setLine(i, { rate: v })} disabled={!editable} aria-label="Value per unit" /></Td>}
                   <Td><TextInput type="date" className="w-40" value={l.required_by ?? ''} onChange={(v) => setLine(i, { required_by: v || null })} disabled={!editable} aria-label="Needed by" /></Td>
                   <Td><TextInput value={l.purpose} onChange={(v) => setLine(i, { purpose: v })} disabled={!editable} aria-label="Purpose" maxLength={200} /></Td>
-                  {!d.isNew && status !== 'D' && <Td align="right" className="tabular-nums">{qty(l.ordered_qty)}</Td>}
+                  {!d.isNew && status !== 'D' && <Td align="right" className="tabular-nums">{qty(forIssue ? l.issued_qty : l.ordered_qty)}</Td>}
                   <Td>{editable && lines.length > 1 && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
                 </tr>
               ))}
@@ -190,6 +214,20 @@ export function IndentEditor() {
               <tbody>
                 {form.orders!.map((o) => (
                   <tr key={o.id}><Td strong><Link to={`/purchase/orders/${o.id}`}>{o.number}</Link></Td><Td>{date(o.date)}</Td><Td>{o.party_name}</Td><Td><StatusBadge status={o.status} /></Td></tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+      )}
+      {(form.issues ?? []).length > 0 && (
+        <Card title="Returnable issues made from this requisition" className="mt-4" flush>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Issue</Th><Th>Date</Th><Th>Sent to</Th><Th>Status</Th></tr></thead>
+              <tbody>
+                {form.issues!.map((o) => (
+                  <tr key={o.id}><Td strong><Link to={`/gate/returnable-issues/${o.id}`}>{o.number}</Link></Td><Td>{date(o.date)}</Td><Td>{o.party_name}</Td><Td><StatusBadge status={o.status} /></Td></tr>
                 ))}
               </tbody>
             </Table>

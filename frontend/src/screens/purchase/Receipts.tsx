@@ -79,8 +79,16 @@ export function MaterialReceiptList() {
 
 type Form = Omit<Partial<MaterialReceipt>, 'lines'> & { lines: MaterialReceiptLine[] }
 
+const RECEIPT_TYPES = [{ value: 'N', label: 'Normal (purchase)' }, { value: 'R', label: 'Returnable (back from a returnable issue)' }]
+
+/** Goods out on returnable issues to this party, still to come back (pending RGP). */
+interface PendingReturn {
+  issue_line: number; issue: number; number: string; date: string; item: number; item_code: string; item_name: string; uom: string
+  qty: string; returned_qty: string; balance_qty: string; rate: string; purpose: string; expected_return_date: string | null; overdue: boolean
+}
+
 const blank = (): Form => ({
-  date: today(), gate_entry: null, challan_no: '', challan_date: null, bill_no: '', bill_date: null, eway_bill_no: '',
+  receipt_type: 'N', date: today(), gate_entry: null, challan_no: '', challan_date: null, bill_no: '', bill_date: null, eway_bill_no: '',
   transporter: '', vehicle_no: '', remarks: '', lines: [],
 })
 
@@ -89,8 +97,8 @@ function toPayload(form: Form) {
   return {
     ...rest,
     lines: lines.map((l) => ({
-      po_line: l.po_line, item: l.item, received_qty: l.received_qty || '0', rejected_qty: l.rejected_qty || '0',
-      location: l.location, rack: l.rack, remarks: l.remarks,
+      po_line: l.po_line, returnable_issue_line: l.returnable_issue_line ?? null, item: l.item, received_qty: l.received_qty || '0',
+      rejected_qty: l.rejected_qty || '0', assessable_rate: l.assessable_rate || '0', location: l.location, rack: l.rack, remarks: l.remarks,
     })),
   }
 }
@@ -116,6 +124,12 @@ export function MaterialReceiptEditor() {
     queryFn: () => api<PendingPoLine[]>(`/purchase/orders/pending-lines/${qs({ party: form.party })}`),
     enabled: editable && Boolean(form.party),
   })
+  const returnable = form.receipt_type === 'R'
+  const pendingReturns = useQuery({
+    queryKey: ['/inventory/returnable-issues/pending-returns', form.party],
+    queryFn: () => api<PendingReturn[]>(`/inventory/returnable-issues/pending-returns/${qs({ party: form.party })}`),
+    enabled: editable && returnable && Boolean(form.party),
+  })
 
   useEffect(() => { if (receipt.data) setForm({ ...receipt.data }) }, [receipt.data])
   const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
@@ -129,6 +143,16 @@ export function MaterialReceiptEditor() {
       lines: [...form.lines, {
         po_line: p.po_line, po_number: p.order_number, po_date: p.order_date, po_qty: p.ordered_qty, item: p.item, item_code: p.item_code,
         item_name: p.item_name, uom: p.uom, received_qty: p.balance_qty, rejected_qty: '0', rate: p.net_rate, location: defaultLoc, rack: '', remarks: '',
+      }],
+    })
+  }
+
+  function addReturn(p: PendingReturn) {
+    set({
+      lines: [...form.lines, {
+        po_line: null, returnable_issue_line: p.issue_line, issue_number: p.number, issue_date: p.date, issue_qty: p.qty, item: p.item,
+        item_code: p.item_code, item_name: p.item_name, uom: p.uom, received_qty: p.balance_qty, rejected_qty: '0', rate: p.rate,
+        location: defaultLoc, rack: '', remarks: '',
       }],
     })
   }
@@ -170,7 +194,11 @@ export function MaterialReceiptEditor() {
   const r = receipt.data
   const used = new Set(form.lines.map((l) => l.po_line))
   const available = (pending.data ?? []).filter((p) => !used.has(p.po_line))
-  const totalValue = form.lines.reduce((s, l) => s + (Number(l.received_qty || 0) - Number(l.rejected_qty || 0)) * Number(l.rate || 0), 0)
+  const usedReturns = new Set(form.lines.map((l) => l.returnable_issue_line))
+  const availableReturns = (pendingReturns.data ?? []).filter((p) => !usedReturns.has(p.issue_line))
+  // Free-supply lines (rate 0) are valued at their assessable rate (CMC LD_RATE), so their stock isn't worth nothing.
+  const lineRate = (l: MaterialReceiptLine) => Number(l.rate || 0) || Number(l.assessable_rate || 0)
+  const totalValue = form.lines.reduce((s, l) => s + (Number(l.received_qty || 0) - Number(l.rejected_qty || 0)) * lineRate(l), 0)
   const facts: [string, string][] = r && !isNew ? [
     ...(r.authorised_at ? [['Authorised', `${r.authorised_by_name} · ${dateTime(r.authorised_at)}`] as [string, string]] : []),
     ...(r.cancel_reason ? [['Cancelled', r.cancel_reason] as [string, string]] : []),
@@ -200,6 +228,10 @@ export function MaterialReceiptEditor() {
                 <Field label="Gate entry (optional)" error={fieldError(err, 'gate_entry')} wide>
                   <Lookup<GateEntry> endpoint="/gate/entries/" value={form.gate_entry ?? null} disabled={!isNew} params={{ pending: 'true', entry_type: 'PUR' }}
                     display={(g) => `${g.number} - ${g.party_name}`} onChange={pickGate} aria-label="Gate entry" />
+                </Field>
+                <Field label="Receipt type" error={fieldError(err, 'receipt_type')} wide
+                  hint={returnable ? 'Our goods coming back from a supplier they were sent to on a returnable issue (RGP)' : undefined}>
+                  <Select value={form.receipt_type ?? 'N'} disabled={!isNew || form.lines.length > 0} onChange={(v) => set({ receipt_type: v as 'N' | 'R' })} options={RECEIPT_TYPES} />
                 </Field>
                 <Field label="Supplier" error={fieldError(err, 'party')} wide>
                   <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} disabled={!isNew || form.lines.length > 0}
@@ -232,7 +264,28 @@ export function MaterialReceiptEditor() {
           </Card>
         </fieldset>
 
-        {editable && form.party && (
+        {editable && form.party && returnable && (
+          <Card title="Goods out with this supplier" icon={RiFileList3Line} description="Returnable issues to this supplier with quantity still to come back. Click Add to receive a line." bodyClassName="p-3">
+            <Table dense>
+              <thead><tr><Th>Returnable issue</Th><Th>Date</Th><Th>Item</Th><Th align="right">Sent</Th><Th align="right">Back</Th><Th align="right">Still out</Th><Th>Unit</Th><Th>Purpose</Th><Th>Expected back</Th><Th /></tr></thead>
+              <tbody>
+                {availableReturns.map((p) => (
+                  <Tr key={p.issue_line}>
+                    <Td strong>{p.number}</Td><Td>{date(p.date)}</Td>
+                    <Td><span className="font-medium">{p.item_code}</span> <span className="text-text-sub-600">{p.item_name}</span></Td>
+                    <Td align="right">{qty(p.qty)}</Td><Td align="right">{qty(p.returned_qty)}</Td><Td align="right" strong>{qty(p.balance_qty)}</Td><Td muted>{p.uom}</Td>
+                    <Td muted>{p.purpose}</Td>
+                    <Td>{p.expected_return_date ? <span className={p.overdue ? 'text-error-base' : ''}>{date(p.expected_return_date)}</span> : ''}</Td>
+                    <Td><Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addReturn(p)}>Add</Button></Td>
+                  </Tr>
+                ))}
+                {!pendingReturns.isLoading && availableReturns.length === 0 && <EmptyRow colSpan={10} icon={RiFileList3Line}>Nothing is out with this supplier on a returnable issue.</EmptyRow>}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+
+        {editable && form.party && !returnable && (
           <Card title="Pending order lines" icon={RiFileList3Line} description="Authorised orders from this supplier with quantity still to come. Click Add to receive a line." bodyClassName="p-3">
             <Table dense>
               <thead><tr><Th>Order</Th><Th>Date</Th><Th>Item</Th><Th align="right">Ordered</Th><Th align="right">Balance</Th><Th>Unit</Th><Th align="right">Net rate</Th><Th>ETA</Th><Th /></tr></thead>
@@ -256,8 +309,10 @@ export function MaterialReceiptEditor() {
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
           <Table dense>
             <thead><tr>
-              <Th className="w-8">#</Th><Th>Order</Th><Th className="min-w-[220px]">Item</Th><Th align="right">Received</Th><Th align="right">Rejected</Th>
-              <Th align="right">Accepted</Th><Th>Unit</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th>
+              <Th className="w-8">#</Th><Th>{returnable ? 'Order / issue' : 'Order'}</Th><Th className="min-w-[220px]">Item</Th><Th align="right">Challan qty</Th>
+              <Th align="right">Received</Th><Th align="right">Rejected</Th>
+              <Th align="right">Accepted</Th><Th>Unit</Th><Th align="right">Rate</Th><Th align="right" title="Free-supply lines: what the material is worth, for stock value">Assessable rate</Th>
+              <Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th>
               {!isNew && status !== 'D' && <Th align="right">Billed</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
@@ -266,14 +321,23 @@ export function MaterialReceiptEditor() {
                 return (
                   <Tr key={l.id ?? `n${l.po_line}-${i}`}>
                     <Td muted>{i + 1}</Td>
-                    <Td className="whitespace-nowrap">{l.po_number}<div className="text-paragraph-xs text-text-sub-600">{date(l.po_date)}</div></Td>
+                    <Td className="whitespace-nowrap">{editable && returnable
+                      ? <Select size="xsmall" className="w-36" aria-label={`Job order for line ${i + 1}`} placeholder="No order" value={l.po_line ?? ''}
+                          onChange={(v) => { const po = (pending.data ?? []).find((x) => x.po_line === Number(v)); setLine(i, { po_line: po ? po.po_line : null, po_number: po?.order_number ?? '', po_date: po?.order_date ?? null, rate: po ? po.net_rate : l.rate }) }}
+                          options={(pending.data ?? []).filter((x) => x.item === l.item).map((x) => ({ value: x.po_line, label: `${x.order_number} @ ${money(x.net_rate)}` }))} />
+                      : <>{l.po_number}<div className="text-paragraph-xs text-text-sub-600">{date(l.po_date)}</div></>}
+                      {l.issue_number && <div className="text-paragraph-xs text-text-sub-600">Back on {l.issue_number} · {date(l.issue_date)}</div>}</Td>
                     <Td><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></Td>
+                    <Td align="right" muted className="tabular-nums">{l.challan_qty != null ? qty(l.challan_qty) : ''}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Received quantity for line ${i + 1}`} value={l.received_qty} onChange={(v) => setLine(i, { received_qty: v })} /> : qty(l.received_qty)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-20" type="number" step="any" aria-label={`Rejected quantity for line ${i + 1}`} value={l.rejected_qty} onChange={(v) => setLine(i, { rejected_qty: v })} /> : Number(l.rejected_qty) ? qty(l.rejected_qty) : ''}</Td>
                     <Td align="right" strong className="tabular-nums">{qty(accepted)}</Td>
                     <Td muted>{l.uom}</Td>
                     <Td align="right" className="tabular-nums">{money(l.rate)}</Td>
-                    <Td align="right" className="tabular-nums">{money(accepted * Number(l.rate || 0))}</Td>
+                    <Td align="right">{editable && !Number(l.rate || 0)
+                      ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Assessable rate for line ${i + 1}`} value={l.assessable_rate ?? ''} onChange={(v) => setLine(i, { assessable_rate: v })} />
+                      : Number(l.assessable_rate || 0) ? money(l.assessable_rate) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{money(accepted * lineRate(l))}</Td>
                     <Td>{editable ? <Select size="xsmall" className="w-24" aria-label={`Location for line ${i + 1}`} value={l.location ?? ''} onChange={(v) => setLine(i, { location: Number(v) })}
                       options={(locations.data?.results ?? []).map((loc) => ({ value: loc.id, label: loc.code }))} /> : l.location_code}</Td>
                     <Td>{editable ? <TextInput size="xsmall" className="w-20" aria-label={`Rack for line ${i + 1}`} value={l.rack} onChange={(v) => setLine(i, { rack: v })} /> : l.rack}</Td>
@@ -282,11 +346,11 @@ export function MaterialReceiptEditor() {
                   </Tr>
                 )
               })}
-              {form.lines.length === 0 && <EmptyRow colSpan={13} icon={RiInboxArchiveLine}>{form.party ? 'Add lines from the pending order lines above.' : 'Pick the supplier (or a gate entry) first.'}</EmptyRow>}
+              {form.lines.length === 0 && <EmptyRow colSpan={15} icon={RiInboxArchiveLine}>{form.party ? (returnable ? 'Add lines from the goods out with this supplier above.' : 'Add lines from the pending order lines above.') : 'Pick the supplier (or a gate entry) first.'}</EmptyRow>}
             </tbody>
             {form.lines.length > 0 && (
               <tfoot><tr>
-                <Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Total value</Tf>
+                <Tf colSpan={10} align="right" className="font-normal text-text-sub-600">Total value</Tf>
                 <Tf align="right" className="tabular-nums">{money(totalValue)}</Tf>
                 <Tf colSpan={4} />
               </tr></tfoot>

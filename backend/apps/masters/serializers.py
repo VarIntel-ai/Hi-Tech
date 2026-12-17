@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 
-from .models import Hsn, HsnCatalog, HsnRate, Item, ItemGroup, Location, Rack, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Department, Hsn, HsnCatalog, HsnRate, Item, ItemGroup, Location, Rack, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 
 class UomSerializer(CompanyScopedSerializer):
@@ -247,13 +247,14 @@ class ItemSerializer(CompanyScopedSerializer):
     item_type_display = serializers.CharField(source="get_item_type_display", read_only=True)
     store_location_code = serializers.CharField(source="store_location.code", read_only=True, default="")
     store_rack_code = serializers.CharField(source="store_rack.code", read_only=True, default="")
+    department_code = serializers.CharField(source="department.code", read_only=True, default="")
 
     class Meta:
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
             "hsn", "hsn_code", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
-            "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "is_active",
+            "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "department", "department_code", "is_active",
         ]
         extra_kwargs = {"code": {"required": False, "allow_blank": True}}
 
@@ -301,6 +302,9 @@ class ItemSerializer(CompanyScopedSerializer):
         rack = attrs.get("store_rack", getattr(self.instance, "store_rack", None))
         if company is not None and loc is not None and loc.company_id != company.pk:
             raise serializers.ValidationError({"store_location": "The store belongs to another company."})
+        dept = attrs.get("department")
+        if company is not None and dept is not None and dept.company_id != company.pk:
+            raise serializers.ValidationError({"department": "The department belongs to another company."})
         if rack is not None and rack.location_id != getattr(loc, "pk", None):
             raise serializers.ValidationError({"store_rack": "Pick a rack of the item's store."})
         return attrs
@@ -313,6 +317,18 @@ class PartyAddressSerializer(serializers.ModelSerializer):
     class Meta:
         model = PartyAddress
         fields = ["id", "name", "gstin", "address1", "address2", "city", "state", "state_name", "pincode"]
+
+
+class DepartmentSerializer(CompanyScopedSerializer):
+    class Meta:
+        model = Department
+        fields = ["id", "code", "name", "is_active"]
+
+    def validate_code(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Enter a code.")
+        return value
 
 
 class SupplierGroupSerializer(CompanyScopedSerializer):

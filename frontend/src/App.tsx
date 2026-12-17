@@ -10,6 +10,7 @@ import { UploadPhotos } from './screens/gate/UploadPhotos'
 import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
+import { PendingReturns, ReturnableIssueEditor, ReturnableIssueList } from './screens/gate/ReturnableIssues'
 import { NrgpEditor, NrgpList } from './screens/Nrgp'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
@@ -26,7 +27,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  AccountGroupScreen, HsnScreen, ItemGroupScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  AccountGroupScreen, HsnScreen, ItemGroupScreen, ItemsScreen, LedgerScreen, LocationScreen, DepartmentScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -79,6 +80,7 @@ export default function App() {
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />
         <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/departments" element={<DepartmentScreen />} />
         <Route path="masters/racks" element={<RackScreen />} />
         <Route path="masters/plants" element={<PlantScreen />} />
         <Route path="masters/transporters" element={<TransporterScreen />} />
@@ -96,6 +98,9 @@ export default function App() {
         <Route path="gate/daily-stock-register" element={<DailyStockRegister />} />
         <Route path="gate/issues" element={<IssueList />} />
         <Route path="gate/issues/:id" element={<IssueEditor />} />
+        <Route path="gate/returnable-issues" element={<ReturnableIssueList />} />
+        <Route path="gate/returnable-issues/:id" element={<ReturnableIssueEditor />} />
+        <Route path="gate/pending-returns" element={<PendingReturns />} />
         <Route path="gate/item-merges" element={<MergeList />} />
         <Route path="gate/item-merges/:id" element={<MergeEditor />} />
         <Route path="purchase/orders" element={<PurchaseOrderList />} />

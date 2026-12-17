@@ -152,3 +152,85 @@ class ItemMerge(models.Model):
 
     def __str__(self):
         return f"Item merging {self.number}"
+
+
+class ReturnableIssue(models.Model):
+    """Returnable issue / RGP out (legacy MIMAS / MIDATA, series A0): our goods or a customer's parts sent to a supplier
+    to be worked on and brought back, e.g. parts to Dakshika for sandblasting, a motor out for rewinding. It travels
+    with a delivery challan carrying the value and GST of each line (CMC: tax = round(value x rate / 100, 2) per
+    line, document totals = the line sums). Posting moves the stock from the store to the "sent out" store
+    (`out_location`), so it stays counted as ours while away; a returnable material receipt (purchase
+    MaterialReceipt, type RETURNABLE) brings it back from there against the issue line."""
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
+    number = models.CharField(max_length=16)
+    date = models.DateField()
+    party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="returnable_issues",
+                              help_text="Supplier the goods are sent to")
+    department = models.ForeignKey("masters.Department", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    out_location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="+",
+                                     help_text="Store the goods are held in while they are out")
+    vehicle_no = models.CharField(max_length=15, blank=True)
+    expected_return_date = models.DateField(null=True, blank=True)
+    purpose = models.CharField(max_length=200, blank=True, help_text="What the goods are sent for, e.g. sandblasting, repairing")
+    remarks = models.CharField(max_length=300, blank=True)
+    taxable_value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    igst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    grand_total = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    status = models.CharField(max_length=1, choices=StockDocStatus.choices, default=StockDocStatus.DRAFT)
+    posted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    posted_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        unique_together = [("company", "financial_year", "number")]
+        indexes = [models.Index(fields=["company", "date"]), models.Index(fields=["company", "status"])]
+        permissions = [("post_returnableissue", "Can post returnable issue"), ("cancel_returnableissue", "Can cancel returnable issue")]
+
+    def __str__(self):
+        return f"Returnable issue {self.number}"
+
+
+class ReturnableIssueLine(models.Model):
+    issue = models.ForeignKey(ReturnableIssue, on_delete=models.CASCADE, related_name="lines")
+    line_no = models.PositiveSmallIntegerField()
+    item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
+    location = models.ForeignKey("masters.Location", on_delete=models.PROTECT, related_name="+", help_text="Store the goods leave from")
+    indent_line = models.ForeignKey("purchase.IndentLine", null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="returnable_issue_lines", help_text="Issue requisition line (legacy REQDATAID)")
+    qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
+    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)])
+    # Typed, as in CMC (A_VAL = qty x rate on only 4 of 94 lines); qty x rate when left at 0.
+    value = models.DecimalField(max_digits=16, decimal_places=2, default=0, validators=[MinValueValidator(0)])
+    hsn_code = models.CharField(max_length=8, blank=True)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    igst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    remarks = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["line_no"]
+        constraints = [models.CheckConstraint(condition=models.Q(qty__gt=0), name="returnableissueline_qty_positive")]
+
+    def __str__(self):
+        return f"{self.issue.number}/{self.line_no}"
+
+    def returned_qty(self, exclude_receipt=None):
+        """Quantity brought back on returnable material receipts that are not cancelled (legacy B_QTY = qty - this)."""
+        qs = self.receipt_lines.exclude(receipt__status="X")
+        if exclude_receipt is not None:
+            qs = qs.exclude(receipt=exclude_receipt)
+        return sum((l.received_qty for l in qs.only("received_qty")), Decimal(0))
+
+    @property
+    def stock_rate(self):
+        return (self.value / self.qty).quantize(Decimal("0.0001")) if self.qty else self.rate

@@ -1,0 +1,238 @@
+"""Move an organisation's data between the shared database and a database of its own, keeping every id.
+
+Rows keep their ids, so every link survives as it is: between documents, in audit entries and in saved settings.
+That works because ids never clash:
+- in the shared database every table numbers from one sequence, so ids are unique across organisations;
+- an organisation's own database numbers its new rows from a range of its own (`offset_sequences`): organisation
+  number x 10^12 for the business tables, x 10^7 for users and roles (32-bit ids there). The shared database never
+  gets that far, so moving back into it clashes with nothing.
+
+Only the ids of Django's own lists differ between databases (content types and permissions, made per database):
+links to those are translated by name.
+
+The copy is one transaction on the target. Postgres checks Django's foreign keys at commit, so the order tables are
+copied in does not matter. Rows counted on both sides must match before the organisation is switched over.
+"""
+
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
+from django.db import connections, transaction
+
+INT_STEP = 10**7
+BIG_STEP = 10**12
+REFERENCE = {"core.state", "core.pincode", "masters.hsncatalog"}  # the same lists in every database
+SKIP = {"core.organisation", "core.orgdatabase"}
+
+
+class MoveError(Exception):
+    pass
+
+
+def _q(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def org_models():
+    return [m for m in apps.get_models()
+            if m._meta.label_lower not in SKIP | REFERENCE and not m._meta.proxy and m._meta.managed
+            and any(f.name == "organisation" for f in m._meta.concrete_fields)]
+
+
+def plan(src_alias, org_id, superusers=True):
+    """[(table, where, params)] of everything that belongs to the organisation, read from the source. Superusers whose
+    home it is are copied along (so they can still sign in there) but never removed (see remove)."""
+    User = get_user_model()
+    from .models import OrgRole, UserSecurity
+    from rest_framework.authtoken.models import Token
+
+    with connections[src_alias].cursor() as c:
+        c.execute(f"SELECT user_id FROM {_q(UserSecurity._meta.db_table)} s JOIN {_q(User._meta.db_table)} u "
+                  "ON u.id = s.user_id WHERE s.organisation_id = %s AND (%s OR NOT u.is_superuser)",
+                  [org_id, superusers])
+        users = [r[0] for r in c.fetchall()]
+        c.execute(f"SELECT group_id FROM {_q(OrgRole._meta.db_table)} WHERE organisation_id = %s", [org_id])
+        groups = [r[0] for r in c.fetchall()]
+    steps = [(m._meta.db_table, "organisation_id = %s", [org_id]) for m in org_models()]
+    steps += [
+        (User._meta.db_table, "id = ANY(%s)", [users]),
+        (Group._meta.db_table, "id = ANY(%s)", [groups]),
+        (User.groups.through._meta.db_table, "user_id = ANY(%s) OR group_id = ANY(%s)", [users, groups]),
+        (User.user_permissions.through._meta.db_table, "user_id = ANY(%s)", [users]),
+        (Group.permissions.through._meta.db_table, "group_id = ANY(%s)", [groups]),
+        (Token._meta.db_table, "user_id = ANY(%s)", [users]),
+    ]
+    # Many-to-many tables of the organisation's own models (no organisation column of their own).
+    for model in org_models():
+        for field in model._meta.local_many_to_many:
+            through = field.remote_field.through
+            if through._meta.auto_created:
+                column = through._meta.get_field(field.m2m_field_name()).column
+                steps.append((through._meta.db_table,
+                              f"{_q(column)} IN (SELECT id FROM {_q(model._meta.db_table)} WHERE organisation_id = %s)",
+                              [org_id]))
+    return steps, users
+
+
+def _translations(src_alias, dst_alias):
+    """Content type and permission ids of the source -> the same ones (by name) in the target."""
+    def types(alias):
+        return {pk: (a, m) for pk, a, m in ContentType.objects.using(alias).values_list("pk", "app_label", "model")}
+
+    def perms(alias):
+        return {pk: (a, m, c) for pk, a, m, c in Permission.objects.using(alias).values_list(
+            "pk", "content_type__app_label", "content_type__model", "codename")}
+
+    out = {}
+    for name, read in (("contenttype", types), ("permission", perms)):
+        target = {v: k for k, v in read(dst_alias).items()}
+        out[name] = {k: target.get(v) for k, v in read(src_alias).items()}
+    return out
+
+
+def _translated_columns():
+    """{table: {column: 'contenttype' | 'permission' | 'user'}} for links that need translating or checking."""
+    User = get_user_model()
+    cols = {}
+    models = org_models() + [User.user_permissions.through, Group.permissions.through]
+    for model in models:
+        for f in model._meta.concrete_fields:
+            if f.is_relation and f.many_to_one:
+                kind = {ContentType: "contenttype", Permission: "permission", User: "user"}.get(f.related_model)
+                if kind:
+                    cols.setdefault(model._meta.db_table, {})[f.column] = (kind, f.null)
+    return cols
+
+
+def _adapt(value):
+    from psycopg.types.json import Jsonb
+
+    return Jsonb(value) if isinstance(value, (dict, list)) else value
+
+
+def copy(org_id, src_alias, dst_alias, log=print):
+    """Copy every row of the organisation from src to dst in one transaction; return {table: rows}."""
+    from rest_framework.authtoken.models import Token
+
+    steps, users = plan(src_alias, org_id)
+    tr = _translations(src_alias, dst_alias)
+    special = _translated_columns()
+    users = set(users)
+    User = get_user_model()
+    # Users may already be in the target: platform admins whose home is this organisation are never removed from the
+    # shared database, so moving back finds them there. The same id with the same name is the same person and is
+    # kept; their links are added only where missing.
+    shared_people = {User._meta.db_table, User.groups.through._meta.db_table,
+                     User.user_permissions.through._meta.db_table, Token._meta.db_table}
+    counts = {}
+    src = connections[src_alias]
+    dst = connections[dst_alias]
+    with transaction.atomic(using=dst_alias):
+        with src.cursor() as s, dst.cursor() as d:
+            s.execute("SELECT set_config('app.org', %s, false)", [str(org_id)])
+            d.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+            d.execute(f"SELECT count(*) FROM {_q('core_company')} WHERE organisation_id = %s", [org_id])
+            if d.fetchone()[0]:
+                raise MoveError("The target database already holds this organisation's units: remove them first.")
+            s.execute(f"SELECT id, username FROM {_q(User._meta.db_table)} WHERE id = ANY(%s)", [list(users)])
+            usernames = dict(s.fetchall())
+            d.execute(f"SELECT id, username FROM {_q(User._meta.db_table)} WHERE id = ANY(%s)", [list(users)])
+            for pk, name in d.fetchall():
+                if usernames.get(pk) != name:
+                    raise MoveError(f"User id {pk} is '{name}' in the target but '{usernames.get(pk)}' here.")
+            for table, where, params in steps:
+                s.execute(f"SELECT * FROM {_q(table)} WHERE {where}", params)
+                names = [col.name for col in s.description]
+                fix = special.get(table, {})
+                index = {n: i for i, n in enumerate(names)}
+                sql = (f"INSERT INTO {_q(table)} ({', '.join(_q(n) for n in names)}) "
+                       f"VALUES ({', '.join(['%s'] * len(names))})"
+                       + (" ON CONFLICT DO NOTHING" if table in shared_people else ""))
+                total = 0
+                while True:
+                    batch = s.fetchmany(2000)
+                    if not batch:
+                        break
+                    rows = []
+                    for row in batch:
+                        row = [_adapt(v) for v in row]
+                        for column, (kind, nullable) in fix.items():
+                            i = index[column]
+                            if row[i] is None:
+                                continue
+                            if kind == "user":
+                                if row[i] not in users:
+                                    if not nullable:
+                                        raise MoveError(f"{table}.{column} points at user {row[i]}, who is not in "
+                                                        "this organisation (a platform admin?).")
+                                    row[i] = None  # done by a platform admin, who is not moved
+                            else:
+                                new = tr[kind].get(row[i])
+                                if new is None:
+                                    raise MoveError(f"{table}.{column}: {kind} {row[i]} is missing in the target "
+                                                    "(is it upgraded to the same version?).")
+                                row[i] = new
+                        rows.append(row)
+                    d.executemany(sql, rows)
+                    total += len(rows)
+                counts[table] = total
+            for table, where, params in steps:  # same number of rows on both sides
+                d.execute(f"SELECT count(*) FROM {_q(table)} WHERE {where}", params)
+                found = d.fetchone()[0]
+                if found < counts[table] or (found != counts[table] and table not in shared_people):
+                    raise MoveError(f"{table}: {counts[table]} rows read but a different number in the target.")
+    log(f"Copied {sum(counts.values())} rows in {sum(1 for v in counts.values() if v)} tables.")
+    return counts
+
+
+def remove(org_id, alias, log=print):
+    """Delete the organisation's rows from `alias` (after it has moved away)."""
+    steps, users = plan(alias, org_id, superusers=False)
+    gone = 0
+    with transaction.atomic(using=alias), connections[alias].cursor() as c:
+        c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+        c.execute("DELETE FROM django_admin_log WHERE user_id = ANY(%s)", [users])  # Django admin site history
+        # A row of another organisation that names one of these users (a sign-in tried at the wrong address) keeps
+        # the row but loses the name.
+        c.execute("SELECT set_config('app.org', 'all', true)")
+        for table, columns in _translated_columns().items():
+            for column, (kind, nullable) in columns.items():
+                if kind == "user" and nullable:
+                    c.execute(f"UPDATE {_q(table)} SET {_q(column)} = NULL WHERE {_q(column)} = ANY(%s) "
+                              f"AND organisation_id <> %s", [users, org_id])
+        c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+        for table, where, params in reversed(steps):
+            c.execute(f"DELETE FROM {_q(table)} WHERE {where}", params)
+            gone += c.rowcount
+    log(f"Removed {gone} rows of the organisation from {alias}.")
+    return gone
+
+
+def offset_sequences(alias, org_id):
+    """Number the database's new rows from the organisation's own range (see the top of this file)."""
+    with connections[alias].cursor() as c:
+        c.execute("SELECT set_config('app.org', %s, false)", [str(org_id)])
+        c.execute("""SELECT c.table_name, c.data_type, pg_get_serial_sequence(quote_ident(c.table_name), 'id')
+                     FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
+                     WHERE c.table_schema = 'public' AND c.column_name = 'id' AND t.table_type = 'BASE TABLE'""")
+        for table, kind, seq in c.fetchall():
+            if not seq:
+                continue
+            floor = org_id * (INT_STEP if kind == "integer" else BIG_STEP)
+            c.execute(f"SELECT coalesce(max(id), 0) FROM {_q(table)}")
+            c.execute("SELECT setval(%s, %s)", [seq, max(c.fetchone()[0], floor)])
+
+
+def copy_reference_lists(org, alias):
+    """States, PIN codes, HSN / SAC and the organisation's own row, into a database that lacks them."""
+    from apps.masters.models import HsnCatalog
+
+    from .models import Organisation, Pincode, State
+
+    Organisation.objects.using(alias).bulk_create(
+        [Organisation(**{f.attname: getattr(org, f.attname) for f in Organisation._meta.concrete_fields})],
+        ignore_conflicts=True)
+    for model in (State, Pincode, HsnCatalog):
+        if not model.objects.using(alias).exists():
+            model.objects.using(alias).bulk_create(list(model.objects.using("default").all()), batch_size=2000)

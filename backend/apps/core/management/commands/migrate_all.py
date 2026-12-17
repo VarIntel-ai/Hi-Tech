@@ -19,6 +19,7 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         from apps.core.models import Organisation
         from apps.core.routing import alias_for
+        from apps.core.tenancy import migrating
 
         call_command("migrate", database="default", interactive=False, verbosity=opts["verbosity"])
         own = list(Organisation.objects.using("default").filter(database=Organisation.Storage.OWN, is_active=True))
@@ -27,7 +28,8 @@ class Command(BaseCommand):
             alias = alias_for(org)
             self.stdout.write(f"Upgrading {org.name}'s own database ({alias}) ...")
             try:
-                call_command("migrate", database=alias, interactive=False, verbosity=opts["verbosity"])
+                with migrating(alias):
+                    call_command("migrate", database=alias, interactive=False, verbosity=opts["verbosity"])
             except Exception as exc:  # noqa: BLE001 - name every database that failed, then stop
                 failed.append(f"{org.name}: {exc}")
         if failed:

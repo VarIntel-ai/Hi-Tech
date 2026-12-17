@@ -1,3 +1,5 @@
+import logging
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.db.models import ProtectedError
@@ -17,6 +19,8 @@ def exception_handler(exc, context):
             status=status.HTTP_409_CONFLICT,
         )
     if isinstance(exc, IntegrityError):
+        logging.getLogger("erp.errors").warning("Integrity error on %s: %s", context.get("request") and
+                                                context["request"].path, exc)
         return Response(
             {"detail": "This clashes with a record that already exists (same number or code). Reload and try again."},
             status=status.HTTP_409_CONFLICT,

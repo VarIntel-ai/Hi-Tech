@@ -122,6 +122,16 @@ def use_org(org, user=None, alias=None):
 
 
 @contextmanager
+def migrating(alias):
+    """Upgrade one database: data steps in old migrations read and write through the router, so point it there."""
+    token = _alias.set(alias)
+    try:
+        yield
+    finally:
+        _alias.reset(token)
+
+
+@contextmanager
 def platform(alias=None):
     """Varintel platform work that must see every organisation's rows (moving an organisation, checks across
     clients). Never used for a client's request."""
@@ -232,15 +242,24 @@ class OrgStamped(models.Model):
 
 # ---------------------------------------------------------------- which organisation a row belongs to
 
-_company_org = {}  # company id -> organisation id (a unit never changes organisation)
+_company_org = {}  # (database, company id) -> organisation id; ids repeat across databases
 
 
 def company_org_id(company_id):
-    if company_id not in _company_org:
+    key = (current_alias() or "default", company_id)
+    if key not in _company_org:
         from .models import Company
 
-        _company_org[company_id] = Company._base_manager.filter(pk=company_id).values_list("organisation_id", flat=True).first()
-    return _company_org[company_id]
+        found = Company._base_manager.filter(pk=company_id).values_list("organisation_id", flat=True).first()
+        if found is None:
+            return None  # not cached: the unit may be saved a moment later
+        _company_org[key] = found
+    return _company_org[key]
+
+
+def forget_companies():
+    """After an organisation moves database."""
+    _company_org.clear()
 
 
 def _parent_fields(model):

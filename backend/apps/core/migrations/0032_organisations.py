@@ -17,6 +17,11 @@ def first_organisation(apps, schema_editor):
         return
     Branding = apps.get_model("core", "Branding")
     Company = apps.get_model("core", "Company")
+    User = apps.get_model("auth", "User")
+    if not Company.objects.exists() and not User.objects.exists():
+        # A new, empty database (a fresh install, or an organisation's own database being set up): nothing to
+        # adopt. Its organisation comes from create_organisation (or the first save, tenancy._fallback_org_id).
+        return
     name = (os.environ.get("DEFAULT_ORG_NAME") or (Branding.objects.values_list("name", flat=True).first() or "")
             or (Company.objects.order_by("pk").values_list("name", flat=True).first() or "") or "Main")
     Organisation.objects.create(slug=os.environ.get("DEFAULT_ORG_SLUG", "").strip() or "main", name=name)

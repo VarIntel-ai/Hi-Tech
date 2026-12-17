@@ -50,8 +50,9 @@ class Command(BaseCommand):
         from apps.core.models import (
             Company, FinancialYear, Organisation, OrgDatabase, OrgRole, State, UserSecurity, CompanyMembership,
         )
+        from apps.core.moving import copy_reference_lists, offset_sequences
         from apps.core.routing import alias_for
-        from apps.core.tenancy import use_org
+        from apps.core.tenancy import migrating, use_org
         from apps.core.usernames import internal_username
         from apps.core.tenant import forget_cache
 
@@ -84,8 +85,10 @@ class Command(BaseCommand):
         alias = alias_for(org)
         if alias != "default":
             self.stdout.write(f"Giving {org.name}'s own database the app's structure ...")
-            call_command("migrate", database=alias, interactive=False, verbosity=0)
-            _copy_shared_lists(org, alias)
+            with migrating(alias):
+                call_command("migrate", database=alias, interactive=False, verbosity=0)
+            copy_reference_lists(org, alias)
+            offset_sequences(alias, org.pk)
 
         with use_org(org), transaction.atomic(using=alias):
             from django.contrib.auth.models import Permission
@@ -123,16 +126,3 @@ class Command(BaseCommand):
             f"Organisation {org.name} ({org.slug}) made in the {'own' if alias != 'default' else 'shared'} database: "
             f"{len(made_roles)} roles, unit {company.code}, administrator '{o['admin']}' (changes the password at first sign-in)."))
 
-
-def _copy_shared_lists(org, alias):
-    """States, PIN codes and the HSN / SAC catalogue, and the organisation's own row, into its own database."""
-    from apps.core.models import Organisation, Pincode, State
-    from apps.masters.models import HsnCatalog
-
-    Organisation.objects.using(alias).bulk_create([Organisation(**{f.attname: getattr(org, f.attname)
-                                                                   for f in Organisation._meta.concrete_fields})],
-                                                  ignore_conflicts=True)
-    for model in (State, Pincode, HsnCatalog):
-        if not model.objects.using(alias).exists():
-            rows = list(model.objects.using("default").all())
-            model.objects.using(alias).bulk_create(rows, batch_size=2000)

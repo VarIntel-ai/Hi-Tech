@@ -11,7 +11,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('core', '0032_organisations'),
-        ('gate', '0013_nrgp_packing'),
+        ('gate', '0014_nrgp_rate_5_decimals'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

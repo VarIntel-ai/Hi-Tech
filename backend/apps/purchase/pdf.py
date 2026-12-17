@@ -34,7 +34,7 @@ def _company_block(company):
 
 
 def _party_block(party):
-    return (f"<b>{party.name}</b><br/>{party.address1} {party.address2}<br/>{party.city} [{party.state.name.upper()}]"
+    return (f"<b>{party.name_on_print}</b><br/>{party.address1} {party.address2}<br/>{party.city} [{party.state.name.upper()}]"
             f"{'-' + party.pincode if party.pincode else ''}<br/>GSTIN - {party.gstin or 'Unregistered'}"
             + (f"<br/>PAN - {party.pan}" if party.pan else ""))
 

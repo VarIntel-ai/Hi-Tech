@@ -152,7 +152,8 @@ def _page(doc, copy, is_invoice):
     meta_t.setStyle(GRID)
 
     party = doc.party
-    buyer = f"<b>{doc.bill_name}</b><br/>{doc.bill_address}<br/>{doc.bill_state.name if doc.bill_state else ''}" \
+    # The party's print name (legacy ACMAS.AC_NAME_L) when set; the e-invoice keeps the legal name in bill_name.
+    buyer = f"<b>{party.print_name.strip() or doc.bill_name}</b><br/>{doc.bill_address}<br/>{doc.bill_state.name if doc.bill_state else ''}" \
             f" (State code {doc.bill_state.code if doc.bill_state else '-'})<br/>GSTIN: <b>{doc.bill_gstin or 'Unregistered'}</b>"
     # CMC also prints the buyer's PAN, contact person, mobile and email.
     if party.pan:

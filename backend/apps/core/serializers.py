@@ -22,6 +22,8 @@ class CompanySerializer(serializers.ModelSerializer):
     financial_years = FinancialYearSerializer(many=True, read_only=True)
     # Whether e-invoices for this GSTIN can reach the portal: own / main / missing / not_needed.
     einvoice_login = serializers.SerializerMethodField()
+    # PIN code of another state than the company's: a warning (apps/core/pincodes.py).
+    pincode_warning = serializers.SerializerMethodField()
     # Adding a company: the company (of this customer) whose year, series, units, HSN and stores it starts with.
     copy_from = serializers.IntegerField(write_only=True, required=False, allow_null=True)
 
@@ -30,6 +32,11 @@ class CompanySerializer(serializers.ModelSerializer):
         exclude = ["created_at"]
         # Written only through /home/layout/, so saving the company settings never overwrites the favourites.
         read_only_fields = ["home_layout"]
+
+    def get_pincode_warning(self, obj):
+        from .pincodes import warning_for
+
+        return warning_for(obj)
 
     def get_einvoice_login(self, obj):
         from apps.gst.logins import irp_login_status

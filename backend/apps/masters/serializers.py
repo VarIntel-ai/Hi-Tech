@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from apps.core.base import CompanyScopedSerializer
 
-from .models import Hsn, HsnRate, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, HsnCatalog, HsnRate, Item, ItemGroup, Location, Rack, Party, Plant, Transporter, Vehicle, PartyAddress, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 
 class UomSerializer(CompanyScopedSerializer):
@@ -36,6 +36,14 @@ class HsnRateSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class HsnCatalogSerializer(serializers.ModelSerializer):
+    is_service = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = HsnCatalog
+        fields = ["id", "code", "description", "is_service"]
+
+
 class HsnSerializer(CompanyScopedSerializer):
     rates = HsnRateSerializer(many=True)
     current_rate = serializers.SerializerMethodField()
@@ -43,6 +51,19 @@ class HsnSerializer(CompanyScopedSerializer):
     class Meta:
         model = Hsn
         fields = ["id", "code", "description", "is_service", "rates", "current_rate"]
+        extra_kwargs = {"description": {"required": False, "allow_blank": True}}
+
+    def validate(self, attrs):
+        """A new code without a description takes the official one (HSN catalogue), cut to fit."""
+        code = (attrs.get("code") or getattr(self.instance, "code", "") or "").strip()
+        if "code" in attrs:
+            attrs["code"] = code
+        if not (attrs.get("description", getattr(self.instance, "description", "")) or "").strip():
+            official = HsnCatalog.objects.filter(code=code).values_list("description", flat=True).first()
+            if not official:
+                raise serializers.ValidationError({"description": "Give a description: this code is not in the official HSN / SAC list."})
+            attrs["description"] = official[:Hsn._meta.get_field("description").max_length]
+        return super().validate(attrs)
 
     def get_current_rate(self, obj):
         from django.utils import timezone
@@ -125,11 +146,17 @@ class PlantSerializer(CompanyScopedSerializer):
     state_name = serializers.CharField(source="state.name", read_only=True)
     # The GSTIN bills from this plant go out under: its own, or the company's.
     seller_gstin = serializers.SerializerMethodField()
+    pincode_warning = serializers.SerializerMethodField()
 
     class Meta:
         model = Plant
         fields = ["id", "code", "name", "gstin", "legal_name", "address1", "address2", "city", "state", "state_name",
-                  "pincode", "phone", "is_active", "seller_gstin"]
+                  "pincode", "phone", "is_active", "seller_gstin", "pincode_warning"]
+
+    def get_pincode_warning(self, obj):
+        from apps.core.pincodes import warning_for
+
+        return warning_for(obj)
 
     def validate_gstin(self, value):
         return (value or "").strip().upper()
@@ -157,10 +184,17 @@ class LocationSerializer(CompanyScopedSerializer):
     plant_code = serializers.CharField(source="plant.code", read_only=True, default="")
     # The GSTIN bills sent from this store go out under, so the bill can offer the right series.
     seller_gstin = serializers.SerializerMethodField()
+    pincode_warning = serializers.SerializerMethodField()
 
     class Meta:
         model = Location
-        fields = ["id", "code", "name", "is_active", "plant", "plant_code", "address1", "city", "state", "pincode", "seller_gstin"]
+        fields = ["id", "code", "name", "is_active", "plant", "plant_code", "address1", "city", "state", "pincode", "seller_gstin",
+                  "pincode_warning"]
+
+    def get_pincode_warning(self, obj):
+        from apps.core.pincodes import warning_for
+
+        return warning_for(obj)
 
     def get_seller_gstin(self, obj):
         from apps.core.seller import seller_for
@@ -183,7 +217,31 @@ class RackSerializer(CompanyScopedSerializer):
         return attrs
 
 
+class ItemGroupSerializer(CompanyScopedSerializer):
+    parent_code = serializers.CharField(source="parent.code", read_only=True, default="")
+    parent_name = serializers.CharField(source="parent.name", read_only=True, default="")
+    item_count = serializers.IntegerField(read_only=True, default=None)
+    next_code = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ItemGroup
+        fields = ["id", "code", "name", "parent", "parent_code", "parent_name", "code_prefix", "prefix_digits",
+                  "prefix_name_letter", "needs_inspection", "is_stocked", "is_active", "item_count", "next_code"]
+
+    def get_next_code(self, obj):
+        """The next item code, for a group whose codes do not depend on the item's name ('' otherwise)."""
+        return obj.next_code() if obj.code_prefix and not obj.prefix_name_letter else ""
+
+    def validate(self, attrs):
+        for key in ("code", "code_prefix"):
+            if key in attrs:
+                attrs[key] = (attrs[key] or "").strip().upper()
+        return super().validate(attrs)
+
+
 class ItemSerializer(CompanyScopedSerializer):
+    group_code = serializers.CharField(source="group.code", read_only=True, default="")
+    group_name = serializers.CharField(source="group.name", read_only=True, default="")
     uom_code = serializers.CharField(source="uom.code", read_only=True)
     hsn_code = serializers.CharField(source="hsn.code", read_only=True)
     item_type_display = serializers.CharField(source="get_item_type_display", read_only=True)
@@ -193,16 +251,42 @@ class ItemSerializer(CompanyScopedSerializer):
     class Meta:
         model = Item
         fields = [
-            "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
-            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection",
-            "store_location", "store_location_code", "store_rack", "store_rack_code", "is_active",
+            "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
+            "hsn", "hsn_code", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
+            "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "is_active",
         ]
+        extra_kwargs = {"code": {"required": False, "allow_blank": True}}
+
+    def _from_group(self, attrs):
+        """A new item of a group: the code from the group's prefix when left blank, and the group's inspection and
+        stock settings unless they were given."""
+        group = attrs.get("group")
+        if self.instance is not None or group is None:
+            return
+        sent = getattr(self, "initial_data", {}) or {}
+        if not (attrs.get("code") or "").strip():
+            code = group.next_code(attrs.get("name", ""))
+            if not code:
+                raise serializers.ValidationError({"code": (
+                    "Give the item's name first: this group's codes start with the name's first letter."
+                    if group.code_prefix else "Give the item code: this group has no code prefix.")})
+            attrs["code"] = code
+        if "needs_inspection" not in sent:
+            attrs["needs_inspection"] = group.needs_inspection
+        if "is_stocked" not in sent:
+            attrs["is_stocked"] = group.is_stocked
 
     def validate(self, attrs):
         """A user limited to some item types may only make items of those types: otherwise the new item would
         vanish from their own lists the moment it is saved. Checked on the type the item will really have, so
         leaving the type out (the model's default) is no way around it."""
         from apps.core.limits import membership
+
+        if "code" in attrs:
+            attrs["code"] = (attrs["code"] or "").strip()
+        self._from_group(attrs)
+        if self.instance is None and not attrs.get("code"):
+            raise serializers.ValidationError({"code": "Give the item code, or pick a group that numbers its items."})
 
         attrs = super().validate(attrs)
         request = self.context.get("request")
@@ -260,6 +344,7 @@ SUPPLIER_FIELDS = [
     "bank_ifsc", "approval_status", "approval_status_display", "registration_no", "approved_items", "yearly_audit",
     "approval_remarks", "approved_by_name", "approved_at", "documents",
     "tds_applicable", "tds_section", "tds_section_code", "tds_rate", "tds_deductee", "tds_default_rate",
+    "contact3_name", "contact3_phone", "contact3_email",
 ]
 
 
@@ -276,6 +361,7 @@ class PartySerializer(CompanyScopedSerializer):
     documents = PartyDocumentSerializer(many=True, read_only=True)
     tds_section_code = serializers.CharField(source="tds_section.code", read_only=True, default="")
     tds_default_rate = serializers.SerializerMethodField()
+    pincode_warning = serializers.SerializerMethodField()
 
     class Meta:
         model = Party
@@ -283,7 +369,7 @@ class PartySerializer(CompanyScopedSerializer):
             "id", "code", "name", "party_type", "party_type_display", "registration", "registration_display",
             "gstin", "pan", "address1", "address2", "city", "state", "state_name", "state_code", "pincode",
             "contact_person", "phone", "email", "vendor_code", "credit_days", "credit_limit", "is_active",
-            "ledger", "addresses", *SUPPLIER_FIELDS,
+            "ledger", "addresses", "district", "cin", "iec", "print_name", "pincode_warning", *SUPPLIER_FIELDS,
         ]
         # Approval is changed only through the approve action, by someone with the right.
         read_only_fields = ["ledger", "approval_status", "registration_no", "approved_by", "approved_at", "approval_remarks"]
@@ -293,8 +379,14 @@ class PartySerializer(CompanyScopedSerializer):
         section, rate = obj.default_tds()
         return str(rate) if section is not None else ""
 
+    def get_pincode_warning(self, obj):
+        """PIN code of another state: a warning, not a block (the e-invoice is stopped instead)."""
+        from apps.core.pincodes import warning_for
+
+        return warning_for(obj)
+
     def validate(self, attrs):
-        for key in ("bank_ifsc", "udyam_no", "pan", "gstin"):
+        for key in ("bank_ifsc", "udyam_no", "pan", "gstin", "cin", "iec"):
             if attrs.get(key):
                 attrs[key] = attrs[key].strip().upper()
         return super().validate(attrs)

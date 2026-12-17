@@ -1,9 +1,11 @@
 import mimetypes
 
 import django_filters
+from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser, MultiPartParser
@@ -18,7 +20,7 @@ from apps.inventory.models import stock_on_hand
 
 from . import serializers as s
 from . import vendor_form
-from .models import Hsn, Item, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
+from .models import Hsn, HsnCatalog, Item, ItemGroup, Location, Rack, Party, Plant, Transporter, Vehicle, PartyCategory, PartyDocument, PartyItem, SupplierGroup, Uom
 
 DOCUMENT_TYPES = {".pdf", ".jpg", ".jpeg", ".png", ".xlsx", ".xls", ".doc", ".docx"}
 MAX_DOCUMENT = 10 * 1024 * 1024
@@ -36,6 +38,53 @@ class HsnViewSet(CompanyScopedViewSet):
     serializer_class = s.HsnSerializer
     search_fields = ["code", "description"]
     grid_fields = {"code": "code", "description": "description", "service": "is_service"}
+
+
+class HsnCatalogViewSet(viewsets.ReadOnlyModelViewSet):
+    """The official HSN / SAC list: `?search=` finds codes starting with the digits typed, or descriptions with all
+    the words typed. Same for every company; anyone signed in may read it."""
+
+    queryset = HsnCatalog.objects.all()
+    serializer_class = s.HsnCatalogSerializer
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+    filter_backends = []  # the search below is the only filter (and the list is cut to `limit`)
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        text = (self.request.query_params.get("search") or "").strip()
+        code = (self.request.query_params.get("code") or "").strip()
+        if code:
+            return qs.filter(code=code)
+        if not text:
+            return qs.none()
+        if text.isdigit():
+            qs = qs.filter(code__startswith=text)
+        else:
+            for word in text.split()[:6]:
+                qs = qs.filter(description__icontains=word)
+        try:
+            limit = max(1, min(int(self.request.query_params.get("limit", 30)), 100))
+        except ValueError:
+            limit = 30
+        return qs.order_by("code")[:limit]
+
+
+class ItemGroupViewSet(CompanyScopedViewSet):
+    queryset = ItemGroup.objects.select_related("parent").annotate(item_count=Count("items"))
+    serializer_class = s.ItemGroupSerializer
+    search_fields = ["code", "name", "code_prefix"]
+    grid_fields = {"code": "code", "name": "name", "parent": "parent__code", "prefix": "code_prefix",
+                   "inspection": "needs_inspection", "active": "is_active"}
+    filterset_fields = ["parent", "is_active"]
+
+    @action(detail=True, url_path="next-code")
+    def next_code(self, request, pk=None):
+        """The code a new item of this group gets (`?name=` for groups that put the name's first letter in it)."""
+        group = self.get_object()
+        return Response({"code": group.next_code(request.query_params.get("name", "")), "prefix": group.code_prefix,
+                         "name_letter": group.prefix_name_letter, "needs_inspection": group.needs_inspection,
+                         "is_stocked": group.is_stocked})
 
 
 class PlantViewSet(CompanyScopedViewSet):
@@ -91,11 +140,12 @@ class RackViewSet(CompanyScopedViewSet):
 
 
 class ItemViewSet(CompanyScopedViewSet):
-    queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack")
+    queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack", "group")
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
-    grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate"}
-    filterset_fields = ["item_type", "is_active", "is_stocked"]
+    grid_fields = {"code": "code", "name": "name", "type": "item_type", "group": "group__code", "unit": "uom__code",
+                   "hsn": "hsn__code", "sale_rate": "sale_rate"}
+    filterset_fields = ["item_type", "is_active", "is_stocked", "group"]
 
     def get_queryset(self):
         return limit_items(super().get_queryset(), self.request)

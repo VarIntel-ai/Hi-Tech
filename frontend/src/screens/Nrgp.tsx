@@ -71,6 +71,30 @@ function taxByRate(lines: { value: number; rate: number }[], inter: boolean): [n
   }
   return [...out.values()].sort((a, b) => a[0] - b[0])
 }
+/** A rate as CMC keeps it on an NRGP: up to 5 decimals (29 bins worth Rs 1.00 are 0.03448 each). */
+const rate5 = (v: string | number | null | undefined) => Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 5 })
+/** Line values as the server works them (recalculate_nrgp): the lines of one part at one GST rate are added up and
+ *  rounded once, then split back over the lines by their share, the last line taking what is left. */
+function partValues(lines: { item?: number; qty: string; rate: string; gst_rate?: string | null }[], fallbackGst: string | undefined) {
+  const exact = lines.map((l) => num(l.qty) * num(l.rate))
+  const key = (l: (typeof lines)[number]) => `${l.item ?? ''}|${num(l.gst_rate ?? fallbackGst)}`
+  const groups = new Map<string, number[]>()
+  lines.forEach((l, i) => groups.set(key(l), [...(groups.get(key(l)) ?? []), i]))
+  const values = new Array<number>(lines.length).fill(0)
+  const parts: { value: number; rate: number }[] = []
+  for (const idx of groups.values()) {
+    const total = round2(idx.reduce((t, i) => t + exact[i], 0))
+    const weight = idx.reduce((t, i) => t + exact[i], 0)
+    let left = total
+    idx.forEach((i, n) => {
+      const v = n === idx.length - 1 ? round2(left) : round2(weight ? (total * exact[i]) / weight : 0)
+      values[i] = v
+      left -= v
+    })
+    parts.push({ value: total, rate: num(lines[idx[0]].gst_rate ?? fallbackGst) })
+  }
+  return { values, parts }
+}
 const challanOf = (l: NrgpLine) => l.challan_no || l.receipt_number || l.source_challan_no || ''
 
 // ---------------------------------------------------------------- list
@@ -186,11 +210,12 @@ export function NrgpEditor() {
 
   // Live totals: value at the challan rate, GST shown (not charged) per line at its own rate — CGST + SGST in our
   // state, IGST outside it.
+  const lineValues = useMemo(() => partValues(lines, form.gst_rate).values, [lines, form.gst_rate])
   const totals = useMemo(() => {
     const inter = Boolean(party.data?.state && company?.state && party.data.state !== company.state)
-    const rated = lines.map((l) => ({ value: round2(num(l.qty) * num(l.rate)), rate: num(l.gst_rate ?? form.gst_rate) }))
-    const rates = taxByRate(rated, inter)
-    const value = round2(rated.reduce((t, l) => t + l.value, 0))
+    const { parts } = partValues(lines, form.gst_rate)
+    const rates = taxByRate(parts, inter)
+    const value = round2(parts.reduce((t, l) => t + l.value, 0))
     const tax = round2(rates.reduce((t, r) => t + r[2], 0))
     return { qty: lines.reduce((t, l) => t + num(l.qty), 0), value, tax, inter, rates }
   }, [lines, form.gst_rate, party.data, company])
@@ -301,14 +326,14 @@ export function NrgpEditor() {
                     <Td align="right">{editable && (rateOpen.has(i) || !l.receipt_line)
                       ? <TextInput className="w-24" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(i, { rate: v.replace(/-/g, '') })} aria-label="Rate" />
                       : <div className="flex items-center justify-end gap-1">
-                          <span className="tabular-nums" aria-label={`Rate of line ${i + 1}`}>{money(l.rate)}</span>
+                          <span className="tabular-nums" aria-label={`Rate of line ${i + 1}`}>{rate5(l.rate)}</span>
                           {editable && <button type="button" className="rounded p-0.5 text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950"
                             aria-label={`Edit rate of line ${i + 1}`} title="Change the rate taken from the receipt"
                             onClick={() => setRateOpen((o) => new Set(o).add(i))}><RiPencilLine size={14} /></button>}
                         </div>}
                       {l.receipt_rate != null && num(l.rate) !== num(l.receipt_rate) && (
-                        <div className="text-paragraph-xs text-warning-base">Edited · receipt {money(l.receipt_rate)}</div>)}</Td>
-                    <Td align="right">{money(round2(num(l.qty) * num(l.rate)))}</Td>
+                        <div className="text-paragraph-xs text-warning-base">Edited · receipt {rate5(l.receipt_rate)}</div>)}</Td>
+                    <Td align="right">{money(lineValues[i])}</Td>
                     <Td align="right">{editable
                       ? <TextInput className="w-16" align="right" inputMode="decimal" value={l.gst_rate ?? ''} placeholder={form.gst_rate}
                           onChange={(v) => setLine(i, { gst_rate: v })} aria-label="GST rate" />
@@ -339,7 +364,7 @@ export function NrgpEditor() {
                           <Td>{p.location_code}</Td>
                           <Td align="right">{qty(p.received_qty)}</Td>
                           <Td align="right" className="font-medium">{qty(p.balance)} {p.uom}</Td>
-                          <Td align="right">{money(p.rate)}</Td>
+                          <Td align="right">{rate5(p.rate)}</Td>
                           <Td align="right"><Button icon={RiAddLine} onClick={() => add(p)}>Add</Button></Td>
                         </tr>
                       ))}
@@ -430,7 +455,7 @@ function NrgpPrint({ n, party }: { n: Nrgp; party?: PartyDetail }) {
             <tr key={i} className="border-b border-gray-300">
               <td className="py-1">{i + 1}</td><td>{l.item_code} — {l.item_name}</td><td>{l.hsn_code}</td>
               <td>{challanOf(l)} · {date(l.receipt_date ?? l.source_challan_date)}</td>
-              <td className="text-right">{qty(l.qty)} {l.uom}</td><td className="text-right">{money(l.rate)}</td><td className="text-right">{money(l.value)}</td>
+              <td className="text-right">{qty(l.qty)} {l.uom}</td><td className="text-right">{rate5(l.rate)}</td><td className="text-right">{money(l.value)}</td>
               <td className="text-right">{num(l.gst_rate)}%</td>
             </tr>
           ))}

@@ -495,11 +495,16 @@ class NrgpLineSerializer(serializers.ModelSerializer):
     receipt_date = serializers.DateField(source="receipt_line.receipt.date", read_only=True, default=None)
     challan_no = serializers.CharField(source="receipt_line.receipt.challan_no", read_only=True, default="")
     location_code = serializers.CharField(source="receipt_line.location.code", read_only=True, default="")
-    rate = serializers.DecimalField(max_digits=14, decimal_places=4, required=False)
+    rate = serializers.DecimalField(max_digits=16, decimal_places=5, required=False)
     gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True,
                                        help_text="Leave out to take the item's HSN rate on the challan date")
     # The rate starts as the receipt's; a line whose rate was changed by hand shows the receipt's rate beside it.
-    receipt_rate = serializers.DecimalField(source="receipt_line.rate", max_digits=14, decimal_places=4, read_only=True, default=None)
+    receipt_rate = serializers.SerializerMethodField()
+
+    def get_receipt_rate(self, obj):
+        from .services import nrgp_unit_value
+
+        return str(nrgp_unit_value(obj.receipt_line)) if obj.receipt_line_id else None
 
     class Meta:
         model = NrgpLine
@@ -585,7 +590,7 @@ class NrgpChallanSerializer(CompanyScopedSerializer):
         return attrs
 
     def _lines(self, challan, lines):
-        from .services import nrgp_line_tax
+        from .services import nrgp_line_tax, nrgp_unit_value
 
         challan.lines.all().delete()
         out = []
@@ -595,7 +600,7 @@ class NrgpChallanSerializer(CompanyScopedSerializer):
             if data.get("gst_rate") is not None:
                 gst_rate = data["gst_rate"]
             out.append(NrgpLine(
-                challan=challan, line_no=n, receipt_line=rl, item_id=rl.item_id, qty=data["qty"], rate=data.get("rate", rl.rate),
+                challan=challan, line_no=n, receipt_line=rl, item_id=rl.item_id, qty=data["qty"], rate=data.get("rate", nrgp_unit_value(rl)),
                 hsn_code=hsn_code, gst_rate=gst_rate, order_line_id=rl.gate_line.order_line_id if rl.gate_line_id else None,
             ))
         NrgpLine.objects.bulk_create(out)

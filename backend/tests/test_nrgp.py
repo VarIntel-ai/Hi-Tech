@@ -91,6 +91,28 @@ class NrgpTests(TestCase):
         self.assertEqual(NrgpChallan.objects.get(pk=nid).vendor_code, "V-OLD")
         self.assertEqual(self.client.get(f"/api/gate/nrgp/{nid}/").data["vendor_code"], "V-OLD")
 
+    def test_value_is_each_challans_share_rounded_once_per_part(self):
+        """CMC NG-22 (Apr-2026): 29 MV BINS back, 15 from a challan of 21 worth Rs 210 and 14 from one of 29 worth Rs 1.00
+        (rate shown 0.03). CMC values each challan's share (210 x 15/21 + 1.00 x 14/29 = 150.48276), rounds the part once:
+        Rs 150.48 at 5.18897. Rounding each challan alone, at the 2-decimal rate, gave 150.42 (and 150.49 at 5.1890)."""
+        from apps.gate.models import JobWorkReceiptLine, NrgpChallan
+
+        second = self._receipt(self._gate_entry(challan_no="2147"))["lines"][0]["id"]
+        JobWorkReceiptLine.objects.filter(pk=self.plate_line).update(received_qty=21, rejected_qty=0, accepted_qty=21, rate=10, value=210)
+        JobWorkReceiptLine.objects.filter(pk=second).update(received_qty=29, rejected_qty=0, accepted_qty=29, rate=D("0.03"), value=1)
+        rates = {r["receipt_line"]: r["rate"] for r in self.client.get(f"/api/gate/nrgp/pending-lines/?party={self.party.pk}").data}
+        self.assertEqual((rates[self.plate_line], rates[second]), ("10.00000", "0.03448"))
+        res = self._nrgp(lines=[{"receipt_line": self.plate_line, "qty": "15"}, {"receipt_line": second, "qty": "14"}])
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["value"], "150.48")
+        self.assertEqual([(l["rate"], l["value"]) for l in res.data["lines"]], [("10.00000", "150.00"), ("0.03448", "0.48")])
+        challan = NrgpChallan.objects.get(pk=res.data["id"])
+        self.assertEqual(sum(l.cgst_amount for l in challan.lines.all()), challan.cgst_amount)
+        # A rate typed by hand is qty x rate.
+        res = self.client.patch(f"/api/gate/nrgp/{res.data['id']}/", {"lines": [
+            {"receipt_line": self.plate_line, "qty": "15", "rate": "5.18897"}, {"receipt_line": second, "qty": "14", "rate": "5.18897"}]}, format="json")
+        self.assertEqual(res.data["value"], "150.48")
+
     def test_doc_through_is_kept_and_carried_to_the_next_nrgp(self):
         """CMC's Doc. Through (DOCU_T): typed on the challan, kept, and offered to the next one (blank too, once cleared)."""
         self.assertEqual(self.client.get("/api/gate/nrgp/last-doc-through/").data, {"doc_through": ""})

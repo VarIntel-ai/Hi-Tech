@@ -363,7 +363,7 @@ def pending_challans(company, *, date_from=None, date_to=None, party=None, item=
             "receipt_line": line.pk,
             "location": line.location_id,
             "location_code": line.location.code if line.location_id else "",
-            "rate": line.rate,
+            "rate": nrgp_unit_value(line),
             "receipt_number": receipt.number,
             "receipt_date": receipt.date,
             "party": receipt.party_id,
@@ -441,23 +441,64 @@ def nrgp_line_tax(item, on, fallback):
     return hsn.code, rate.gst_rate if rate is not None else fallback
 
 
+RATE5 = Decimal("0.00001")
+
+
+def nrgp_unit_value(receipt_line):
+    """What one part going back is worth, as CMC values an NRGP: the customer challan's value over the quantity it
+    covers (MRMAS A_VAL / qty), to 5 decimals like GPDATA.O_RATE. The 2-decimal challan rate is not used: 29 bins
+    worth Rs 1.00 are 0.03448 each, not 0.03."""
+    basis = receipt_line.received_qty or receipt_line.challan_qty
+    if receipt_line.value and basis:
+        return (receipt_line.value / basis).quantize(RATE5)
+    return Decimal(receipt_line.rate).quantize(RATE5)
+
+
+def _share(total, weights, cents):
+    """Split a rounded total over lines by weight, each rounded to paise, the last taking what is left."""
+    out, left, rest = [], total, sum(weights, ZERO)
+    for n, w in enumerate(weights):
+        if n == len(weights) - 1:
+            out.append(left)
+        else:
+            part = (total * w / rest).quantize(cents) if rest else ZERO
+            out.append(part)
+            left -= part
+    return out
+
+
 def recalculate_nrgp(challan):
-    """Line values, and the GST shown on the print (not charged), worked out per line as CMC does: value = qty x the
-    customer challan's rate; CGST and SGST each = value x half the line's rate (IGST = value x rate outside the
-    company's state), rounded to paise per line; the challan's totals are the sums of its lines."""
+    """Line values, and the GST shown on the print (not charged), worked out as CMC does. CMC keeps one line per part
+    and links it to the customer challans it came in on; the app keeps one line per challan. So the lines of one part
+    (at one GST rate) are valued together: each challan's share of its value (challan value x qty / qty received,
+    unless the rate was typed: then qty x rate), added up and rounded to paise once, then split back over the lines.
+    CGST and SGST each = the part's value x half its rate (IGST = value x rate outside the company's state), rounded
+    once per part the same way. The challan's totals are the sums of its lines."""
     interstate = bool(challan.party.state_id and challan.party.state_id != challan.company.state_id)
     cents = Decimal("0.01")
-    total = cgst = sgst = igst = ZERO
-    for line in challan.lines.all():
-        line.value = (line.qty * line.rate).quantize(cents)
-        if interstate:
-            line.igst_amount, line.cgst_amount, line.sgst_amount = (line.value * line.gst_rate / 100).quantize(cents), ZERO, ZERO
+    groups = {}
+    for line in challan.lines.select_related("receipt_line"):
+        rl = line.receipt_line
+        if rl is not None and line.rate == nrgp_unit_value(rl) and rl.value and (rl.received_qty or rl.challan_qty):
+            exact = rl.value * line.qty / (rl.received_qty or rl.challan_qty)
         else:
-            half = (line.value * line.gst_rate / 200).quantize(cents)
-            line.igst_amount, line.cgst_amount, line.sgst_amount = ZERO, half, half
-        line.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount"])
-        total += line.value
-        cgst, sgst, igst = cgst + line.cgst_amount, sgst + line.sgst_amount, igst + line.igst_amount
+            exact = line.qty * line.rate
+        groups.setdefault((line.item_id, line.gst_rate), []).append((line, exact))
+    total = cgst = sgst = igst = ZERO
+    for (_item, gst_rate), rows in groups.items():
+        value = sum((e for _, e in rows), ZERO).quantize(cents)
+        values = _share(value, [e for _, e in rows], cents)
+        if interstate:
+            igsts = _share((value * gst_rate / 100).quantize(cents), values, cents)
+            halves = [ZERO] * len(rows)
+        else:
+            halves = _share((value * gst_rate / 200).quantize(cents), values, cents)
+            igsts = [ZERO] * len(rows)
+        for (line, _), v, half, ig in zip(rows, values, halves, igsts):
+            line.value, line.cgst_amount, line.sgst_amount, line.igst_amount = v, half, half, ig
+            line.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount"])
+            total += v
+            cgst, sgst, igst = cgst + half, sgst + half, igst + ig
     challan.value, challan.cgst_amount, challan.sgst_amount, challan.igst_amount = total, cgst, sgst, igst
     challan.save(update_fields=["value", "cgst_amount", "sgst_amount", "igst_amount", "updated_at"])
 

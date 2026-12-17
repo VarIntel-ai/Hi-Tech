@@ -437,7 +437,7 @@ class NrgpChallanViewSet(LastDocThroughMixin, CompanyScopedViewSet):
             "challan_no": rl.receipt.challan_no, "item": rl.item_id, "item_code": rl.item.code, "item_name": rl.item.name,
             "uom": rl.item.uom.code if rl.item.uom_id else "", "hsn_code": rl.item.hsn.code if rl.item.hsn_id else "",
             "location_code": rl.location.code,
-            "received_qty": str(rl.received_qty), "balance": str(balance), "rate": str(rl.rate),
+            "received_qty": str(rl.received_qty), "balance": str(balance), "rate": str(services.nrgp_unit_value(rl)),
             "gst_rate": str(services.nrgp_line_tax(rl.item, on, Decimal(18))[1]),
         } for rl, balance in services.nrgp_pending_lines(company, party, exclude_nrgp=exclude)]
         return Response(rows)

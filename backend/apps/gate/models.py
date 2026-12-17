@@ -337,7 +337,8 @@ class NrgpLine(OrgStamped):
     source_challan_date = models.DateField(null=True, blank=True)
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
-    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Value per unit from the customer's challan")
+    rate = models.DecimalField(max_digits=16, decimal_places=5, default=0,
+                               help_text="Value per unit from the customer's challan, to 5 decimals as CMC (GPDATA.O_RATE)")
     value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     hsn_code = models.CharField(max_length=8, blank=True)
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)

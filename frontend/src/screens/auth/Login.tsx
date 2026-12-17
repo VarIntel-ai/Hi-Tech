@@ -4,8 +4,9 @@ import {
 } from '@remixicon/react'
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
+import { SIGNOUT_REASON } from '../../api/client'
 import { useSession } from '../../auth/session'
-import { ErrorBanner, Field, fieldError, HintText, TextInput } from '../../components/ui'
+import { ErrorBanner, Field, fieldError, HintText, Notice, TextInput } from '../../components/ui'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from './Backdrop'
 import { PlantScene } from './PlantScene'
@@ -141,6 +142,9 @@ export function Login() {
   const [busy, setBusy] = useState(false)
   const [forgot, setForgot] = useState(false)
   const [caps, onKey] = useCapsLock()
+  // Why the app signed this person out (e.g. outside the office network), shown until the next try.
+  const [reason, setReason] = useState(() => sessionStorage.getItem(SIGNOUT_REASON))
+  useEffect(() => { sessionStorage.removeItem(SIGNOUT_REASON) }, [])
   const navigate = useNavigate()
   if (user) return <Navigate to="/" replace />
 
@@ -148,6 +152,7 @@ export function Login() {
     e.preventDefault()
     setBusy(true)
     setError(null)
+    setReason(null)
     try {
       // Land on the app launcher once signed in (set first so the ERP screens never flash).
       navigate('/apps', { replace: true })
@@ -167,6 +172,7 @@ export function Login() {
         <p className="mt-1.5 text-paragraph-sm text-text-sub-600">Sign in with the username and password from your administrator.</p>
         <div className="mt-7 flex flex-col gap-3.5">
           {Boolean(error) && <ErrorBanner error={error} />}
+          {reason && !error && <Notice tone="warning" className="mb-0">{reason}</Notice>}
           <Field label="Username">
             <div className="relative">
               <TextInput size="medium" autoFocus autoComplete="username" autoCapitalize="none" spellCheck={false}

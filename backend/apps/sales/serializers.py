@@ -8,15 +8,20 @@ from apps.core.models import DocType, FinancialYear, NumberSeries
 from apps.gst.models import EInvoice, EwayBill
 
 from . import services
+from .boxes import boxes_for
 from .models import (
     CustomerOrder,
     CustomerOrderLine,
+    CustomerOrderRevision,
     DocStatus,
     SalesInvoice,
     SalesInvoiceLine,
     SalesNote,
     SalesNoteLine,
 )
+
+# Boxes on a bill line (CMC T_CASE, AVG_QTY, P_SIZE1/P_SIZE2); "breakdown" is the printed text.
+BOX_FIELDS = ["pack_qty", "packets", "box_breakdown", "breakdown"]
 
 LINE_COMPUTED = [
     "hsn_code", "uqc", "discount_amount", "taxable_value", "gst_rate", "cgst_amount", "sgst_amount",
@@ -57,12 +62,17 @@ class OrderLineSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="item.code", read_only=True)
     item_name = serializers.CharField(source="item.name", read_only=True)
     invoiced_qty = serializers.SerializerMethodField()
+    closed_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerOrderLine
         fields = ["id", "line_no", "item", "item_code", "item_name", "qty", "rate", "discount_pct", "delivery_date",
-                  "pack_qty", "remarks", "invoiced_qty"]
-        read_only_fields = ["line_no"]
+                  "pack_qty", "remarks", "invoiced_qty", "closed", "closed_at", "closed_by_name", "close_reason"]
+        read_only_fields = ["line_no", "closed", "closed_at", "close_reason"]
+
+    def get_closed_by_name(self, obj):
+        user = obj.closed_by
+        return (user.get_full_name() or user.get_username()) if user else ""
 
     def get_invoiced_qty(self, obj):
         return str(obj.invoiced_qty()) if obj.pk else "0"
@@ -78,20 +88,47 @@ class OrderLineSerializer(serializers.ModelSerializer):
         return value
 
 
+class OrderRevisionSerializer(serializers.ModelSerializer):
+    changed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CustomerOrderRevision
+        fields = ["id", "revision_no", "revision_date", "reason", "changes", "before", "changed_by_name", "changed_at"]
+        read_only_fields = fields
+
+    def get_changed_by_name(self, obj):
+        user = obj.changed_by
+        return (user.get_full_name() or user.get_username()) if user else ""
+
+
 class CustomerOrderSerializer(CompanyScopedSerializer):
     lines = OrderLineSerializer(many=True)
     party_name = serializers.CharField(source="party.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    revisions = OrderRevisionSerializer(many=True, read_only=True)
+    expired = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerOrder
         fields = ["id", "series", "number", "date", "party", "party_name", "ship_to", "customer_po_no",
-                  "customer_po_date", "status", "status_display", "remarks", "lines", "created_at"]
-        read_only_fields = ["number", "status"]
+                  "customer_po_date", "status", "status_display", "remarks", "revision_no", "revision_date",
+                  "valid_from", "valid_upto", "expired", "revisions", "lines", "created_at",
+                  "approval_status", "authorised_at"]
+        read_only_fields = ["number", "status", "revision_no", "revision_date", "approval_status", "authorised_at"]
+
+    def get_expired(self, obj):
+        from django.utils import timezone
+
+        return obj.expired_on(timezone.localdate())
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
         company = self.context["company"]
+        date = attrs.get("date") or (self.instance and self.instance.date)
+        valid_from = attrs.get("valid_from", self.instance.valid_from if self.instance else None)
+        valid_upto = attrs.get("valid_upto", self.instance.valid_upto if self.instance else None)
+        if valid_upto and valid_upto < (valid_from or date):
+            raise serializers.ValidationError({"valid_upto": "Valid until can't be before the order is effective."})
         _check_lines_company(attrs.get("lines", []), company)
         party = attrs.get("party") or (self.instance and self.instance.party)
         if attrs.get("ship_to") and attrs["ship_to"].party_id != party.pk:
@@ -106,7 +143,12 @@ class CustomerOrderSerializer(CompanyScopedSerializer):
         lines = validated.pop("lines")
         validated["financial_year"] = FinancialYear.for_date(validated["company"], validated["date"])
         validated["financial_year"].check_date(validated["date"])
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
+        # CMC: effective from the order date and valid to the year end unless typed.
+        validated.setdefault("valid_from", None)
+        validated["valid_from"] = validated["valid_from"] or validated["date"]
+        if not validated.get("valid_upto"):
+            validated["valid_upto"] = validated["financial_year"].end_date
         order = CustomerOrder.objects.create(**validated)
         _replace_lines(order.lines, CustomerOrderLine, "order", order, lines)
         return order
@@ -135,8 +177,8 @@ class InvoiceLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = SalesInvoiceLine
         fields = ["id", "line_no", "item", "item_code", "description", "customer_item_code", "qty", "rate",
-                  "discount_pct", "order_line", *LINE_COMPUTED]
-        read_only_fields = ["id", "line_no", *LINE_COMPUTED]
+                  "discount_pct", "order_line", *BOX_FIELDS, *LINE_COMPUTED]
+        read_only_fields = ["id", "line_no", "breakdown", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}, "customer_item_code": {"required": False}}
 
     def validate(self, attrs):
@@ -145,7 +187,18 @@ class InvoiceLineSerializer(serializers.ModelSerializer):
         if attrs.get("rate") is not None and attrs["rate"] < 0:
             raise serializers.ValidationError({"rate": "Rate cannot be negative."})
         _check_discount(attrs)
+        _check_boxes(attrs)
         return attrs
+
+
+def _check_boxes(attrs):
+    """Pieces per box can't be negative; boxes not given are worked out from it (CMC: ceil(qty / per box))."""
+    if attrs.get("pack_qty") is not None and attrs["pack_qty"] < 0:
+        raise serializers.ValidationError({"pack_qty": "Pieces per box cannot be negative."})
+    if attrs.get("pack_qty") and attrs.get("packets") is None and attrs.get("qty") is not None:
+        attrs["packets"] = boxes_for(attrs["qty"], attrs["pack_qty"])
+    if "box_breakdown" in attrs:
+        attrs["box_breakdown"] = (attrs["box_breakdown"] or "").strip().upper()
 
 
 def _check_discount(attrs):
@@ -155,12 +208,14 @@ def _check_discount(attrs):
 
 class NoteLineSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="item.code", read_only=True)
+    against_line_no = serializers.IntegerField(source="against_line.line_no", read_only=True, default=None)
 
     class Meta:
         model = SalesNoteLine
-        fields = ["id", "line_no", "item", "item_code", "description", "qty", "rate", "discount_pct", *LINE_COMPUTED]
-        read_only_fields = ["id", "line_no", *LINE_COMPUTED]
-        extra_kwargs = {"description": {"required": False}}
+        fields = ["id", "line_no", "item", "item_code", "description", "qty", "rate", "discount_pct", "against_line",
+                  "against_line_no", *BOX_FIELDS, *LINE_COMPUTED]
+        read_only_fields = ["id", "line_no", "breakdown", *LINE_COMPUTED]
+        extra_kwargs = {"description": {"required": False}, "against_line": {"required": False}}
 
     def validate(self, attrs):
         # A rate-only note has quantity 0; nothing may be negative.
@@ -169,6 +224,7 @@ class NoteLineSerializer(serializers.ModelSerializer):
         if attrs.get("rate") is not None and attrs["rate"] < 0:
             raise serializers.ValidationError({"rate": "Rate cannot be negative."})
         _check_discount(attrs)
+        _check_boxes(attrs)
         return attrs
 
 
@@ -290,6 +346,9 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
     cancel_info = serializers.SerializerMethodField()
     edit_info = serializers.SerializerMethodField()
     place_of_supply_auto = serializers.SerializerMethodField()
+    order_warnings = serializers.SerializerMethodField()
+    sale_type_shown = serializers.SerializerMethodField()
+    credit_days = serializers.IntegerField(read_only=True)
     line_model = SalesInvoiceLine
     parent_field = "invoice"
     doc_type = DocType.SALES_INVOICE
@@ -302,13 +361,25 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
             "ship_to", "place_of_supply", "place_of_supply_name", "reverse_charge", "location", "location_code",
             "order", "order_number", "customer_po_no", "customer_po_date", "freight_amount", "freight_tax",
             "tcs_rate", "tcs_amount", "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no",
-            "distance_km", "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "remarks",
+            "distance_km", "lr_no", "lr_date", "removal_at", "packages", "packages_manual", "packing_note",
+            "gross_weight_kg", "remarks", "order_warnings",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off",
             "grand_total", "due_date", "financial_year", "posted_at", "cancelled_at", "cancel_reason", "emailed_at",
             "job_work", "driver_name", "driver_mobile", "vehicle_type", "distance_auto", "eway_route",
+            "manual_ewb_no", "manual_ewb_date", "sale_type", "sale_type_shown", "credit_days",
             "annexure", "job_work_short", "place_of_supply_auto", "seller_gstin", "irn_info", "ewb_numbers", "stage", "cancel_info", "edit_info", "einvoice", "lines",
         ]
         read_only_fields = DOC_READ_ONLY + ["freight_tax", "tcs_amount", "due_date", "emailed_at", "seller_gstin"]
+
+    def get_sale_type_shown(self, obj):
+        """The sale type the print shows (as typed, else worked out from the lines)."""
+        return obj.get_sale_type()
+
+    def validate_manual_ewb_no(self, value):
+        value = "".join((value or "").split())
+        if value and (len(value) != 12 or not value.isdigit()):
+            raise serializers.ValidationError("An e-way bill no. is 12 digits.")
+        return value
 
     def get_eway_route(self, obj):
         """Part A of the e-way bill as the portal will see it, for the transport screen."""
@@ -347,6 +418,12 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
 
     def get_stage(self, obj):
         return stage_of(obj)
+
+    def get_order_warnings(self, obj):
+        """Orders past their validity: a warning, not a block (CMC bills against them too)."""
+        if not obj.pk or self._listing() or obj.status == DocStatus.CANCELLED:
+            return []
+        return services.expired_order_warnings(obj)
 
     def get_ewb_numbers(self, obj):
         """Live e-way bill numbers of this bill: the one made with the IRN and any made without it."""
@@ -446,6 +523,8 @@ class SalesInvoiceSerializer(TaxDocumentSerializer):
                 raise serializers.ValidationError({"lines": "An order line belongs to another party."})
             if ol and ol.item_id != line["item"].pk:
                 raise serializers.ValidationError({"lines": f"Order line {ol} is for a different item."})
+            if ol and ol.closed:
+                raise serializers.ValidationError({"lines": f"Order line {ol} ({ol.item.code}) is short-closed. Reopen it on the order to bill it."})
         return attrs
 
 
@@ -458,6 +537,7 @@ class SalesNoteSerializer(TaxDocumentSerializer):
 
     note_type_display = serializers.CharField(source="get_note_type_display", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+    gst_reason_display = serializers.CharField(source="get_gst_reason_display", read_only=True)
     against_invoice_number = serializers.CharField(source="against_invoice.number", read_only=True, default="")
     line_model = SalesNoteLine
     parent_field = "note"
@@ -468,7 +548,9 @@ class SalesNoteSerializer(TaxDocumentSerializer):
             "id", "note_type", "note_type_display", "series", "series_code", "number", "date", "status",
             "status_display", "invoice_type", "invoice_type_display", "party", "party_name", "bill_name",
             "bill_gstin", "bill_address", "bill_state", "place_of_supply", "place_of_supply_name", "reverse_charge",
-            "against_invoice", "against_invoice_number", "reason", "reason_display", "location", "remarks",
+            "against_invoice", "against_invoice_number", "reason", "reason_display", "gst_reason", "gst_reason_display",
+            "customer_ref_no", "customer_ref_date", "location", "remarks",
+            "vehicle_no", "driver_name", "transporter_name", "packages", "packing_note",
             "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total",
             "financial_year", "posted_at", "cancelled_at", "cancel_reason", "einvoice", "stage", "lines",
         ]
@@ -484,6 +566,16 @@ class SalesNoteSerializer(TaxDocumentSerializer):
         party = attrs.get("party") or (self.instance and self.instance.party)
         if inv and (inv.company_id != self.context["company"].pk or inv.party_id != party.pk):
             raise serializers.ValidationError({"against_invoice": "Pick an invoice of the same party."})
+        if "against_invoice" not in attrs and self.instance is not None:
+            inv = self.instance.against_invoice
+        for n, line in enumerate(attrs.get("lines", []), start=1):
+            bill_line = line.get("against_line")
+            if bill_line is None:
+                continue
+            if inv is None or bill_line.invoice_id != inv.pk:
+                raise serializers.ValidationError({"lines": f"Line {n}: the bill line must be on the invoice the note is against."})
+            if bill_line.item_id != line["item"].pk:
+                raise serializers.ValidationError({"lines": f"Line {n}: bill line {bill_line.line_no} is for another item."})
         return attrs
 
 

@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, setRowUnitHandler, setUnauthorizedHandler, storage } from '../api/client'
-import type { Company, Session, User } from '../api/types'
+import type { Company, Licence, Session, User } from '../api/types'
 
 interface SessionValue {
   user: User | null
@@ -20,6 +20,8 @@ interface SessionValue {
   setWorkingUnit: (id: number) => void
   refresh: () => Promise<void>
   can: (perm: string) => boolean
+  /** Where the subscription stands (warning / read-only banner). */
+  licence: Licence | null
 }
 
 const SessionContext = createContext<SessionValue | null>(null)
@@ -84,6 +86,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       units: ticked,
       loading,
       refresh,
+      licence: session?.licence ?? null,
       async login(username, password) {
         const data = await api<Session>('/auth/login/', { method: 'POST', json: { username, password } })
         storage.token = data.token

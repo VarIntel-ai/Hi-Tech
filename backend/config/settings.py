@@ -68,6 +68,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # After the subscription's grace period the API is read-only (apps/core/licence.py).
+    "apps.core.licence.LicenceMiddleware",
+    # Office-network rule: signed-in requests from outside the organisation's allowed addresses are refused (network.py).
+    "apps.core.network.NetworkMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -156,6 +160,14 @@ REST_FRAMEWORK = {
 
 # A sign-in lasts this many hours (0 = never expires).
 AUTH_TOKEN_HOURS = int(env("AUTH_TOKEN_HOURS", "12"))
+
+# Which request header holds the visitor's own address (apps/core/audit.py client_ip(): the audit log and the
+# office-network login rule). The backend is only reached through the frontend's nginx, which REPLACES
+# X-Forwarded-For with the address that connected to it, so its first value can't be faked by the browser.
+# When something else sits in front of nginx (on hitech.varintel.ai: Cloudflare's tunnel, so nginx only ever sees
+# the tunnel), set CLIENT_IP_HEADER=CF-Connecting-IP: Cloudflare writes that header itself. Only name a header that
+# the proxy in front always sets; any other can be typed in by whoever sends the request.
+CLIENT_IP_HEADER = env("CLIENT_IP_HEADER", "X-Forwarded-For")
 
 # Behind HTTPS (set SECURE_HTTPS=1 on the server once the site has a certificate).
 if env_bool("SECURE_HTTPS", False):

@@ -7,7 +7,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
-import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
+import type { Item, LedgerAccount, Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseBillType, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
@@ -18,6 +18,7 @@ import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
 import { SeriesSelect, useDocSeries } from '../../series'
+import { useTdsSections } from './Suppliers'
 
 const STATUSES = [
   { value: 'D', label: 'Draft' },
@@ -79,8 +80,14 @@ type Form = Omit<Partial<PurchaseBill>, 'lines'> & { lines: PurchaseBillLine[] }
 
 const CHARGES = ['packing_forwarding', 'freight', 'insurance', 'other_add', 'other_less', 'tcs_amount', 'round_off', 'tds_rate', 'tds_basic'] as const
 
+const BILL_TYPES: { value: PurchaseBillType; label: string }[] = [
+  { value: 'M', label: 'Material (against receipts)' }, { value: 'S', label: 'Service' }, { value: 'E', label: 'Expense / fixed asset' },
+]
+const GST_RATES = ['0', '5', '12', '18', '28'].map((r) => ({ value: r, label: `${r}%` }))
+
 const blank = (): Form => ({
   date: today(), bill_no: '', bill_date: today(), rrgr_no: '', rrgr_date: null, transporter: '', vehicle_no: '', eway_bill_no: '',
+  bill_type: 'M', non_gst: false, purchase_account: null, tds_section: null,
   itc_eligible: true, packing_forwarding: '0', freight: '0', insurance: '0', other_add: '0', other_less: '0', tcs_amount: '0',
   round_off: '0', tds_rate: '0', tds_basic: '0', rate_difference_ok: false, remarks: '', lines: [],
 })
@@ -90,7 +97,10 @@ function toPayload(form: Form) {
   const charges = Object.fromEntries(CHARGES.map((k) => [k, rest[k] || '0']))
   return {
     ...rest, ...charges,
-    lines: lines.map((l) => ({ mrn_line: l.mrn_line, item: l.item, description: l.description, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
+    lines: lines.map((l) => ({
+      mrn_line: l.mrn_line, item: l.item, description: l.description, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0',
+      account: l.account || null, typed_gst_rate: rest.bill_type !== 'M' && l.typed_gst_rate !== '' && l.typed_gst_rate != null ? l.typed_gst_rate : null,
+    })),
   }
 }
 
@@ -109,12 +119,20 @@ export function PurchaseBillEditor() {
   const bill = useQuery({ queryKey: ['/purchase/bills', id], queryFn: () => api<PurchaseBill>(`/purchase/bills/${id}/`), enabled: !isNew })
   const series = useSeries('PB')
   const party = useParty(form.party)
+  const sections = useTdsSections()
+  const material = (form.bill_type ?? 'M') === 'M'
+  // A new bill starts with the supplier's TDS profile (section and rate); the user can change or clear it.
+  useEffect(() => {
+    const p = party.data
+    if (!isNew || !p || p.id !== form.party) return
+    setForm((f) => ({ ...f, tds_section: p.tds_default_rate ? p.tds_section ?? null : null, tds_rate: p.tds_default_rate || '0' }))
+  }, [isNew, party.data, form.party])
   const status = bill.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('purchase.add_purchasebill') : can('purchase.change_purchasebill'))
   const pending = useQuery({
     queryKey: ['/purchase/pending-mrn', form.party],
     queryFn: () => api<PendingMrnLine[]>(`/purchase/pending-mrn/${qs({ party: form.party })}`),
-    enabled: editable && Boolean(form.party),
+    enabled: editable && Boolean(form.party) && material,
   })
 
   useEffect(() => { if (bill.data) setForm({ ...bill.data }) }, [bill.data])
@@ -148,10 +166,12 @@ export function PurchaseBillEditor() {
   }
 
   const calcInput = useDebounced(
-    editable && form.party && form.lines.length
+    editable && form.party && form.lines.some((l) => l.item)
       ? {
           date: form.date, party: form.party,
-          lines: form.lines.map((l) => ({ item: l.item, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
+          lines: form.lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0',
+            gst_rate: !material && l.typed_gst_rate !== '' && l.typed_gst_rate != null ? l.typed_gst_rate : null })),
+          non_gst: Boolean(form.non_gst),
           ...Object.fromEntries(CHARGES.map((k) => [k, form[k] || '0'])),
         }
       : null,
@@ -255,7 +275,16 @@ export function PurchaseBillEditor() {
                 <Field label="Voucher no."><TextInput readOnly value={form.number || '(on posting)'} /></Field>
                 <Field label="Voucher date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
                 <Field label="Remarks"><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
-                <Checkbox label="GST input credit can be claimed (ITC)" checked={Boolean(form.itc_eligible)} onChange={(v) => set({ itc_eligible: v })} className="sm:col-span-2" />
+                <Field label="Bill type" error={fieldError(err, 'bill_type')} hint={material ? 'Lines come from material receipts' : 'Type each line: ledger, GST rate and amount'}>
+                  <Select value={form.bill_type ?? 'M'} options={BILL_TYPES} disabled={form.lines.length > 0}
+                    onChange={(v) => set({ bill_type: v as PurchaseBillType })} />
+                </Field>
+                <Field label="Purchase ledger" error={fieldError(err, 'purchase_account')} hint="For lines without a ledger; blank = Purchase">
+                  <Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={form.purchase_account ?? null} params={{ is_active: 'true' }} placeholder="Purchase (default)"
+                    display={(a) => `${a.name} (${a.group_name})`} onChange={(aid) => set({ purchase_account: aid })} aria-label="Purchase ledger" />
+                </Field>
+                <Checkbox label="GST input credit can be claimed (ITC)" checked={Boolean(form.itc_eligible)} onChange={(v) => set({ itc_eligible: v })} />
+                <Checkbox label="Non-GST supply (no GST on this bill)" checked={Boolean(form.non_gst)} onChange={(v) => set({ non_gst: v })} />
               </FormGrid>
             </Card>
           </div>
@@ -270,7 +299,7 @@ export function PurchaseBillEditor() {
           </Card>
         </fieldset>
 
-        {editable && form.party && (
+        {editable && form.party && material && (
           <Card title="Pending receipts (MRN) to bill" icon={RiFileList3Line} description="Authorised receipts from this supplier that are not billed yet." bodyClassName="p-3"
             actions={receipts.length > 0 ? <div className="flex flex-wrap gap-2">{receipts.map((r) => <Button key={r.receipt} size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addAllFrom(r.receipt)}>All of {r.receipt_number}</Button>)}</div> : undefined}>
             <Table dense>
@@ -290,11 +319,14 @@ export function PurchaseBillEditor() {
           </Card>
         )}
 
-        <Card title="Bill lines" icon={RiReceiptLine} bodyClassName="p-3">
+        <Card title="Bill lines" icon={RiReceiptLine} bodyClassName="p-3"
+          actions={editable && !material && form.party ? <Button size="xsmall" tone="soft" icon={RiAddLine}
+            onClick={() => set({ lines: [...form.lines, { mrn_line: null, item: form.lines.at(-1)?.item ?? null, item_code: form.lines.at(-1)?.item_code, item_name: form.lines.at(-1)?.item_name,
+              description: '', qty: '1', rate: '', discount_pct: '0', account: form.lines.at(-1)?.account ?? null, typed_gst_rate: form.lines.at(-1)?.typed_gst_rate ?? '18' }] })}>Add line</Button> : undefined}>
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
           <Table dense>
             <thead><tr>
-              <Th className="w-8">#</Th><Th>MRN / order</Th><Th className="min-w-[200px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
+              <Th className="w-8">#</Th>{material ? <Th>MRN / order</Th> : <Th className="min-w-[220px]">Ledger</Th>}<Th className="min-w-[200px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
               <Th>HSN</Th><Th align="right">GST %</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Total</Th>{editable && <Th />}
             </tr></thead>
             <tbody>
@@ -303,13 +335,24 @@ export function PurchaseBillEditor() {
                 return (
                   <Tr key={l.id ?? `n${l.mrn_line}-${i}`}>
                     <Td muted>{i + 1}</Td>
-                    <Td className="whitespace-nowrap">{l.mrn_number}<div className="text-paragraph-xs text-text-sub-600">{l.po_number}</div></Td>
-                    <Td><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></Td>
+                    {material
+                      ? <Td className="whitespace-nowrap">{l.mrn_number}<div className="text-paragraph-xs text-text-sub-600">{l.po_number}</div>{!editable && l.account_name ? <div className="text-paragraph-xs text-text-sub-600">{l.account_name}</div> : null}</Td>
+                      : <Td>{editable
+                        ? <Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={l.account ?? null} size="xsmall" params={{ is_active: 'true' }} placeholder={form.bill_type === 'S' ? 'Purchase (default)' : 'Pick the ledger'}
+                            display={(a) => `${a.name} (${a.group_name})`} onChange={(aid, a) => setLine(i, { account: aid, account_name: a?.name })} aria-label={`Ledger for line ${i + 1}`} />
+                        : <span>{l.account_name || <span className="text-text-sub-600">{b?.purchase_account_name || 'Purchase'}</span>}</span>}</Td>}
+                    <Td>{editable && !material
+                      ? <Lookup<Item> endpoint="/masters/items/" value={l.item ?? null} size="xsmall" display={(it) => `${it.code} - ${it.name}`}
+                          onChange={(iid, it) => setLine(i, { item: iid, item_code: it?.code, item_name: it?.name })} aria-label={`Item for line ${i + 1}`} />
+                      : <><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></>}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Quantity for line ${i + 1}`} value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : qty(l.qty)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-28" type="number" step="any" aria-label={`Rate for line ${i + 1}`} value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" type="number" step="any" aria-label={`Discount for line ${i + 1}`} value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct) || ''}</Td>
                     <Td muted>{c?.hsn_code}</Td>
-                    <Td align="right" muted>{c?.gst_rate != null ? Number(c.gst_rate) : ''}</Td>
+                    <Td align="right" muted>{editable && !material
+                      ? <Select size="xsmall" className="w-24" aria-label={`GST rate for line ${i + 1}`} value={l.typed_gst_rate ?? ''} placeholder="Item's" options={GST_RATES}
+                          onChange={(v) => setLine(i, { typed_gst_rate: v || null })} />
+                      : c?.gst_rate != null ? Number(c.gst_rate) : ''}</Td>
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(c.taxable_value) : ''}</Td>
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(sumTax(c)) : ''}</Td>
                     <Td align="right" className="tabular-nums">{c?.line_total != null ? money(c.line_total) : ''}</Td>
@@ -317,7 +360,7 @@ export function PurchaseBillEditor() {
                   </Tr>
                 )
               })}
-              {form.lines.length === 0 && <EmptyRow colSpan={12} icon={RiReceiptLine}>{form.party ? 'Add lines from the pending receipts above.' : 'Pick the supplier first.'}</EmptyRow>}
+              {form.lines.length === 0 && <EmptyRow colSpan={12} icon={RiReceiptLine}>{!form.party ? 'Pick the supplier first.' : material ? 'Add lines from the pending receipts above.' : 'Press Add line and type the bill: ledger, GST rate and amount.'}</EmptyRow>}
             </tbody>
             {form.lines.length > 0 && (
               <tfoot><tr>
@@ -339,7 +382,14 @@ export function PurchaseBillEditor() {
                 {money0('other_add', 'Other (add)')}
                 {money0('other_less', 'Other (less)')}
                 {money0('tcs_amount', 'TCS collected by supplier')}
-                {money0('tds_rate', 'TDS rate %', 'e.g. 0.1 for 194Q')}
+                <Field label="TDS section" error={fieldError(err, 'tds_section')}>
+                  <Select value={form.tds_section ?? ''} placeholder="No section" onChange={(v) => {
+                    const sec = (sections.data ?? []).find((x) => x.id === Number(v))
+                    const deductee = party.data?.tds_deductee || ((party.data?.pan ?? '')[3]?.toUpperCase() === 'C' ? 'C' : 'N')
+                    set({ tds_section: v ? Number(v) : null, tds_rate: sec ? (deductee === 'C' ? sec.rate_company : sec.rate_other) : '0' })
+                  }} options={(sections.data ?? []).filter((x) => x.is_active || x.id === form.tds_section).map((x) => ({ value: x.id, label: `${x.code} - ${x.name}` }))} />
+                </Field>
+                {money0('tds_rate', 'TDS rate %', 'e.g. 1 for 194C, 0.1 for 194Q')}
                 {money0('tds_basic', 'TDS on amount', 'Blank or 0 = taxable value')}
                 {money0('round_off', 'Round off', 'Under ₹1, + or −')}
                 <Checkbox label="Rate difference accepted" checked={Boolean(form.rate_difference_ok)} onChange={(v) => set({ rate_difference_ok: v })} className="self-end pb-2" />

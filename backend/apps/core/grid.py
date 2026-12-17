@@ -200,7 +200,7 @@ class GridFilter(BaseFilterBackend):
                             errors[name] = str(e)
                     if (lo or hi) and not errors:
                         # Only From or only To filled: that one day, as in the old program.
-                        q &= column_q(col, f"{lo or hi}..{hi or lo}")
+                        q &= column_q(col, f"{lo}..{hi}")  # an empty end is open: From alone = that day onwards
                 expr = params.get(f"f_{key}", "").strip()
                 if expr and col.filterable:
                     q &= column_q(col, expr)

@@ -81,6 +81,8 @@ export interface MasterConfig<T extends { id: number }> {
   blank: Record<string, unknown>
   /** Extra form content, e.g. a sub-grid of addresses or rates. */
   extra?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void, error: unknown) => ReactNode
+  /** Content above the fields, e.g. a warning or a finder that fills them. */
+  notice?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void) => ReactNode
   paginated?: boolean
   filters?: Record<string, string>
 }
@@ -260,6 +262,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
             >
               <ErrorBanner error={save.error ?? remove.error} />
               {save.isSuccess && !save.isPending && <Notice tone="success">Saved.</Notice>}
+              {config.notice && <div className="mb-4 flex flex-col gap-3 empty:hidden">{config.notice(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })))}</div>}
               <fieldset disabled={editing.id ? !canChange : !canAdd} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 sm:grid-cols-2">
                 {config.fields.map((f, i) => (
                   <Fragment key={f.name}>

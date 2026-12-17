@@ -35,7 +35,7 @@ class InvoiceFilter(DocumentFilter):
 
     class Meta:
         model = SalesInvoice
-        fields = ["status", "party", "invoice_type", "series", "order"]
+        fields = ["status", "party", "invoice_type", "series", "order", "job_work"]
 
     def filter_ewb(self, qs, name, value):
         return services.without_eway_bill(qs) if value == "missing" else qs
@@ -60,7 +60,7 @@ class NoteFilter(DocumentFilter):
 class OrderFilter(DocumentFilter):
     class Meta:
         model = CustomerOrder
-        fields = ["status", "party", "series"]
+        fields = ["status", "party", "series", "approval_status"]
 
 
 # The invoice and note lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
@@ -110,11 +110,27 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     grid_columns = {
         "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
         "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
+        "approval": Col("approval_status", CHOICE),
     }
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        company = self.get_company()
+        # With order authorisation on (legacy S5018), a new order waits for someone who may authorise it.
+        extra = {"approval_status": "P"} if company.order_authorisation else {}
+        serializer.save(company=company, created_by=self.request.user, **extra)
         audit.record("CREATE", serializer.instance, request=self.request)
+
+    @action(detail=True, methods=["post"])
+    def authorise(self, request, pk=None):
+        """Authorise an order waiting for it (legacy S5018 Customer Order Authorization: POMAST.A_YN / AUTH_USER)."""
+        require_perm(request, "sales.authorise_customerorder")
+        order = self.get_object()
+        if order.approval_status != "P":
+            raise ValidationError("This order is already authorised.")
+        order.approval_status, order.authorised_by, order.authorised_at = "A", request.user, timezone.now()
+        order.save(update_fields=["approval_status", "authorised_by", "authorised_at", "updated_at"])
+        audit.record("AUTHORISE", order, request=request, changes={"authorised": True, "screen": "Customer order authorisation"})
+        return Response(self.get_serializer(order).data)
 
     def perform_destroy(self, instance):
         if any(line.invoiced_qty() for line in instance.lines.all()):
@@ -130,6 +146,52 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         audit.record("UPDATE", order, request=request, changes={"status": "closed"})
         return Response(self.get_serializer(order).data)
 
+    @action(detail=True, methods=["post"])
+    def amend(self, request, pk=None):
+        """Amend the order in place (legacy REV_NO / REV_DT): keep how it was, apply the changes, bump the revision.
+
+        Body: revision_date, reason, and any order fields to change (lines as on an ordinary save)."""
+        require_perm(request, "sales.change_customerorder")
+        order = self.get_object()
+        rev_date = parse_date(str(request.data.get("revision_date") or "")) or timezone.localdate()
+        payload = {k: v for k, v in request.data.items() if k not in ("revision_date", "reason")}
+        # CMC: the amended order is effective from the amendment date unless another date is typed.
+        payload.setdefault("valid_from", rev_date.isoformat())
+        with transaction.atomic():
+            order = CustomerOrder.objects.select_for_update().get(pk=order.pk)
+            revision = services.start_amendment(order, revision_date=rev_date, reason=request.data.get("reason", ""),
+                                                user=request.user)
+            serializer = self.get_serializer(order, data=payload, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            services.apply_amendment(revision, request=request)
+        order.refresh_from_db()
+        return Response(self.get_serializer(order).data)
+
+    def _order_line(self, request):
+        order = self.get_object()
+        try:
+            return order.lines.select_related("order", "item").get(pk=int(request.data.get("line") or 0))
+        except (ValueError, CustomerOrderLine.DoesNotExist):
+            raise ValidationError("Pick a line of this order.")
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Short-close one line (legacy PORDER.E_YN); the order stays open for its other lines."""
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.close_order_line(line, reason=request.data.get("reason", ""), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.reopen_order_line(line, user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
         """Open order lines with a balance to invoice, plus open-ended lines (qty 0, no limit).
@@ -142,8 +204,9 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         # gate screen does: parts keep coming against an order until it is closed.
         every = request.query_params.get("all") == "1"
         lines = CustomerOrderLine.objects.filter(
-            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
+            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN, closed=False
         ).select_related("order", "item")
+        when = parse_date(request.query_params.get("date") or "") or timezone.localdate()
         if party:
             lines = lines.filter(order__party_id=party)
         rows = []
@@ -157,7 +220,8 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
                     "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
                     "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                     "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,
-                    "open_ended": open_ended,
+                    "open_ended": open_ended, "pack_qty": str(line.pack_qty or line.item.pack_qty),
+                    "valid_upto": line.order.valid_upto, "expired": line.order.expired_on(when),
                 })
         return Response(rows)
 
@@ -183,6 +247,12 @@ class TransportInput(serializers.ModelSerializer):
 
     def validate_lr_no(self, value):
         return (value or "").strip()
+
+    def validate_manual_ewb_no(self, value):
+        value = "".join((value or "").split())
+        if value and (len(value) != 12 or not value.isdigit()):
+            raise serializers.ValidationError("An e-way bill no. is 12 digits.")
+        return value
 
     def validate_driver_mobile(self, value):
         digits = "".join(ch for ch in (value or "") if ch.isdigit())
@@ -285,7 +355,7 @@ class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     def get_queryset(self):
         # Each row says how far it has got (stage dots on the list) without a query per row.
         return services.with_stage(super().get_queryset(), notes=True)
-    search_fields = ["number", "bill_name", "bill_gstin"]
+    search_fields = ["number", "bill_name", "bill_gstin", "customer_ref_no"]
     grid_columns = {**DOCUMENT_GRID, "type": Col("note_type", CHOICE)}
 
     @action(detail=True, methods=["post"], url_path="post")
@@ -369,7 +439,8 @@ def preview_totals(company, data):
 
     location = Location.objects.select_related("plant__state").filter(company=company, pk=d.get("location")).first() if d.get("location") else None
     kind = tax.supply_kind(seller_for(company, location).state.code, pos.code, invoice_type)
-    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice)
+    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice,
+                              tax_rounding=tax.BILL_TAX_ROUNDING)
     return {
         "invoice_type": invoice_type,
         "place_of_supply": pos.pk,

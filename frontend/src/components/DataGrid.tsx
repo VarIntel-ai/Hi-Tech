@@ -376,7 +376,7 @@ export function DataGrid<T>({ listKey, title, grid, data, loading, error, rowKey
           <table className="border-separate border-spacing-0" style={{ width: tableWidth, minWidth: '100%', tableLayout: 'fixed' }}>
             <colgroup>{shown.map((c) => <col key={c.key} style={{ width: width(c) }} />)}</colgroup>
             <thead className="sticky top-0 z-10">
-              <tr className={cn('grid-head bg-primary-base text-static-white', d.text)}>
+              <tr className={cn('grid-head text-static-white', d.text)}>
                 {shown.map((c) => {
                   const canSort = c.sortable ?? Boolean(c.filter)
                   const dir = sort === c.key ? 'asc' : sort === `-${c.key}` ? 'desc' : null

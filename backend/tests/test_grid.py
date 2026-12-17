@@ -34,7 +34,10 @@ class GridFilterTests(GateFlowTests):
         self.assertEqual(self._numbers(f_value="250"), ["XYZ-300"])
         self.assertEqual(self._numbers(f_qty="<10"), ["XYZ-300"])          # a total of the lines
         self.assertEqual(set(self._numbers(f_lines="2")), {"TAL-100", "TAL-200"})
-        self.assertEqual(self._numbers(f_date_from="12-06-2026"), ["TAL-200"])  # only From: that one day
+        # Only From: that day onwards (the chip reads "from 12-06-2026"); only To: up to that day.
+        self.assertEqual(set(self._numbers(f_date_from="12-06-2026")), {"TAL-200", "XYZ-300"})
+        self.assertNotIn("TAL-200", self._numbers(f_date_to="11-06-2026"))
+        self.assertEqual(self._numbers(f_date_from="12-06-2026", f_date_to="12-06-2026"), ["TAL-200"])
         self.assertEqual(set(self._numbers(f_date_from="2026-06-11", f_date_to="2026-06-30")), {"TAL-200", "XYZ-300"})
 
     def test_bad_values_say_which_column(self):

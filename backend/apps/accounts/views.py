@@ -22,7 +22,8 @@ from apps.masters.models import Party
 from . import reports
 from . import serializers as s
 from . import vouchers as voucher_services
-from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
+from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, TdsSection, Voucher, VoucherLine
+from .setup import ensure_tds_sections
 
 
 class AccountGroupViewSet(CompanyScopedViewSet):
@@ -53,13 +54,18 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
             lines = lines.filter(voucher__date__gte=start)
         balance = opening
         rows = []
-        for line in lines.select_related("voucher").order_by("voucher__date", "voucher_id"):
+        lines = list(lines.select_related("voucher").order_by("voucher__date", "voucher_id", "id"))
+        other_side = {}
+        for start_at in range(0, len(lines), 500):  # the other side of each voucher (legacy VDATA.PARTICULAR)
+            other_side.update(reports.particulars(lines[start_at:start_at + 500]))
+        for line in lines:
             balance += line.debit - line.credit
             rows.append(
                 {
                     "date": line.voucher.date,
                     "voucher_type": line.voucher.get_voucher_type_display(),
                     "number": line.voucher.number,
+                    "particulars": other_side[line.pk],
                     "narration": line.narration or line.voucher.narration,
                     "debit": str(line.debit),
                     "credit": str(line.credit),
@@ -67,6 +73,18 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
                 }
             )
         return Response({"account": str(account), "opening": str(opening), "closing": str(balance), "rows": rows})
+
+
+class TdsSectionViewSet(CompanyScopedViewSet):
+    """TDS sections (194C, 194J, 194I, 194Q ...) with their rates and payable ledger. Seeded on first use."""
+
+    queryset = TdsSection.objects.select_related("ledger")
+    serializer_class = s.TdsSectionSerializer
+    pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        ensure_tds_sections(self.get_company())
+        return super().list(request, *args, **kwargs)
 
 
 class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -95,7 +113,7 @@ class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 
     def get_queryset(self):
         side = OpenItem.Side.PAYABLE if self.request.query_params.get("side") == "P" else OpenItem.Side.RECEIVABLE
-        qs = super().get_queryset().filter(company__in=get_companies(self.request), side=side, is_cancelled=False)
+        qs = super().get_queryset().filter(company__in=get_companies(self.request), side=side, is_cancelled=False).billwise()
         if self.request.query_params.get("all") != "1":
             qs = qs.exclude(amount=F("settled"))
         return qs
@@ -238,10 +256,14 @@ def party_bills(request):
         party = Party.objects.filter(company=company, pk=request.query_params["party"]).first()
     if party is None:
         return Response({"party": None, "bills": []})
+    billwise = party.ledger.billwise if party.ledger_id else True
+    info = {"id": party.pk, "name": party.name, "party_type": party.party_type, "billwise": billwise}
+    if not billwise:
+        return Response({"party": info, "bills": []})  # not kept bill by bill: nothing to adjust
     items = OpenItem.objects.filter(company=company, party=party, is_cancelled=False).exclude(amount=F("settled"))
     if request.query_params.get("side") in ("R", "P"):
         items = items.filter(side=request.query_params["side"])
-    return Response({"party": {"id": party.pk, "name": party.name, "party_type": party.party_type},
+    return Response({"party": info,
                      "bills": [_item_row(i) for i in items.order_by("doc_date", "id")]})
 
 
@@ -356,6 +378,44 @@ def bank_reco(request):
         raise ValidationError({"book": "Choose a bank account."})
     as_on = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
     return Response({"book": book.name, "as_on": as_on, **reports.bank_reconciliation(book, as_on)})
+
+
+@api_view(["GET"])
+def tds_register(request):
+    require_perm(request, "purchase.view_purchasebill")
+    company, start, end = _period(request)
+    return Response({"from": start, "to": end, **reports.tds_register(company, start, end, request.query_params.get("section") or None)})
+
+
+def _year(request, value):
+    company = get_company(request)
+    if value:
+        fy = FinancialYear.objects.filter(company=company, pk=value).first()
+        if fy is None:
+            raise ValidationError({"year": "Choose a financial year of this unit."})
+        return company, fy
+    return company, FinancialYear.for_date(company, timezone.localdate())
+
+
+@api_view(["GET"])
+def depreciation_schedule(request):
+    """Year-end depreciation of fixed assets on the written-down value (?year=<financial year id>, default this year)."""
+    require_perm(request, "accounts.view_voucher")
+    from . import depreciation
+
+    company, fy = _year(request, request.query_params.get("year"))
+    return Response(depreciation.schedule(company, fy))
+
+
+@api_view(["POST"])
+def depreciation_journal(request):
+    """Draft the year's depreciation journal voucher (debit Depreciation, credit each asset)."""
+    require_perm(request, "accounts.add_accountvoucher")
+    from . import depreciation
+
+    company, fy = _year(request, request.data.get("year"))
+    voucher = depreciation.make_journal(company, fy, user=request.user)
+    return Response({"id": voucher.pk, "status": voucher.status}, status=201)
 
 
 @api_view(["GET"])

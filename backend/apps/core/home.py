@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from django.contrib.auth.models import Group
 from django.core.cache import cache
-from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, Subquery, Sum
+from django.db.models import CharField, Count, DecimalField, Exists, F, Max, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view
@@ -61,6 +61,11 @@ ORDER_REPEAT = timedelta(minutes=10)  # the same order to the same supplier agai
 def _s(value):
     """Decimal → string, the way the rest of the API sends money and quantities."""
     return str(value if value is not None else 0)
+
+
+def _money(value):
+    """Rupees to paise, as a string: '300.00' whichever database summed it (SQLite drops trailing zeros)."""
+    return _s(Decimal(value or 0).quantize(Decimal("0.01")))
 
 
 def _pct(part, whole):
@@ -165,7 +170,7 @@ def _sales_target(companies, today):
         "value": _s(target.quantize(Decimal("1"))),
         "average": _s(average.quantize(Decimal("1"))),
         "growth_pct": _s((growth * 100).quantize(Decimal("0.1"))) if growth is not None else None,
-        "months": [{"month": m.isoformat(), "value": _s(totals.get(m, ZERO)), "last_year": _s(totals.get(y, ZERO)) if has_last_year else None}
+        "months": [{"month": m.isoformat(), "value": _money(totals.get(m, ZERO)), "last_year": _money(totals.get(y, ZERO)) if has_last_year else None}
                    for m, y in zip(months, year_back)],
         "day": today.day, "days_in_month": month_end.day,
     }
@@ -208,7 +213,7 @@ def _open_items(companies, today):
     week_end = today + timedelta(days=7)
     out = {}
     for side, key in ((OpenItem.Side.RECEIVABLE, "receivable"), (OpenItem.Side.PAYABLE, "payable")):
-        items = (OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False).exclude(amount=F("settled"))
+        items = (OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False).billwise().exclude(amount=F("settled"))
                  .select_related("party"))
         total = due_week = ZERO
         late = defaultdict(lambda: ZERO)
@@ -309,7 +314,7 @@ def _finance(companies, today, has):
         due = {}
         for side, key in ((OpenItem.Side.RECEIVABLE, "from_customers"), (OpenItem.Side.PAYABLE, "to_suppliers")):
             items = [it for it in OpenItem.objects.filter(company__in=companies, side=side, is_cancelled=False, amount__gt=0,
-                                                          due_date__gte=today, due_date__lte=end)
+                                                          due_date__gte=today, due_date__lte=end).billwise()
                      .exclude(amount=F("settled")).select_related("party").order_by("due_date", "id") if it.outstanding > 0]
             due[key] = {"total": _s(sum((it.outstanding for it in items), ZERO)), "bills": len(items)}
             if side == OpenItem.Side.RECEIVABLE:
@@ -698,7 +703,7 @@ TONE_RANK = {"error": 0, "warning": 1, "information": 2}
 PRIORITY = [
     "jw_over_limit", "einvoice_failed", "einvoice_late", "despatch_due", "ewb_expiring", "stock_low", "qc_hold", "jw_near_limit", "payments_late",
     "packed_unbilled", "qc_pending", "gate_open", "jw_receipt_auth", "mrn_auth", "incoming_qc",
-    "draft_invoices", "wo_approval", "po_approval", "mrn_unbilled", "pdc_due",
+    "draft_invoices", "wo_approval", "po_approval", "order_auth", "item_auth", "party_auth", "mrn_unbilled", "pdc_due",
 ]
 
 
@@ -882,13 +887,31 @@ def _attention(companies, has, today, sections):
     if has("gate.view_gateentry"):
         add("gate_open", "Loads waiting at the gate", waiting_at_gate(GateEntry.objects.filter(company__in=companies)).count(),
             tone="information", to="/gate/entries?waiting=true")
-    if has("gate.view_jobworkreceipt"):
-        add("jw_receipt_auth", "Receipts to approve", JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.DRAFT).count(),
-            tone="information", to="/gate/receipts?status=D")
+    # Documents and masters waiting for someone's approval, each shown to whoever may approve it (items, accounts and
+    # customer orders are CMC's TASKMAS Item / Account / Customer Order Authorization reminders). One query for all of
+    # them: a UNION with one part per row shown.
+    from apps.masters.models import Item, Party
+    from apps.sales.models import CustomerOrder
 
-    if has("purchase.authorise_purchaseorder"):
-        add("po_approval", "Purchase orders to approve", PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT).count(),
-            tone="information", to="/purchase/approval")
+    waiting = [
+        ("jw_receipt_auth", "gate.view_jobworkreceipt", "Receipts to approve", "/gate/receipts?status=D",
+         JobWorkReceipt.objects.filter(company__in=companies, status=JobWorkReceipt.Status.DRAFT)),
+        ("po_approval", "purchase.authorise_purchaseorder", "Purchase orders to approve", "/purchase/approval",
+         PurchaseOrder.objects.filter(company__in=companies, status=PurchaseOrder.Status.DRAFT)),
+        ("item_auth", "masters.approve_item", "Items to authorise", "/masters/items",
+         Item.objects.filter(company__in=companies, approval_status="P", is_active=True)),
+        ("party_auth", "masters.approve_party", "Accounts to approve", "/purchase/suppliers",
+         Party.objects.filter(company__in=companies, approval_status="P", is_active=True)),
+        ("order_auth", "sales.authorise_customerorder", "Customer orders to authorise", "/sales/orders",
+         CustomerOrder.objects.filter(company__in=companies, approval_status="P", status=CustomerOrder.Status.OPEN)),
+    ]
+    waiting = [w for w in waiting if has(w[1])]
+    if waiting:
+        parts = [qs.order_by().annotate(k=Value(key, output_field=CharField())).values("k").annotate(n=Count("pk")).values_list("k", "n")
+                 for key, _perm, _label, _to, qs in waiting]
+        counts = dict(parts[0].union(*parts[1:], all=True)) if len(parts) > 1 else dict(parts[0])
+        for key, _perm, label, to, _qs in waiting:
+            add(key, label, counts.get(key, 0), tone="information", to=to)
     if has("purchase.view_materialreceipt"):
         add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company__in=companies, status=MaterialReceipt.Status.DRAFT).count(),
             tone="information", to="/purchase/receipts?status=D")
@@ -971,7 +994,7 @@ def _ageing(companies, today):
     from apps.accounts.models import OpenItem
 
     buckets = {"not_due": ZERO, **{f"{lo}_{hi or 'plus'}": ZERO for lo, hi in AGE_BUCKETS}}
-    items = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).exclude(amount=F("settled"))
+    items = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False).billwise().exclude(amount=F("settled"))
     for it in items.only("amount", "settled", "due_date"):
         o = it.outstanding
         if o <= 0:

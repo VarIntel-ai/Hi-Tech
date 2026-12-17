@@ -18,6 +18,10 @@ interface Limits { account_groups: number[]; item_types: string[]; series_codes:
 interface ManagedUser {
   id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
   role_tag: string; manager_right: boolean; order_value_limit: string; limits: Limits
+  /** The organisation's office-network sign-in rule does not apply to this person. */
+  login_from_anywhere?: boolean
+  /** Rights of this person alone, on top of their roles ("app.codename"), e.g. from the CMC rights import. */
+  extra_rights?: string[]
   is_active: boolean; is_superuser: boolean; roles: number[]; role_names: string[]; company_ids: number[]
   must_change_password: boolean; password_changed_at: string | null; last_login: string | null; date_joined: string
 }
@@ -163,7 +167,8 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
     phone: user?.phone ?? '', designation: user?.designation ?? '', roles: user?.roles ?? [] as number[],
     companies: user?.company_ids ?? (company ? [company.id] : []), is_active: user?.is_active ?? true, password: isNew ? suggestPassword() : '',
     role_tag: user?.role_tag ?? '', manager_right: user?.manager_right ?? false, order_value_limit: user?.order_value_limit ?? '0',
-    limits: user?.limits ?? NO_LIMITS,
+    limits: user?.limits ?? NO_LIMITS, extra_rights: user?.extra_rights ?? [] as string[],
+    login_from_anywhere: user?.login_from_anywhere ?? false,
   }))
   const options = useQuery({ queryKey: ['/users/limit-options'], queryFn: () => api<LimitOptions>('/users/limit-options/') })
   const [copiedFrom, setCopiedFrom] = useState('')
@@ -269,11 +274,35 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
               <span className="block text-paragraph-xs text-text-sub-600">May approve and authorise: purchase orders, indents, receipts, suppliers, work orders, BOMs, check sheets, held parts.</span>
             </span>
           </label>
+          <label className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
+            f.login_from_anywhere ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50')}>
+            <Checkbox label="" checked={f.login_from_anywhere} onChange={(v) => set({ login_from_anywhere: v })} disabled={self} />
+            <span>
+              <span className="block text-label-sm text-text-strong-950">May sign in from outside the office</span>
+              <span className="block text-paragraph-xs text-text-sub-600">Only matters when the organisation allows sign-in from the office network only (Group Branding). Then this person can still work from home or on the road.</span>
+            </span>
+          </label>
           <Field label="Order value limit (Rs.)" error={err('order_value_limit')} hint="Highest purchase order value this person may authorise. 0 = no limit.">
             <TextInput inputMode="decimal" value={f.order_value_limit} disabled={self}
               onChange={(v) => set({ order_value_limit: v.replace(/[^\d.]/g, '') })} />
           </Field>
         </div>
+        {f.extra_rights.length > 0 && (
+          <div className="mt-3 rounded-xl p-3 ring-1 ring-inset ring-stroke-soft-200">
+            <span className="block text-label-sm text-text-strong-950">Rights of this person alone ({f.extra_rights.length})</span>
+            <HintText className="mb-2">On top of the roles above, e.g. the few rights this person had in the old program beyond the others of their role.</HintText>
+            {err('extra_rights') && <p className="mb-2 text-paragraph-xs text-error-base">{err('extra_rights')}</p>}
+            <div className="flex flex-wrap gap-1.5">
+              {f.extra_rights.map((r) => (
+                <span key={r} className="inline-flex items-center gap-1 rounded-md bg-bg-weak-50 px-1.5 py-0.5 font-mono text-label-xs text-text-sub-600">
+                  {r}
+                  {!self && <button type="button" className="text-text-soft-400 hover:text-error-base" aria-label={`Remove ${r}`}
+                    onClick={() => set({ extra_rights: f.extra_rights.filter((x) => x !== r) })}>×</button>}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className={cn('mt-5', self && 'pointer-events-none opacity-60')}>

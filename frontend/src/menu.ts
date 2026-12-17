@@ -5,7 +5,7 @@
  * users can type them in the menu search. Modules with no screens yet are hidden.
  */
 import {
-  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine, RiStarLine, RiCameraLine, RiPaletteLine,
+  RiBankLine, RiBarChartBoxLine, RiBuilding2Line, RiCalendarScheduleLine, RiContactsBook3Line, RiDoorOpenLine, RiFileList3Line, RiHashtag, RiHistoryLine, RiInboxArchiveLine, RiListOrdered2, RiMapPin2Line, RiSteering2Line, RiPriceTag3Line, RiQrCodeLine, RiTruckLine, RiReceiptLine, RiRulerLine, RiShoppingCart2Line, RiStackLine, RiTimeLine, RiWallet3Line, RiExchangeDollarLine, RiGovernmentLine, RiShoppingBag3Line, RiCheckDoubleLine, RiFileList2Line, RiArchive2Line, RiMagicLine, RiCalendarEventLine, RiRoadMapLine, RiCalendarCloseLine, RiLineChartLine, RiBookOpenLine, RiBookletLine, RiCalendarCheckLine, RiFundsLine, RiScales2Line, RiScales3Line, RiPercentLine, RiHammerLine, RiToolsLine, RiNodeTree, RiListCheck3, RiShieldCheckLine, RiPauseCircleLine, RiPieChart2Line, RiBarChart2Line, RiSettings3Line, RiUserSettingsLine, RiTimerLine, RiErrorWarningLine, RiRobot2Line, type RemixiconComponentType, RiArchiveStackLine, RiCalendarLine, RiLogoutBoxRLine, RiMergeCellsHorizontal, RiListCheck2, RiArrowGoBackLine, RiDatabase2Line, RiStore2Line, RiShoppingBasketLine, RiSettings5Line, RiLineChartFill, RiCoinsLine, RiQuestionAnswerLine, RiFileChartLine, RiShieldUserLine, RiFileSettingsLine, RiStarLine, RiCameraLine, RiPaletteLine,
 } from '@remixicon/react'
 
 export interface MenuItem {
@@ -48,12 +48,14 @@ export const MODULES: MenuModule[] = [
           { code: 'S1014', label: 'Account Master – Customers', path: '/masters/parties', icon: RiContactsBook3Line, perm: 'masters.view_party' },
           { code: 'S1014S', label: 'Account Master – Suppliers', path: '/purchase/suppliers', icon: RiBuilding2Line, perm: 'masters.view_party' },
           { code: 'S1014L', label: 'Account Master – Ledgers', path: '/masters/ledgers', icon: RiBankLine, perm: 'accounts.view_ledgeraccount' },
+          { code: 'S1014G', label: 'Account Groups', path: '/masters/account-groups', icon: RiBankLine, perm: 'accounts.view_accountgroup' },
         ],
       },
       {
         label: 'Item',
         items: [
           { code: 'S1009', label: 'Item Master', path: '/masters/items', icon: RiStackLine, perm: 'masters.view_item' },
+          { code: 'S1009G', label: 'Item Group Master', path: '/masters/item-groups', icon: RiStackLine, perm: 'masters.view_itemgroup', keywords: 'item group sub group category prefix numbering inspection' },
           { code: 'S1070', label: 'HSN / SAC Code Master', path: '/masters/hsn', icon: RiHashtag, perm: 'masters.view_hsn' },
           { code: 'S1001', label: 'Measuring Units', path: '/masters/uoms', icon: RiRulerLine, perm: 'masters.view_uom' },
           { code: 'S1027', label: 'Series Master', path: '/admin/series', icon: RiListOrdered2, perm: 'core.view_numberseries' },
@@ -65,6 +67,7 @@ export const MODULES: MenuModule[] = [
           { code: 'S1002', label: 'Plant Master', path: '/masters/plants', icon: RiBuilding2Line, perm: 'masters.view_plant', keywords: 'plant factory works unit branch dispatch address gstin' },
           { code: 'S1003', label: 'Store / Location Master', path: '/masters/locations', icon: RiMapPin2Line, perm: 'masters.view_location', keywords: 'store location godown dispatch from' },
           { code: 'S1003R', label: 'Rack Master', path: '/masters/racks', icon: RiMapPin2Line, perm: 'masters.view_rack', keywords: 'rack bin shelf store location put away' },
+          { code: 'S1003D', label: 'Department Master', path: '/masters/departments', icon: RiBuilding2Line, perm: 'masters.view_department', keywords: 'department dept store purchase accounts quality dispatch' },
         ],
       },
       {
@@ -107,6 +110,14 @@ export const MODULES: MenuModule[] = [
           { code: 'S3017', label: 'Stock Register (Job Work)', path: '/gate/job-work-stock', icon: RiArchiveStackLine, perm: 'gate.view_jobworkreceipt' },
           { code: 'S3018', label: 'Daily Stock Register', path: '/gate/daily-stock-register', icon: RiCalendarLine, perm: 'inventory.view_stockmovement' },
           { code: 'S3019', label: 'Non Returnable Issue – GST', path: '/gate/issues', icon: RiLogoutBoxRLine, perm: 'inventory.view_stockissue' },
+        ],
+      },
+      {
+        label: 'Returnable (RGP)',
+        items: [
+          { code: 'RQ', label: 'Issue Requisition', path: '/purchase/indents?f_purpose=I', icon: RiFileList3Line, perm: 'purchase.view_indent', keywords: 'requisition rq repair sandblasting issue' },
+          { code: 'A0', label: 'Returnable Issue (RGP Out)', path: '/gate/returnable-issues', icon: RiLogoutBoxRLine, perm: 'inventory.view_returnableissue', keywords: 'returnable rgp delivery challan sandblasting repair job work out a0' },
+          { code: 'A0P', label: 'Pending Returnable Goods', path: '/gate/pending-returns', icon: RiTimeLine, perm: 'inventory.view_returnableissue', keywords: 'returnable pending rgp out with supplier overdue' },
         ],
       },
       {
@@ -212,6 +223,7 @@ export const MODULES: MenuModule[] = [
         label: 'Billing',
         items: [
           { code: 'S5052', label: 'Sale Bill Entry', path: '/sales/invoices', icon: RiReceiptLine, perm: 'sales.view_salesinvoice' },
+          { code: 'S5050', label: 'NRGP Challan', path: '/sales/nrgp', icon: RiTruckLine, perm: 'gate.view_nrgpchallan' },
           { code: 'EWB', label: 'E-Way Bill', path: '/gst/eway-bills', icon: RiTruckLine, perm: 'gst.view_ewaybill' },
           { code: 'S5052E', label: 'E-Invoice', path: '/gst/einvoices', icon: RiQrCodeLine, perm: 'gst.view_einvoice' },
         ],
@@ -265,6 +277,8 @@ export const MODULES: MenuModule[] = [
           { code: 'S7036', label: 'Trial Balance', path: '/accounts/trial-balance', icon: RiScales2Line, perm: 'accounts.view_voucher' },
           { code: 'S7016', label: 'Profit & Loss', path: '/accounts/profit-loss', icon: RiFundsLine, perm: 'accounts.view_voucher' },
           { code: 'S7015', label: 'Balance Sheet', path: '/accounts/balance-sheet', icon: RiScales2Line, perm: 'accounts.view_voucher' },
+          { code: 'DEPR', label: 'Depreciation Schedule', path: '/accounts/depreciation', icon: RiScales2Line, perm: 'accounts.view_voucher' },
+          { code: 'TDS', label: 'TDS Register', path: '/accounts/tds-register', icon: RiPercentLine, perm: 'purchase.view_purchasebill' },
         ],
       },
     ],

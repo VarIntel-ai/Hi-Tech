@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from .models import GateEntry, JobWorkReceipt
 
-KINDS = ("gate_entry", "jw_receipt", "purchase_receipt", "invoice")
+KINDS = ("gate_entry", "jw_receipt", "purchase_receipt", "invoice", "nrgp")
 
 
 def _entries(companies, kind, pk):
@@ -29,6 +29,11 @@ def _entries(companies, kind, pk):
         return list(entries.filter(pk__in=ids))
     if kind == "invoice":
         ids = JobWorkReturn.objects.filter(invoice_id=pk, invoice__company__in=companies).values("receipt_line__receipt__gate_entry_id")
+        return list(entries.filter(pk__in=ids).order_by("entry_at"))
+    if kind == "nrgp":
+        from .models import NrgpLine
+
+        ids = NrgpLine.objects.filter(challan_id=pk, challan__company__in=companies).values("receipt_line__receipt__gate_entry_id")
         return list(entries.filter(pk__in=ids).order_by("entry_at"))
     raise ValueError(kind)
 
@@ -96,4 +101,15 @@ def process_chain(companies, kind, pk):
                   "docs": [d("invoice", x["invoice_id"], x["invoice__number"],
                              f"{x['invoice__date']:%d-%m-%Y} · {x['qty'].normalize():,f} pcs", f"/sales/invoices/{x['invoice_id']}")
                            for x in returns]})
+    from .models import NrgpChallan, NrgpLine
+
+    nrgps = (NrgpLine.objects.filter(receipt_line__receipt__in=receipts).exclude(challan__status=NrgpChallan.Status.CANCELLED)
+             .values("challan_id", "challan__number", "challan__date", "challan__reason").annotate(qty=Sum("qty"))
+             .order_by("challan__date", "challan_id"))
+    if nrgps or kind == "nrgp":
+        reasons = dict(NrgpChallan.Reason.choices)
+        steps.append({"label": "NRGP (bins, rework back)", "empty": "None",
+                      "docs": [d("nrgp", x["challan_id"], x["challan__number"],
+                                 f"{x['challan__date']:%d-%m-%Y} · {reasons.get(x['challan__reason'], '')} · {x['qty'].normalize():,f}",
+                                 f"/sales/nrgp/{x['challan_id']}") for x in nrgps]})
     return {"flow": "job_work", "steps": steps}

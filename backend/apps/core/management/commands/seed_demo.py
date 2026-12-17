@@ -45,11 +45,11 @@ ROLES = {
         "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
     },
     "Billing clerk": {
-        "view": ["masters.*", "sales.*", "despatch.*", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
-        "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "change": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "delete": ["sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "custom": ["sales.post_salesinvoice", "sales.post_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill"],
+        "view": ["masters.*", "sales.*", "despatch.*", "gate.nrgpchallan", "gate.nrgpline", "gate.jobworkreceipt", "gate.jobworkreceiptline", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
+        "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
+        "change": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
+        "delete": ["sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan"],
+        "custom": ["sales.post_salesinvoice", "sales.post_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "gate.post_nrgpchallan"],
     },
     "Despatch": {
         "view": ["masters.*", "sales.customerorder", "sales.customerorderline", "despatch.*", "inventory.stockmovement",
@@ -61,13 +61,14 @@ ROLES = {
     },
     "Accounts manager": {
         "view": ["*"],
-        "add": ["sales.*", "accounts.*", "gst.ewaybill", "inventory.stockmovement", "purchase.purchasebill", "purchase.purchasebillline"],
-        "change": ["sales.*", "accounts.*", "gst.ewaybill", "core.financialyear", "core.numberseries", "purchase.purchasebill",
+        "add": ["sales.*", "accounts.*", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline", "inventory.stockmovement", "purchase.purchasebill", "purchase.purchasebillline"],
+        "change": ["sales.*", "accounts.*", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline", "core.financialyear", "core.numberseries", "purchase.purchasebill",
                    "purchase.purchasebillline"],
-        "delete": ["sales.*", "purchase.purchasebill", "accounts.accountvoucher", "accounts.adjustment"],
+        "delete": ["sales.*", "purchase.purchasebill", "accounts.accountvoucher", "accounts.adjustment", "gate.nrgpchallan"],
         "custom": ["accounts.post_accountvoucher", "accounts.cancel_accountvoucher", "accounts.reconcile_accountvoucher",
                    "sales.post_salesinvoice", "sales.cancel_salesinvoice", "sales.post_salesnote",
-                   "sales.cancel_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "purchase.post_purchasebill", "purchase.cancel_purchasebill"],
+                   "sales.cancel_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "purchase.post_purchasebill", "purchase.cancel_purchasebill",
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan"],
     },
     "Purchase": {
         "view": ["masters.*", "purchase.*", "gate.gateentry", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
@@ -94,10 +95,10 @@ ROLES = {
                  "purchase.purchaseorder", "purchase.purchaseorderline", "purchase.materialreceipt",
                  "purchase.materialreceiptline", "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                "inventory.stockissue", "inventory.stockissueline"],
+                "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.returnableissue"],
         "custom": [],
     },
     "Stores in-charge": {
@@ -105,11 +106,16 @@ ROLES = {
                  "purchase.materialreceipt", "purchase.materialreceiptline", "inventory.*",
                  "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "inventory.stockmovement", "purchase.materialreceipt",
-                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
+                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                   "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge", "gate.nrgpchallan",
+                   "inventory.returnableissue"],
         "custom": ["inventory.post_stockissue", "inventory.cancel_stockissue", "inventory.post_itemmerge", "inventory.cancel_itemmerge",
+                   "inventory.post_returnableissue", "inventory.cancel_returnableissue", "purchase.approve_indent",
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan",
                    "gate.authorise_jobworkreceipt", "gate.cancel_jobworkreceipt", "gate.cancel_gateentry",
                    "purchase.authorise_materialreceipt", "purchase.cancel_materialreceipt"],
     },
@@ -249,10 +255,16 @@ class Command(BaseCommand):
         if fy is None:
             return
         for doc_type, code, name in ((DocType.STOCK_ISSUE, "NRI", "Non-returnable issue"), (DocType.ITEM_MERGE, "IM", "Item merging"),
-                                     (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return")):
+                                     (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return"),
+                                     (DocType.NRGP, "NG", "NRGP challan"), (DocType.RETURNABLE_ISSUE, "RGP", "Returnable issue (RGP out)")):
             NumberSeries.objects.get_or_create(
                 company=company, financial_year=fy, doc_type=doc_type, code=code,
                 defaults={"name": name, "prefix": f"{code}/26-27/", "is_default": True})
+        from apps.masters.models import Department
+
+        for code, name in (("AC01", "ACCOUNTS"), ("PR01", "PURCHASE DEPARTMENT"), ("QA01", "QUALITY ASSURANCE"),
+                           ("SA01", "DISPATCH & MARKETING"), ("ST01", "STORE DEPARTMENT")):
+            Department.objects.get_or_create(company=company, code=code, defaults={"name": name})
 
     def _seed_gate(self, company):
         """Gate entry / job work demo setup. Added later, so it also runs for existing companies."""
@@ -285,7 +297,7 @@ class Command(BaseCommand):
 
         so_series = NumberSeries.objects.get(company=company, financial_year=fy, doc_type=DocType.CUSTOMER_ORDER)
         order = CustomerOrder.objects.create(
-            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk),
+            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk, date(2026, 4, 10)),
             date=date(2026, 4, 10), party=party, customer_po_no="DC/26-27/049", customer_po_date=date(2026, 4, 8),
             remarks="Job work order (demo)",
         )

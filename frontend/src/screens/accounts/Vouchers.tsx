@@ -134,6 +134,7 @@ function toPayload(form: Form) {
     cheque_date: rest.cheque_date || null,
     lines: lines.filter((l) => l.account).map((l) => ({
       account: l.account, debit: l.debit || '0', credit: l.credit || '0', narration: l.narration, bill_side: l.bill_side,
+      for_company: l.for_company || null,
       allocations: l.allocations.filter((a) => num(a.amount)).map((a) => ({ open_item: a.open_item, amount: a.amount })),
     })),
   }
@@ -145,7 +146,10 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { can } = useSession()
+  const { can, companies, company } = useSession()
+  // Paying or receiving for another unit of the group (legacy: Unit-1 bank vouchers settling this unit's bills).
+  const otherUnits = companies.filter((c) => c.id !== company?.id)
+  const unitOptions = otherUnits.map((c) => ({ value: c.id, label: `${c.code} - ${c.name}` }))
   const [form, setForm] = useState<Form>(() => blank(kind))
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
@@ -162,9 +166,17 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
     if (voucher.data) setForm({ ...voucher.data, lines: voucher.data.lines.map((l) => ({ ...l, key: `s${l.id}` })) })
   }, [voucher.data])
   const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
+  // Legacy SERIES.BOOK_CODE: a series tied to one bank / cash ledger (B1 = SBI) always uses it; the box is locked.
+  const currentSeries = (series.data ?? []).find((x) => x.id === form.series)
+  const fixedBook = kind !== 'J' ? currentSeries?.book_ledger ?? null : null
+  // Legacy SERIES.SD_YN = D: the voucher is shown journal-style, with the cash / bank line as well.
+  const doubleEntry = kind !== 'J' && currentSeries?.entry_mode === 'D'
   useEffect(() => {
-    if (isNew && kind !== 'J' && !form.book && bookOptions.length) setForm((f) => ({ ...f, book: bookOptions[0].id }))
-  }, [isNew, kind, form.book, bookOptions])
+    if (editable && fixedBook && form.book !== fixedBook) setForm((f) => ({ ...f, book: fixedBook }))
+  }, [editable, fixedBook, form.book])
+  useEffect(() => {
+    if (isNew && kind !== 'J' && !form.book && !fixedBook && bookOptions.length) setForm((f) => ({ ...f, book: bookOptions[0].id }))
+  }, [isNew, kind, form.book, fixedBook, bookOptions])
 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<Line>) => setForm((f) => ({ ...f, lines: f.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) }))
@@ -202,11 +214,19 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   const cr = form.lines.reduce((s, l) => s + num(l.credit), 0)
   const net = cr - dr // + money comes in to the book
   const book = (books.data ?? []).find((b) => b.id === form.book)
+  const bookChoices = bookOptions.map((b) => ({ value: b.id, label: b.name }))
+  if (fixedBook && !bookChoices.some((b) => b.value === fixedBook)) bookChoices.push({ value: fixedBook, label: currentSeries?.book_ledger_name ?? 'Series account' })
+  const bookName = book?.name ?? bookChoices.find((b) => b.value === form.book)?.label ?? 'book'
+  // Double entry: the book's own line balances the others, so both totals come out equal.
+  const showDr = dr + (doubleEntry ? Math.max(net, 0) : 0)
+  const showCr = cr + (doubleEntry ? Math.max(-net, 0) : 0)
   const facts: [string, string][] = v && !isNew ? [
     ...(v.voucher_type ? [['Entry type', v.voucher_type] as [string, string]] : []),
     ...(v.posted_at ? [['Posted', dateTime(v.posted_at)] as [string, string]] : []),
     ...(v.cleared_on ? [['Cleared by bank', date(v.cleared_on)] as [string, string]] : []),
     ...(v.cancelled_at ? [['Cancelled', `${dateTime(v.cancelled_at)} · ${v.cancel_reason}`] as [string, string]] : []),
+    ...(v.mirror_of_number ? [['Made by', `${v.mirror_of_unit} voucher ${v.mirror_of_number} (cancel it there)`] as [string, string]] : []),
+    ...(v.mirrors ?? []).map((m) => ['Entry in unit ' + m.unit, `Journal ${m.number}${m.status === 'X' ? ' (cancelled)' : ''}`] as [string, string]),
   ] : []
 
   return (
@@ -235,8 +255,8 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(val) => set({ date: val })} /></Field>
               {kind !== 'J' && (
                 <Field label={kind === 'C' ? 'Cash account' : 'Bank account'} error={fieldError(err, 'book')}
-                  hint={book ? `Balance today ₹ ${money(book.balance)}` : undefined}>
-                  <Select value={form.book ?? ''} onChange={(val) => set({ book: Number(val) })} options={bookOptions.map((b) => ({ value: b.id, label: b.name }))} />
+                  hint={fixedBook ? `Fixed by series ${currentSeries?.code}` : book ? `Balance today ₹ ${money(book.balance)}` : undefined}>
+                  <Select value={form.book ?? ''} disabled={Boolean(fixedBook)} onChange={(val) => set({ book: Number(val) })} options={bookChoices} />
                 </Field>
               )}
               {kind === 'B' && <>
@@ -258,17 +278,31 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
           {(fieldError(err, 'lines') || fieldError(err, 'non_field_errors')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines') ?? fieldError(err, 'non_field_errors')}</p>}
           <Table dense>
             <thead><tr>
-              <Th className="w-8">#</Th><Th className="min-w-[280px]">Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th>
+              <Th className="w-8">#</Th>{otherUnits.length > 0 && <Th>For unit</Th>}<Th className="min-w-[280px]">Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th>
               <Th className="min-w-[180px]">Line narration</Th><Th>Bills adjusted</Th>{editable && <Th />}
             </tr></thead>
             <tbody>
+              {doubleEntry && form.book && (
+                <Tr>
+                  <Td muted>—</Td>{otherUnits.length > 0 && <Td />}
+                  <Td><span className="font-medium">{bookName}</span> <span className="text-paragraph-xs text-text-sub-600">balances the lines</span></Td>
+                  <Td align="right" className="tabular-nums">{net > 0 ? money(net) : ''}</Td>
+                  <Td align="right" className="tabular-nums">{net < 0 ? money(-net) : ''}</Td>
+                  <Td /><Td />{editable && <Td />}
+                </Tr>
+              )}
               {form.lines.map((l, i) => {
                 const adjusted = l.allocations.reduce((s, a) => s + Math.abs(num(a.amount)), 0)
                 return (
                   <Tr key={l.key}>
                     <Td muted>{i + 1}</Td>
+                    {otherUnits.length > 0 && <Td>{editable
+                      ? <Select size="xsmall" className="w-40" aria-label={`Unit for line ${i + 1}`} value={l.for_company ?? ''} placeholder="This unit" options={unitOptions}
+                          onChange={(val) => setLine(i, { for_company: val ? Number(val) : null, account: null, account_name: '', allocations: [] })} />
+                      : <span className="text-text-sub-600">{l.for_company_code || 'This unit'}</span>}</Td>}
                     <Td>{editable
                       ? <Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={l.account} size="xsmall" aria-label={`Account for line ${i + 1}`} params={{ is_active: 'true' }}
+                          forUnit={l.for_company || undefined}
                           display={(a) => `${a.name} (${a.group_name})`} onChange={(aid, a) => setLine(i, { account: aid, account_name: a?.name, allocations: [] })} />
                       : <span><span className="font-medium">{l.account_name}</span> <span className="text-paragraph-xs text-text-sub-600">{l.account_code}</span></span>}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-32" type="number" step="any" aria-label={`Debit for line ${i + 1}`} value={l.debit}
@@ -288,18 +322,18 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
                   </Tr>
                 )
               })}
-              {form.lines.length === 0 && <EmptyRow colSpan={7} icon={RiBankCardLine}>Add a line.</EmptyRow>}
+              {form.lines.length === 0 && <EmptyRow colSpan={8} icon={RiBankCardLine}>Add a line.</EmptyRow>}
             </tbody>
             <tfoot>
               <tr>
-                <Tf colSpan={2} align="right" className="font-normal text-text-sub-600">Total</Tf>
-                <Tf align="right" className="tabular-nums">{money(dr)}</Tf>
-                <Tf align="right" className="tabular-nums">{money(cr)}</Tf>
+                <Tf colSpan={otherUnits.length > 0 ? 3 : 2} align="right" className="font-normal text-text-sub-600">Total</Tf>
+                <Tf align="right" className="tabular-nums">{money(showDr)}</Tf>
+                <Tf align="right" className="tabular-nums">{money(showCr)}</Tf>
                 <Tf colSpan={editable ? 3 : 2}>
                   {kind === 'J'
                     ? <span className={cn(dr === cr ? 'text-success-base' : 'text-error-base')}>{dr === cr ? 'Balanced' : `Difference ₹ ${money(Math.abs(dr - cr))}`}</span>
-                    : net > 0 ? <span>Received into {book?.name ?? 'book'}: <b className="tabular-nums">₹ {money(net)}</b></span>
-                    : net < 0 ? <span>Paid from {book?.name ?? 'book'}: <b className="tabular-nums">₹ {money(-net)}</b></span> : ''}
+                    : net > 0 ? <span>Received into {bookName}: <b className="tabular-nums">₹ {money(net)}</b></span>
+                    : net < 0 ? <span>Paid from {bookName}: <b className="tabular-nums">₹ {money(-net)}</b></span> : ''}
                 </Tf>
               </tr>
             </tfoot>
@@ -334,8 +368,8 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
 /** Legacy "Against Ref": choose which of the party's open bills this line settles. The rest stays on account. */
 function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable: boolean; onClose: () => void; onApply: (patch: Partial<Line>) => void }) {
   const data = useQuery({
-    queryKey: ['/accounts/party-bills', line.account],
-    queryFn: () => api<PartyBills>(`/accounts/party-bills/${qs({ ledger: line.account })}`),
+    queryKey: ['/accounts/party-bills', line.account, line.for_company ?? 'here'],
+    queryFn: () => api<PartyBills>(`/accounts/party-bills/${qs({ ledger: line.account })}`, line.for_company ? { forUnit: line.for_company } : { oneUnit: true }),
   })
   const party = data.data?.party
   const [side, setSide] = useState<'R' | 'P'>(line.bill_side || 'R')
@@ -350,6 +384,13 @@ function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable
     return (
       <Modal title="Not a party account" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
         <p className="text-paragraph-sm text-text-sub-600">Only customer and supplier accounts have bills to adjust.</p>
+      </Modal>
+    )
+  }
+  if (party.billwise === false) {
+    return (
+      <Modal title={party.name} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+        <p className="text-paragraph-sm text-text-sub-600">This party is not kept bill by bill (ledger master), so there are no bills to set the payment against.</p>
       </Modal>
     )
   }

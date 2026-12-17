@@ -9,7 +9,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from apps.sales.pdf import GRID, HEAD, SMALL, SMALL_B, TITLE, _money, _p, _qty, safe_markup
+from apps.sales.pdf import GRID, HEAD, SMALL, SMALL_B, TITLE, _money, _p, _qty, safe_markup, signatory_text
 from apps.sales.words import rupees_in_words
 
 from .models import BillStatus, PurchaseOrder
@@ -34,7 +34,7 @@ def _company_block(company):
 
 
 def _party_block(party):
-    return (f"<b>{party.name}</b><br/>{party.address1} {party.address2}<br/>{party.city} [{party.state.name.upper()}]"
+    return (f"<b>{party.name_on_print}</b><br/>{party.address1} {party.address2}<br/>{party.city} [{party.state.name.upper()}]"
             f"{'-' + party.pincode if party.pincode else ''}<br/>GSTIN - {party.gstin or 'Unregistered'}"
             + (f"<br/>PAN - {party.pan}" if party.pan else ""))
 
@@ -50,6 +50,14 @@ def _d(value):
 # ---------------------------------------------------------------- purchase order
 
 
+def _payment_line(order):
+    """Payment terms with the credit days (legacy POMAS.CR_DAYS): 'Payment: Against bill, 45 days credit'."""
+    parts = [order.payment_terms] if order.payment_terms else []
+    if order.credit_days:
+        parts.append(f"{order.credit_days} days credit")
+    return f"<br/>Payment: {', '.join(parts)}" if parts else ""
+
+
 def render_order(order) -> bytes:
     buffer = BytesIO()
     company, party = order.company, order.party
@@ -59,7 +67,9 @@ def render_order(order) -> bytes:
     elif order.status == PurchaseOrder.Status.DRAFT:
         title += " (NOT AUTHORISED)"
 
-    head = Table([[_p(""), Paragraph(safe_markup(title), TITLE), _p("Page 1 of 1", RIGHT)]], colWidths=[WIDTH * 0.25, WIDTH * 0.5, WIDTH * 0.25])
+    # The ISO form no. of the purchase order (CMC appsettings PO_FORM, e.g. FM/PR/01 REV NO. 1), top left.
+    head = Table([[_p(company.po_form_no or "", SMALL_B), Paragraph(safe_markup(title), TITLE), _p("Page 1 of 1", RIGHT)]],
+                 colWidths=[WIDTH * 0.25, WIDTH * 0.5, WIDTH * 0.25])
     name = Table([[Paragraph(safe_markup(company.legal_name or company.name), ParagraphStyle("n", parent=HEAD, alignment=1, fontSize=14, leading=17))],
                   [_p(_company_block(company), CENTER_B)]], colWidths=[WIDTH])
     ids = [
@@ -110,7 +120,7 @@ def render_order(order) -> bytes:
 
     terms = Table([
         [_p(f"<b>Terms & Conditions:</b><br/>{order.terms or ''}"
-            + (f"<br/>Payment: {order.payment_terms}" if order.payment_terms else "")
+            + _payment_line(order)
             + (f"<br/>Quotation ref.: {order.quotation_ref} {_d(order.quotation_date)}" if order.quotation_ref else ""))],
         [Table([[_p(f"In word INR {rupees_in_words(order.grand_total).upper()}"),
                  _p(f"<b>Grand Total in INR</b>  <b>{order.grand_total:.2f}</b>", RIGHT)]], colWidths=[WIDTH * 0.65, WIDTH * 0.35])],
@@ -276,7 +286,7 @@ def render_return(ret) -> bytes:
     story = [name, Spacer(1, 2 * mm), head, Spacer(1, 2 * mm), lines_t, Spacer(1, 2 * mm), totals, Spacer(1, 3 * mm),
              _p(note), _p(f"Remarks: {ret.remarks}") if ret.remarks else Spacer(1, 0), Spacer(1, 12 * mm),
              KeepTogether(Table([[_p(f"<b>Prepared By</b> {prepared}"), _p("<b>Receiver's Signature</b>", CENTER_B),
-                                  _p(f"<b>For {company.legal_name or company.name}</b><br/><br/><br/>Authorised Signatory", RIGHT)]],
+                                  _p(f"<b>For {company.legal_name or company.name}</b><br/><br/><br/>{signatory_text(company)}", RIGHT)]],
                                 colWidths=[WIDTH / 3] * 3, style=[("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))]
     _doc(buffer, f"Purchase return {ret.number} - {company.name}").build(story)
     return buffer.getvalue()

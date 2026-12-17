@@ -113,6 +113,25 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
         require_perm(request, "purchase.cancel_purchaseorder")
         return self._fresh(services.close_order(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
 
+    def _order_line(self, request):
+        order = self.get_object()
+        line = order.lines.filter(pk=request.data.get("line") or 0).first()
+        if line is None:
+            raise ValidationError({"line": "Choose a line of this order."})
+        return line
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Close one line short (legacy PODATA.E_YN); the rest of the order stays open."""
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.close_order_line(self._order_line(request), reason=request.data.get("reason", ""),
+                                                     user=request.user, request=request))
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.reopen_order_line(self._order_line(request), user=request.user, request=request))
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         require_perm(request, "purchase.cancel_purchaseorder")
@@ -264,6 +283,7 @@ class CalcLine(serializers.Serializer):
     rate = serializers.DecimalField(max_digits=14, decimal_places=4, default=Decimal(0))
     discount_pct = serializers.DecimalField(max_digits=5, decimal_places=2, default=Decimal(0))
     line_type = serializers.CharField(required=False, allow_blank=True, default="G")
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True, default=None)
 
 
 class CalcInput(serializers.Serializer):
@@ -279,6 +299,7 @@ class CalcInput(serializers.Serializer):
     round_off = serializers.DecimalField(max_digits=6, decimal_places=2, default=Decimal(0))
     tds_rate = serializers.DecimalField(max_digits=5, decimal_places=3, default=Decimal(0))
     tds_basic = serializers.DecimalField(max_digits=16, decimal_places=2, default=Decimal(0))
+    non_gst = serializers.BooleanField(default=False)
 
 
 @api_view(["POST"])
@@ -298,7 +319,7 @@ def calculate(request):
             raise ValidationError({"lines": "Unknown item."})
         lines.append({**line, "item": items[line["item"]]})
     charges = d["packing_forwarding"] + d["freight"] + d["insurance"]
-    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges)
+    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges, non_gst=d["non_gst"])
     extra = services.bill_totals(d, totals)
     return Response({
         "supply_kind": kind,
@@ -317,18 +338,18 @@ def calculate(request):
 class IndentFilter(DateFilter):
     class Meta:
         model = Indent
-        fields = ["status", "priority", "department"]
+        fields = ["status", "priority", "department", "purpose"]
 
 
 class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     """Indent (purchase requisition): a department asks for material; purchase orders are made from approved indents."""
 
-    queryset = Indent.objects.select_related("series", "approved_by", "created_by").prefetch_related("lines__item__uom")
+    queryset = Indent.objects.select_related("series", "approved_by", "created_by", "department", "location").prefetch_related("lines__item__uom")
     serializer_class = IndentSerializer
     filterset_class = IndentFilter
-    search_fields = ["number", "department", "requested_by_name", "lines__item__code", "lines__item__name"]
+    search_fields = ["number", "department__name", "department__code", "requested_by_name", "lines__item__code", "lines__item__name"]
     grid_fields = {
-        "number": "number", "date": "date", "department": "department", "asked_by": "requested_by_name",
+        "number": "number", "date": "date", "purpose": "purpose", "department": "department__name", "asked_by": "requested_by_name",
         "items": "lines__item__code", "needed_by": "required_by", "priority": "priority", "status": "status",
     }
 

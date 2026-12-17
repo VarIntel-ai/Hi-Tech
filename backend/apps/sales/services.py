@@ -24,6 +24,7 @@ from apps.inventory.models import StockMovement, stock_on_hand
 from apps.masters.models import Party, PartyItem
 
 from . import tax
+from .boxes import fill_boxes
 
 ZERO = Decimal(0)
 from .models import DocStatus, InvoiceType, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
@@ -106,7 +107,7 @@ def filter_stage(docs, stage, *, notes=False):
 
 
 def allocate_job_work(invoice):
-    """Match each line of a job work invoice to the customer's challans, oldest first.
+    """Match each line of a job work invoice to the customer's challans, oldest customer challan (F57) date first, as CMC.
 
     Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered."""
     from apps.gate.services import open_challan_lines
@@ -247,7 +248,8 @@ def recalculate(doc):
         raise ValidationError("Only draft documents can be recalculated.")
     doc.financial_year = FinancialYear.for_date(doc.company, doc.date)
     fill_buyer(doc)
-    lines = list(doc.lines.select_related("item__hsn", "item__uom"))
+    is_invoice = isinstance(doc, SalesInvoice)
+    lines = list(doc.lines.select_related("item__hsn", "item__uom", *(["order_line"] if is_invoice else [])))
     inputs = []
     # A credit or debit note carries the tax rate of the invoice it corrects.
     against = getattr(doc, "against_invoice", None)
@@ -260,6 +262,7 @@ def recalculate(doc):
         line.cess_rate = hsn_rate.cess_rate
         if not line.description:
             line.description = line.item.name
+        fill_boxes(line)
         if isinstance(doc, SalesInvoice) and not line.customer_item_code:
             entry = PartyItem.current(doc.party, line.item, doc.date)
             if entry:
@@ -268,13 +271,13 @@ def recalculate(doc):
 
     # CGST + SGST or IGST: the seller's state (the plant's, when it has its own GSTIN) against the place of supply.
     kind = tax.supply_kind(seller_of(doc).state.code, doc.place_of_supply.code, doc.invoice_type)
-    is_invoice = isinstance(doc, SalesInvoice)
     totals = tax.compute_document(
         inputs,
         kind,
         freight=doc.freight_amount if is_invoice else 0,
         tcs_rate=doc.tcs_rate if is_invoice else 0,
         round_off=doc.company.round_off_invoice,
+        tax_rounding=tax.NOTE_TAX_ROUNDING if isinstance(doc, SalesNote) else tax.BILL_TAX_ROUNDING,
     )
     fields = ["discount_amount", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "line_total"]
     for line, out in zip(lines, totals.lines):
@@ -282,7 +285,7 @@ def recalculate(doc):
             setattr(line, f, getattr(out, f))
     if lines:
         type(lines[0]).objects.bulk_update(
-            lines, fields + ["hsn_code", "uqc", "gst_rate", "cess_rate", "description"]
+            lines, fields + ["hsn_code", "uqc", "gst_rate", "cess_rate", "description", "pack_qty", "packets"]
             + (["customer_item_code"] if is_invoice else [])
         )
     for f in ("taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total"):
@@ -290,6 +293,10 @@ def recalculate(doc):
     if is_invoice:
         doc.freight_tax = totals.freight_tax
         doc.tcs_amount = totals.tcs_amount
+        # Packages = the lines' boxes added up (CMC BILLMAS.T_CASE), unless typed by hand or no line has boxes.
+        boxes = sum(line.packets for line in lines)
+        if boxes and not doc.packages_manual:
+            doc.packages = boxes
     doc.save()
     return totals
 
@@ -506,6 +513,8 @@ def post_invoice(invoice, *, user=None, request=None):
             entry = by_order_line.setdefault(line.order_line_id, [line.order_line, line.line_no, Decimal(0)])
             entry[2] += line.qty
     for ol, line_no, qty in by_order_line.values():
+        if ol.closed:
+            raise ValidationError(f"Line {line_no}: order line {ol} is short-closed. Reopen it on the order to bill it.")
         if not company.allow_over_order_invoice and not ol.is_open_ended and ol.invoiced_qty(exclude_invoice=invoice) + qty > ol.qty:
             raise ValidationError(f"Line {line_no}: quantity exceeds the balance on order line {ol}.")
 
@@ -535,7 +544,7 @@ def post_invoice(invoice, *, user=None, request=None):
 
     # A bill opened again for correction keeps the number it was posted with.
     if not invoice.number:
-        invoice.number = NumberSeries.allocate(invoice.series_id)
+        invoice.number = NumberSeries.allocate(invoice.series_id, invoice.date)
 
     # Stock issue; stock packed for other customers' packing lists is not free to bill
     for line in invoice.lines.select_related("item"):
@@ -600,6 +609,7 @@ def post_invoice(invoice, *, user=None, request=None):
 TRANSPORT_FIELDS = (
     "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no", "driver_name", "distance_km",
     "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "vehicle_type", "driver_mobile", "distance_auto",
+    "manual_ewb_no", "manual_ewb_date",
 )
 
 
@@ -761,10 +771,13 @@ def update_transport(invoice, data, *, user=None, request=None):
             raise ValidationError({"ship_to": error})
         changes["ship_to"] = ship.name if ship else "same as buyer"
         invoice.ship_to = ship
+    if "packages" in changes:
+        # Typed here: keep it if the bill is opened again, rather than adding up the lines' boxes.
+        invoice.packages_manual = invoice.packages != sum(l.packets for l in invoice.lines.all())
     errors = transport_errors(invoice)
     if errors:
         raise ValidationError(errors)
-    invoice.save(update_fields=[*TRANSPORT_FIELDS, "dispatch_plant", "ship_to", "updated_at"])
+    invoice.save(update_fields=[*TRANSPORT_FIELDS, "dispatch_plant", "ship_to", "packages_manual", "updated_at"])
     remember_vehicle(invoice)
     if changes:
         audit.record("UPDATE", invoice, user=user, request=request, changes=changes)
@@ -789,12 +802,152 @@ def _check_packing_match(invoice):
 
 
 def _close_order_if_complete(order):
+    """Close an order once every line is billed in full or short-closed (an open-ended line stays open until closed)."""
     lines = list(order.lines.all())
-    if any(line.is_open_ended for line in lines):
+    if not lines or any(line.is_open_ended and not line.closed for line in lines):
         return
-    if all(line.invoiced_qty() >= line.qty for line in lines):
+    if all(line.closed or line.invoiced_qty() >= line.qty for line in lines):
         order.status = order.Status.CLOSED
         order.save(update_fields=["status"])
+
+
+def _reopen_order(order):
+    """A bill against the order was cancelled or opened again: the order is open again, unless every line
+    was short-closed by hand (those stay closed)."""
+    if order.status == order.Status.CLOSED and not all(line.closed for line in order.lines.all()):
+        order.status = order.Status.OPEN
+        order.save(update_fields=["status"])
+
+
+# ---------------------------------------------------------------- order lines: short close, amendments
+
+
+def close_order_line(line, *, reason="", user=None, request=None):
+    """Short-close one order line (legacy PORDER.E_YN): its balance is no longer billed or packed."""
+    if line.order.status == line.order.Status.CANCELLED:
+        raise ValidationError("This order is cancelled.")
+    if line.closed:
+        raise ValidationError(f"Line {line.line_no} is already closed.")
+    line.closed = True
+    line.closed_at = timezone.now()
+    line.closed_by = user
+    line.close_reason = (reason or "")[:200]
+    line.save(update_fields=["closed", "closed_at", "closed_by", "close_reason"])
+    _close_order_if_complete(line.order)
+    audit.record("UPDATE", line.order, user=user, request=request,
+                 changes={"line_closed": line.line_no, "reason": line.close_reason})
+    return line
+
+
+def reopen_order_line(line, *, user=None, request=None):
+    order = line.order
+    if order.status == order.Status.CANCELLED:
+        raise ValidationError("This order is cancelled.")
+    if not line.closed:
+        raise ValidationError(f"Line {line.line_no} is not closed.")
+    line.closed = False
+    line.closed_at = None
+    line.closed_by = None
+    line.close_reason = ""
+    line.save(update_fields=["closed", "closed_at", "closed_by", "close_reason"])
+    if order.status == order.Status.CLOSED and (line.is_open_ended or line.invoiced_qty() < line.qty):
+        order.status = order.Status.OPEN
+        order.save(update_fields=["status"])
+    audit.record("UPDATE", order, user=user, request=request, changes={"line_reopened": line.line_no})
+    return line
+
+
+ORDER_SNAPSHOT_FIELDS = ("date", "customer_po_no", "customer_po_date", "valid_from", "valid_upto", "remarks")
+ORDER_LINE_SNAPSHOT_FIELDS = ("qty", "rate", "discount_pct", "delivery_date", "pack_qty", "remarks")
+
+
+def _plain(value):
+    return value.isoformat() if hasattr(value, "isoformat") else str(value) if value is not None else None
+
+
+def order_snapshot(order):
+    """The order header and lines as plain values, kept with each amendment."""
+    return {
+        "revision_no": order.revision_no,
+        "revision_date": _plain(order.revision_date),
+        **{f: _plain(getattr(order, f)) for f in ORDER_SNAPSHOT_FIELDS},
+        "lines": [
+            {"id": l.pk, "line_no": l.line_no, "item": l.item_id, "item_code": l.item.code,
+             **{f: _plain(getattr(l, f)) for f in ORDER_LINE_SNAPSHOT_FIELDS}}
+            for l in order.lines.select_related("item")
+        ],
+    }
+
+
+def order_changes(before, after):
+    """What an amendment changed, as rows a person can read: field, old, new (per line by item)."""
+    out = []
+    for f in ORDER_SNAPSHOT_FIELDS:
+        if before.get(f) != after.get(f):
+            out.append({"line": None, "item_code": "", "field": f, "old": before.get(f), "new": after.get(f)})
+    old_lines = {l["id"]: l for l in before["lines"]}
+    new_ids = set()
+    for l in after["lines"]:
+        new_ids.add(l["id"])
+        prev = old_lines.get(l["id"])
+        if prev is None:
+            out.append({"line": l["line_no"], "item_code": l["item_code"], "field": "added", "old": None, "new": l["qty"]})
+            continue
+        for f in ORDER_LINE_SNAPSHOT_FIELDS:
+            if prev.get(f) != l.get(f):
+                out.append({"line": l["line_no"], "item_code": l["item_code"], "field": f, "old": prev.get(f), "new": l.get(f)})
+    for pk, l in old_lines.items():
+        if pk not in new_ids:
+            out.append({"line": l["line_no"], "item_code": l["item_code"], "field": "removed", "old": l["qty"], "new": None})
+    return out
+
+
+def start_amendment(order, *, revision_date, reason="", user=None):
+    """Keep the order as it is now and number the next revision. Call apply_amendment after changing it."""
+    from .models import CustomerOrderRevision
+
+    if order.status == order.Status.CANCELLED:
+        raise ValidationError("A cancelled order can't be amended.")
+    if revision_date < order.date:
+        raise ValidationError({"revision_date": "The amendment date can't be before the order date."})
+    if order.revision_date and revision_date < order.revision_date:
+        raise ValidationError({"revision_date": f"The amendment date can't be before the last one ({order.revision_date:%d-%m-%Y})."})
+    return CustomerOrderRevision(order=order, revision_no=order.revision_no + 1, revision_date=revision_date,
+                                 reason=(reason or "")[:200], before=order_snapshot(order), changed_by=user)
+
+
+def apply_amendment(revision, *, request=None):
+    """After the order was changed: record what changed and bump its revision number and date."""
+    order = revision.order
+    order.revision_no = revision.revision_no
+    order.revision_date = revision.revision_date
+    order.save(update_fields=["revision_no", "revision_date"])
+    revision.changes = order_changes(revision.before, order_snapshot(order))
+    revision.save()
+    if order.status == order.Status.CLOSED and any(
+        not l.closed and (l.is_open_ended or l.invoiced_qty() < l.qty) for l in order.lines.all()
+    ):
+        order.status = order.Status.OPEN  # a quantity was raised: there is something to bill again
+        order.save(update_fields=["status"])
+    else:
+        _close_order_if_complete(order)
+    audit.record("UPDATE", order, user=revision.changed_by, request=request,
+                 changes={"amendment": revision.revision_no, "reason": revision.reason, "changed": len(revision.changes)})
+    return revision
+
+
+def expired_order_warnings(invoice):
+    """Orders this bill takes lines from whose validity ended before the bill date. CMC warns but bills anyway."""
+    orders = {}
+    if invoice.order_id:
+        orders[invoice.order_id] = invoice.order
+    for line in invoice.lines.all():
+        if line.order_line_id:
+            orders.setdefault(line.order_line.order_id, line.order_line.order)
+    return [
+        f"Order {o.number} was valid until {o.valid_upto:%d-%m-%Y}; this bill is dated {invoice.date:%d-%m-%Y}."
+        for o in sorted(orders.values(), key=lambda o: o.pk) if o.expired_on(invoice.date)
+    ]
 
 
 def _check_cancel(doc):
@@ -915,9 +1068,7 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
     if invoice.order_id:
         orders.add(invoice.order)
     for order in orders:
-        if order.status == order.Status.CLOSED:
-            order.status = order.Status.OPEN
-            order.save(update_fields=["status"])
+        _reopen_order(order)
     refresh_job_work_drafts(invoice.company, invoice.party_id)
     audit.record("CANCEL", invoice, user=user, request=request, changes={"reason": reason})
     return invoice
@@ -1022,9 +1173,7 @@ def reopen_invoice(invoice, *, user=None, request=None):
     if invoice.order_id:
         orders.add(invoice.order)
     for order in orders:
-        if order.status == order.Status.CLOSED:
-            order.status = order.Status.OPEN
-            order.save(update_fields=["status"])
+        _reopen_order(order)
     for ewb in EwayBill.objects.select_for_update().filter(invoice=invoice, status=EwayBill.Status.GENERATED):
         cancel_ewb(ewb, reason_code=3, remarks=f"Invoice {invoice.number} being corrected", user=user)
     invoice.status = DocStatus.DRAFT
@@ -1038,12 +1187,27 @@ def reopen_invoice(invoice, *, user=None, request=None):
 
 
 def _gives_parts_back(note):
-    """A rejection credit note on a job work invoice: the customer's parts are with us again."""
-    return (note.returns_stock and note.against_invoice_id is not None
+    """A rejection or wrong-bill credit note on a job work invoice: the parts count as with us again, on the customer's
+    challans (gate.services._less_credited)."""
+    return (note.puts_parts_back and note.against_invoice_id is not None
             and JobWorkReturn.objects.filter(invoice_id=note.against_invoice_id).exists())
 
 
-QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.SHORT)
+QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.WRONG, SalesNote.Reason.SHORT)
+
+
+def _link_bill_lines(note, inv):
+    """Point each note line at the bill line it corrects (CMC REF_BILLDATAID) when the bill has just one line of
+    that item; with several, the user picks it on the screen."""
+    if inv is None:
+        return
+    by_item = defaultdict(list)
+    for line in inv.lines.all():
+        by_item[line.item_id].append(line)
+    for line in note.lines.filter(against_line__isnull=True):
+        if len(by_item[line.item_id]) == 1:
+            line.against_line = by_item[line.item_id][0]
+            line.save(update_fields=["against_line"])
 
 
 def _check_credit_note(note, inv):
@@ -1077,6 +1241,19 @@ def _check_credit_note(note, inv):
         if qty > room:
             raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id]}, and {taken[item_id]} is already "
                                   f"credited; only {max(room, ZERO)} can come back.")
+    # And per bill line, for lines that say which one they correct.
+    asked = defaultdict(lambda: ZERO)
+    for line in note.lines.filter(against_line__isnull=False).select_related("against_line"):
+        if line.against_line.invoice_id != inv.pk or line.against_line.item_id != line.item_id:
+            raise ValidationError(f"Line {line.line_no}: the bill line is not this item on invoice {inv.number}.")
+        asked[line.against_line] += line.qty
+    for bill_line, qty in asked.items():
+        before = SalesNoteLine.objects.filter(
+            note__in=earlier.filter(reason__in=QTY_REASONS), against_line=bill_line,
+        ).aggregate(q=Sum("qty"))["q"] or ZERO
+        if before + qty > bill_line.qty:
+            raise ValidationError(f"Bill line {bill_line.line_no}: {bill_line.qty} billed and {before} already credited; "
+                                  f"only {max(bill_line.qty - before, ZERO)} can be credited.")
 
 
 @transaction.atomic
@@ -1094,11 +1271,15 @@ def post_note(note, *, user=None, request=None):
         raise ValidationError({"location": "Choose the location that receives the returned goods."})
     recalculate(note)
     _check_einvoice_rates(note)
+    _link_bill_lines(note, inv)
+    if note.lines.filter(against_line__isnull=False).exclude(against_line__invoice=inv).exists():
+        raise ValidationError({"lines": "A line points at a bill line of another invoice: pick it again."})
     if note.note_type == SalesNote.NoteType.CREDIT:
         _check_credit_note(note, inv)
+    note.gst_reason = note.get_gst_reason()
 
     company, party = note.company, note.party
-    note.number = NumberSeries.allocate(note.series_id)
+    note.number = NumberSeries.allocate(note.series_id, note.date)
     is_credit = note.note_type == SalesNote.NoteType.CREDIT
     sign = -1 if is_credit else +1
 
@@ -1123,9 +1304,11 @@ def post_note(note, *, user=None, request=None):
         number=note.number, date=note.date, narration=f"{note.get_note_type_display()} {note.number} - {party.name}",
         lines=lines, source=note,
     )
+    # A debit note is billed like an invoice: due after the customer's credit days. A credit note counts from its date.
+    due = note.date if is_credit else note.date + timedelta(days=party.credit_days)
     open_item_for(
         note, company=company, party=party, doc_type=note.note_type, doc_number=note.number, doc_date=note.date,
-        due_date=note.date, amount=note.grand_total * (-1 if is_credit else 1),
+        due_date=due, amount=note.grand_total * (-1 if is_credit else 1),
     )
     note.status = DocStatus.POSTED
     note.posted_by = user

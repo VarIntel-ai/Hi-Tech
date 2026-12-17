@@ -250,3 +250,95 @@ class GateCopy(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class NrgpChallan(models.Model):
+    """NRGP challan (legacy "Non Returnable Gate Pass", series NG, S5050): the customer's own goods going back
+    without a bill, mostly empty bins and rework / rejected parts. Each line knocks a quantity off one job work
+    receipt line, like a job work invoice does, so the pending challan balance falls. Most go out on the same
+    truck as a job work bill (`invoice`). Value and GST are shown on the print but not charged."""
+
+    class Reason(models.TextChoices):
+        BINS = "BIN", "Empty bins return"
+        REWORK = "RWK", "Re-work return"
+        REJECTION = "REJ", "Rejection return"
+        AS_IS = "ASIS", "As-is return"
+        OTHER = "OTH", "Other"
+
+    class Status(models.TextChoices):
+        DRAFT = "D", "Draft"
+        POSTED = "P", "Posted"
+        CANCELLED = "X", "Cancelled"
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
+    number = models.CharField(max_length=16)
+    date = models.DateField()
+    party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="nrgp_challans")
+    consignee = models.ForeignKey("masters.PartyAddress", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                  help_text="Another address of the customer the goods go to (legacy CONS_CODE)")
+    invoice = models.ForeignKey("sales.SalesInvoice", null=True, blank=True, on_delete=models.PROTECT, related_name="nrgp_challans",
+                                help_text="The job work bill these goods travel with")
+    reason = models.CharField(max_length=4, choices=Reason.choices, default=Reason.BINS)
+    vehicle_no = models.CharField(max_length=15, blank=True)
+    driver_name = models.CharField(max_length=60, blank=True)
+    packages = models.PositiveIntegerField(default=0)
+    removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time the goods leave")
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=18,
+                                   help_text="GST rate for a line whose item's HSN has no rate on the challan date; each line "
+                                             "carries its own rate (shown on the challan, not charged)")
+    value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    igst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    remarks = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=1, choices=Status.choices, default=Status.DRAFT)
+    posted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    posted_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        unique_together = [("company", "financial_year", "number")]
+        indexes = [models.Index(fields=["company", "date"])]
+        permissions = [("post_nrgpchallan", "Can post NRGP challan"), ("cancel_nrgpchallan", "Can cancel NRGP challan")]
+
+    def __str__(self):
+        return f"NRGP challan {self.number}"
+
+    @property
+    def total_with_tax(self):
+        return self.value + self.cgst_amount + self.sgst_amount + self.igst_amount
+
+
+class NrgpLine(models.Model):
+    """One part going back. GST is worked out per line, as CMC does (GPDATA SED_AMT / SHE_AMT / BED_AMT): each part
+    at its own rate, so one challan can carry 12% and 18% lines.
+
+    `receipt_line` is the customer challan line the goods came in on. It is empty only for lines loaded from CMC whose
+    receipt is older than the app's data (before Apr-2025); those keep the customer's challan number and date here."""
+
+    challan = models.ForeignKey(NrgpChallan, on_delete=models.CASCADE, related_name="lines")
+    line_no = models.PositiveSmallIntegerField()
+    receipt_line = models.ForeignKey(JobWorkReceiptLine, null=True, blank=True, on_delete=models.PROTECT, related_name="nrgp_lines",
+                                     help_text="The customer challan line these goods came in on")
+    source_challan_no = models.CharField(max_length=30, blank=True,
+                                         help_text="Customer challan (F57) no. when the receipt is not in the app")
+    source_challan_date = models.DateField(null=True, blank=True)
+    item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
+    qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
+    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Value per unit from the customer's challan")
+    value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    hsn_code = models.CharField(max_length=8, blank=True)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    cgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    sgst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    igst_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    order_line = models.ForeignKey("sales.CustomerOrderLine", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        ordering = ["line_no"]

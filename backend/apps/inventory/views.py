@@ -251,3 +251,77 @@ class ItemMergeViewSet(_StockDocViewSet):
                    "location": "location__code", "qty": "qty", "status": "status"}
     post_perm, cancel_perm = "inventory.post_itemmerge", "inventory.cancel_itemmerge"
     post_service, cancel_service = staticmethod(services.post_merge), staticmethod(services.cancel_merge)
+
+
+# ---------------------------------------------------------------- returnable issue / RGP out (STK-01)
+
+from django.http import HttpResponse  # noqa: E402
+
+from . import returnables  # noqa: E402
+from .models import ReturnableIssue, ReturnableIssueLine  # noqa: E402
+from .serializers import ReturnableIssueSerializer  # noqa: E402
+
+_LINE_QTY = Subquery(
+    ReturnableIssueLine.objects.filter(issue=OuterRef("pk")).order_by().values("issue").annotate(t=Sum("qty")).values("t"),
+    output_field=DecimalField(max_digits=20, decimal_places=3))
+
+
+class ReturnableIssueViewSet(_StockDocViewSet):
+    """Returnable issue / RGP out (legacy MIMAS / MIDATA series A0): goods sent to a supplier to be worked on and brought back."""
+
+    queryset = ReturnableIssue.objects.select_related("party__state", "department", "out_location", "company__state").prefetch_related(
+        "lines__item__uom", "lines__location", "lines__indent_line__indent", "lines__receipt_lines__receipt")
+    serializer_class = ReturnableIssueSerializer
+    filterset_fields = ["status", "party", "department"]
+    search_fields = ["number", "party__name", "party__code", "purpose", "remarks", "lines__item__code"]
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "purpose": Col("purpose"),
+        "qty": Col("grid_qty", NUMBER, annotate=Coalesce(_LINE_QTY, Value(0), output_field=DecimalField(max_digits=20, decimal_places=3))),
+        "value": Col("grand_total", NUMBER),
+        "expected": Col("expected_return_date", DATE),
+        "status": Col("status", CHOICE),
+    }
+    post_perm, cancel_perm = "inventory.post_returnableissue", "inventory.cancel_returnableissue"
+    post_service = staticmethod(returnables.post_returnable_issue)
+    cancel_service = staticmethod(returnables.cancel_returnable_issue)
+
+    @action(detail=True)
+    def pdf(self, request, pk=None):
+        """The delivery challan that goes with the goods."""
+        from .pdf import render_returnable_issue
+
+        issue = self.get_object()
+        response = HttpResponse(render_returnable_issue(issue), content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="RGP-{issue.number.replace("/", "-")}.pdf"'
+        return response
+
+    @action(detail=False, url_path="pending-returns")
+    def pending_returns(self, request):
+        """Goods out on returnable issues not yet back (legacy pending RGP)."""
+        p = request.query_params
+        party = p.get("party") if str(p.get("party", "")).isdigit() else None
+        overdue = timezone.localdate() if p.get("overdue") in ("1", "true", "yes") else None
+        return Response(returnables.pending_returns(get_companies(request), party=party, overdue_on=overdue))
+
+    @action(detail=False, url_path="pending-requisitions")
+    def pending_requisitions(self, request):
+        """Approved issue requisition lines with quantity still to be issued, to pick into a returnable issue."""
+        from apps.purchase.models import Indent, IndentLine
+
+        lines = (IndentLine.objects.filter(indent__company=self.get_company(), indent__purpose=Indent.Purpose.ISSUE,
+                                           indent__status=Indent.Status.APPROVED)
+                 .select_related("indent__department", "indent__location", "item__uom").order_by("indent__date", "indent_id", "line_no"))
+        rows = []
+        for l in lines:
+            balance = l.qty - l.issued_qty()
+            if balance <= 0:
+                continue
+            rows.append({"indent_line": l.pk, "indent": l.indent_id, "number": l.indent.number, "date": l.indent.date,
+                         "department": l.indent.department_id, "department_name": l.indent.department.name,
+                         "location": l.indent.location_id, "item": l.item_id, "item_code": l.item.code, "item_name": l.item.name,
+                         "uom": l.item.uom.code, "qty": str(l.qty), "balance_qty": str(balance), "rate": str(l.rate),
+                         "purpose": l.purpose or l.indent.remarks})
+        return Response(rows)

@@ -143,6 +143,7 @@ export function Shell() {
         <div className="shell-work relative mx-2 mb-2 lg:ml-0">
           <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
           <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            <LicenceBanner />
             {company ? <ScreenOutlet key={`${company.id}:${units.map((u) => u.id).join(',')}`} /> : <NoCompany />}
           </main>
         </div>
@@ -194,28 +195,7 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function NavItem({ to, icon: Icon, label, end, title }: { to: string; icon: MenuItem['icon']; label: string; end?: boolean; title?: string }) {
-  return (
-    <NavLink
-      to={to}
-      end={end}
-      title={title}
-      className={({ isActive }) =>
-        cn(
-          'side-item group no-underline hover:no-underline',
-          isActive && 'is-active',
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <Icon className={cn('size-[18px] shrink-0', isActive ? 'text-primary-base' : 'text-text-soft-400 group-hover:text-text-sub-600')} />
-          <span className="flex-1 truncate">{label}</span>
-        </>
-      )}
-    </NavLink>
-  )
-}
+
 
 /** One screen in the module tree. */
 function TreeItem({ item }: { item: MenuItem }) {
@@ -261,10 +241,11 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
 
   return (
     <>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
-        <NavItem to="/" end icon={RiHome5Line} label="Home" />
+      {/* No Home row: the logo at the top goes home. The screen list takes only the room it needs, so the modules sit
+          right under it instead of at the foot of the menu; it scrolls when a module has more screens than fit. */}
+      <nav className="min-h-0 shrink overflow-y-auto px-3 pb-3 pt-3" aria-label={current ? `${current.label} screens` : 'Screens'}>
         {current && (
-          <div key={current.label} className="nav-tree mt-5">
+          <div key={current.label} className="nav-tree">
             <div className="side-heading">
               <span className="truncate">{current.label}</span>
             </div>
@@ -316,6 +297,7 @@ function Navigation({ picked, onPick }: { picked: string; onPick: (module: strin
           )
         })}
       </div>
+      <div className="flex-1" aria-hidden="true" />
     </>
   )
 }
@@ -477,5 +459,31 @@ function NoCompany() {
         Your user is not linked to any company yet. Ask an administrator to add you to a company in Admin.
       </p>
     </Card>
+  )
+}
+
+/** The subscription: administrators are warned once it has ended; past the grace date everyone sees that the app is
+ *  read-only (the server refuses changes, except from Varintel). */
+function LicenceBanner() {
+  const { licence, can, user } = useSession()
+  if (!licence || licence.state === 'ok') return null
+  const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '')
+  if (licence.state === 'read_only') {
+    return (
+      <div className="mb-4">
+        <Notice tone="error">
+          The subscription ended on {day(licence.valid_until)}, so the app is read-only: you can see and print everything, but nothing
+          can be changed{user?.is_superuser ? ' (except by Varintel)' : ''}. Ask Varintel to renew it.
+        </Notice>
+      </div>
+    )
+  }
+  if (!can('core.change_company') && !user?.is_superuser) return null
+  return (
+    <div className="mb-4">
+      <Notice tone="warning">
+        The subscription ended on {day(licence.valid_until)}.{licence.grace_until ? ` After ${day(licence.grace_until)} the app becomes read-only.` : ''} Ask Varintel to renew it.
+      </Notice>
+    </div>
   )
 }

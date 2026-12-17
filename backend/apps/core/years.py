@@ -66,7 +66,8 @@ def plan(company):
         target = existing or FinancialYear(company=company, name=name, start_date=start, end_date=end)
         prefix, changed = next_prefix(s.prefix, current, target)
         new = NumberSeries(company=company, financial_year=target, doc_type=s.doc_type, code=s.code, name=s.name,
-                           prefix=prefix, padding=s.padding, next_number=1 if changed else s.next_number)
+                           prefix=prefix, padding=s.padding, next_number=1 if changed else s.next_number,
+                           reset_period=s.reset_period)
         problem = ""
         if len(new.format(max(new.next_number, 9999))) > 16:
             problem = "The number would be longer than 16 characters. Shorten the prefix first."
@@ -98,7 +99,8 @@ def start_next_year(company, *, user=None, request=None):
         new = NumberSeries.objects.create(
             company=company, financial_year=fy, doc_type=s.doc_type, code=s.code, name=s.name, prefix=prefix,
             padding=s.padding, is_default=s.is_default, is_active=True, next_number=1 if changed else s.next_number,
-            gstin=s.gstin,
+            gstin=s.gstin, book_ledger=s.book_ledger,
+            entry_mode=s.entry_mode,
         )
         audit.record("CREATE", new, user=user, request=request, changes={"copied_from": s.pk})
         added.append(new.code)

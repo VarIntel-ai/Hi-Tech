@@ -7,6 +7,7 @@ router = DefaultRouter()
 router.register("entries", views.GateEntryViewSet)
 router.register("entry-lines", views.GateLineRegisterViewSet, basename="gate-entry-line")
 router.register("job-work-receipts", views.JobWorkReceiptViewSet)
+router.register("nrgp", views.NrgpChallanViewSet)
 urlpatterns = [
     path("copies/", copies.copies),
     path("copies/<int:pk>/", copies.delete),

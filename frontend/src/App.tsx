@@ -10,6 +10,8 @@ import { UploadPhotos } from './screens/gate/UploadPhotos'
 import { PendingChallans } from './screens/gate/PendingChallans'
 import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './screens/gate/Registers'
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
+import { PendingReturns, ReturnableIssueEditor, ReturnableIssueList } from './screens/gate/ReturnableIssues'
+import { NrgpEditor, NrgpList } from './screens/Nrgp'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
 import { CompanyRules } from './screens/admin/Rules'
@@ -25,7 +27,7 @@ import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
 import { DocumentList } from './screens/InvoiceList'
 import {
-  HsnScreen, ItemsScreen, LedgerScreen, LocationScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
+  AccountGroupScreen, HsnScreen, ItemGroupScreen, ItemsScreen, LedgerScreen, LocationScreen, DepartmentScreen, RackScreen, PlantScreen, TransporterScreen, VehicleScreen, PartiesScreen, RateListScreen, SeriesScreen, UomScreen, YearsScreen,
 } from './screens/masters'
 import { NoteEditor } from './screens/NoteEditor'
 import { OrderEditor, OrderList } from './screens/Orders'
@@ -43,7 +45,7 @@ import { MaterialShortage, ProductionPlan } from './screens/production/Planning'
 import { PlanVsActual, ProductionRegister, RejectionAnalysis } from './screens/production/Reports'
 import { WorkOrderEditor, WorkOrderList } from './screens/production/WorkOrders'
 import { PaymentAllocation } from './screens/accounts/Allocation'
-import { BalanceSheet, BankReconciliation, DayBook, LedgerStatement, ProfitLoss, TrialBalance } from './screens/accounts/Books'
+import { BalanceSheet, BankReconciliation, DayBook, Depreciation, LedgerStatement, ProfitLoss, TdsRegister, TrialBalance } from './screens/accounts/Books'
 import { AccountVoucherEditor, AccountVoucherList } from './screens/accounts/Vouchers'
 import { Autopack, PackingExpire } from './screens/despatch/Autopack'
 import { PackingListEditor, PackingListList } from './screens/despatch/PackingLists'
@@ -73,15 +75,18 @@ export default function App() {
         <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
         <Route path="masters/items" element={<ItemsScreen />} />
+        <Route path="masters/item-groups" element={<ItemGroupScreen />} />
         <Route path="masters/hsn" element={<HsnScreen />} />
         <Route path="masters/rate-list" element={<RateListScreen />} />
         <Route path="masters/uoms" element={<UomScreen />} />
         <Route path="masters/locations" element={<LocationScreen />} />
+        <Route path="masters/departments" element={<DepartmentScreen />} />
         <Route path="masters/racks" element={<RackScreen />} />
         <Route path="masters/plants" element={<PlantScreen />} />
         <Route path="masters/transporters" element={<TransporterScreen />} />
         <Route path="masters/vehicles" element={<VehicleScreen />} />
         <Route path="masters/ledgers" element={<LedgerScreen />} />
+        <Route path="masters/account-groups" element={<AccountGroupScreen />} />
         <Route path="gate/photos" element={<UploadPhotos />} />
         <Route path="gate/entries" element={<GateEntryList />} />
         <Route path="gate/entries/:id" element={<GateEntryEditor />} />
@@ -93,6 +98,9 @@ export default function App() {
         <Route path="gate/daily-stock-register" element={<DailyStockRegister />} />
         <Route path="gate/issues" element={<IssueList />} />
         <Route path="gate/issues/:id" element={<IssueEditor />} />
+        <Route path="gate/returnable-issues" element={<ReturnableIssueList />} />
+        <Route path="gate/returnable-issues/:id" element={<ReturnableIssueEditor />} />
+        <Route path="gate/pending-returns" element={<PendingReturns />} />
         <Route path="gate/item-merges" element={<MergeList />} />
         <Route path="gate/item-merges/:id" element={<MergeEditor />} />
         <Route path="purchase/orders" element={<PurchaseOrderList />} />
@@ -111,6 +119,8 @@ export default function App() {
         <Route path="purchase/returns/:id" element={<PurchaseReturnEditor />} />
         <Route path="sales/orders" element={<OrderList />} />
         <Route path="sales/orders/:id" element={<OrderEditor />} />
+        <Route path="sales/nrgp" element={<NrgpList />} />
+        <Route path="sales/nrgp/:id" element={<NrgpEditor />} />
         <Route path="sales/invoices" element={<DocumentList kind="invoices" />} />
         {/* The stage (bill / transport / irn) and the transport page are part of the address, so a refresh stays there. */}
         <Route path="sales/invoices/:id/:stage?/:page?" element={<InvoiceEditorFor />} />
@@ -158,9 +168,11 @@ export default function App() {
         <Route path="accounts/bank-reco" element={<BankReconciliation />} />
         <Route path="accounts/ledger" element={<LedgerStatement />} />
         <Route path="accounts/day-book" element={<DayBook />} />
+        <Route path="accounts/tds-register" element={<TdsRegister />} />
         <Route path="accounts/trial-balance" element={<TrialBalance />} />
         <Route path="accounts/profit-loss" element={<ProfitLoss />} />
         <Route path="accounts/balance-sheet" element={<BalanceSheet />} />
+        <Route path="accounts/depreciation" element={<Depreciation />} />
         <Route path="gst/einvoices" element={<EInvoiceQueue />} />
         <Route path="gst/einvoices/new" element={<EInvoiceNew />} />
         <Route path="gst/einvoices/:id" element={<EInvoiceDetail />} />

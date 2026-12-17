@@ -9,6 +9,7 @@ export type AttentionKey =
   | 'jw_over_limit' | 'jw_near_limit' | 'einvoice_failed' | 'einvoice_late' | 'despatch_due' | 'ewb_expiring'
   | 'qc_hold' | 'qc_pending' | 'payments_late' | 'stock_low' | 'packed_unbilled' | 'gate_open' | 'jw_receipt_auth' | 'mrn_auth'
   | 'incoming_qc' | 'draft_invoices' | 'wo_approval' | 'po_approval' | 'mrn_unbilled' | 'pdc_due'
+  | 'item_auth' | 'party_auth' | 'order_auth'
 
 /** One row of "Needs attention". Rows arrive most pressing first; `info` holds what the sentence needs. */
 export interface AttentionItem {

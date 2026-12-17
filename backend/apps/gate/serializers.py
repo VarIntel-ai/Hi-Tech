@@ -7,7 +7,7 @@ from rest_framework import serializers
 from apps.core.base import CompanyScopedSerializer
 from apps.core.models import DocType, FinancialYear, NumberSeries
 
-from .models import EWAY_BILL_LIMIT, GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine
+from .models import EWAY_BILL_LIMIT, GateEntry, GateEntryLine, JobWorkReceipt, JobWorkReceiptLine, NrgpChallan, NrgpLine
 
 
 def _allocate(validated, doc_type, when):
@@ -18,7 +18,7 @@ def _allocate(validated, doc_type, when):
     fy.check_date(when)
     series = validated["series"] = NumberSeries.in_year(series, fy)
     validated["financial_year"] = fy
-    validated["number"] = NumberSeries.allocate(series.pk)
+    validated["number"] = NumberSeries.allocate(series.pk, when)
 
 
 class GateEntryLineSerializer(serializers.ModelSerializer):
@@ -448,21 +448,173 @@ class JobWorkReceiptSerializer(CompanyScopedSerializer):
         return instance
 
 
+def receipt_line_rate_value(received_qty, challan_qty, rate, value):
+    """Rate and value of a job work receipt line, as CMC works them out.
+
+    CMC is value-first: the value is typed from the customer's challan and the rate is that value over the
+    received quantity, rounded to paise (MRMAS RATE = round(A_VAL / R_QTY, 2) on every line since Apr-2025; the
+    challan quantity when nothing was received). A typed value always stands. A typed rate with no value gives
+    value = received x rate. Both typed: both kept."""
+    rate = Decimal(rate or 0)
+    value = Decimal(value or 0)
+    if value > 0:
+        if rate <= 0:
+            qty = Decimal(received_qty or 0) or Decimal(challan_qty or 0)
+            rate = (value / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if qty else Decimal(0)
+    else:
+        value = Decimal(received_qty or 0) * rate
+    return rate, value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _save_receipt_lines(receipt, lines):
     rows = []
     for n, data in enumerate(lines, start=1):
         gl = data["gate_line"]
-        rate = Decimal(data.get("rate") or 0)
-        typed = Decimal(data.get("value") or 0)
+        rate, value = receipt_line_rate_value(data["received_qty"], gl.challan_qty, data.get("rate"), data.get("value"))
         rejected = data.get("rejected_qty") or 0
         needs_qc = gl.item.needs_inspection and data["received_qty"] > 0
         rows.append(JobWorkReceiptLine(
             receipt=receipt, line_no=n, gate_line=gl, item=gl.item, challan_qty=gl.challan_qty,
             received_qty=data["received_qty"], rejected_qty=rejected, accepted_qty=data["received_qty"] - rejected, rate=rate,
-            # A typed value stands (CMC A_VAL, e.g. bins at a token ₹1); otherwise received x rate.
-            value=(typed if typed > 0 else data["received_qty"] * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+            value=value,
             receive_type=data.get("receive_type") or JobWorkReceiptLine.ReceiveType.NORMAL,
             inspection=JobWorkReceiptLine.Inspection.PENDING if needs_qc else JobWorkReceiptLine.Inspection.OK,
             location=data["location"], rack=data.get("rack", ""),
         ))
     JobWorkReceiptLine.objects.bulk_create(rows)
+
+
+# ---------------------------------------------------------------------------------------------------- NRGP challan
+
+class NrgpLineSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(source="item.code", read_only=True)
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    uom = serializers.CharField(source="item.uom.code", read_only=True, default="")
+    receipt = serializers.IntegerField(source="receipt_line.receipt_id", read_only=True, default=None)
+    receipt_number = serializers.CharField(source="receipt_line.receipt.number", read_only=True, default="")
+    receipt_date = serializers.DateField(source="receipt_line.receipt.date", read_only=True, default=None)
+    challan_no = serializers.CharField(source="receipt_line.receipt.challan_no", read_only=True, default="")
+    location_code = serializers.CharField(source="receipt_line.location.code", read_only=True, default="")
+    rate = serializers.DecimalField(max_digits=14, decimal_places=4, required=False)
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True,
+                                       help_text="Leave out to take the item's HSN rate on the challan date")
+
+    class Meta:
+        model = NrgpLine
+        fields = ["id", "line_no", "receipt_line", "receipt", "receipt_number", "receipt_date", "challan_no", "source_challan_no",
+                  "source_challan_date", "location_code", "item", "item_code", "item_name", "uom", "hsn_code", "qty", "rate",
+                  "value", "gst_rate", "cgst_amount", "sgst_amount", "igst_amount", "order_line"]
+        read_only_fields = ["id", "line_no", "item", "value", "order_line", "hsn_code", "cgst_amount", "sgst_amount",
+                            "igst_amount", "source_challan_no", "source_challan_date"]
+        # Lines made on the screen always come from one of the customer's challan lines.
+        extra_kwargs = {"receipt_line": {"required": True, "allow_null": False}}
+
+    def validate_qty(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+    def validate_gst_rate(self, value):
+        from apps.masters.models import GST_RATES
+
+        if value is not None and value not in GST_RATES:
+            raise serializers.ValidationError(f"GST rate must be one of {', '.join(str(r) for r in GST_RATES)}.")
+        return value
+
+
+class NrgpChallanSerializer(CompanyScopedSerializer):
+    lines = NrgpLineSerializer(many=True)
+    party_code = serializers.CharField(source="party.code", read_only=True)
+    party_name = serializers.CharField(source="party.name", read_only=True)
+    party_gstin = serializers.CharField(source="party.gstin", read_only=True)
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True, default="")
+    reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    total_qty = serializers.SerializerMethodField()
+    total_with_tax = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    eway_bill_limit = serializers.SerializerMethodField()
+
+    class Meta:
+        model = NrgpChallan
+        fields = ["id", "series", "number", "date", "party", "party_code", "party_name", "party_gstin", "consignee", "invoice",
+                  "invoice_number", "reason", "reason_display", "vehicle_no", "driver_name", "packages", "removal_at", "gst_rate",
+                  "value", "cgst_amount", "sgst_amount", "igst_amount", "total_with_tax", "remarks", "status", "status_display",
+                  "posted_at", "cancel_reason", "total_qty", "eway_bill_limit", "lines"]
+        read_only_fields = ["number", "value", "cgst_amount", "sgst_amount", "igst_amount", "status", "posted_at", "cancel_reason"]
+
+    def get_total_qty(self, obj):
+        return str(sum((l.qty for l in obj.lines.all()), start=Decimal(0)))
+
+    def get_eway_bill_limit(self, obj):
+        return EWAY_BILL_LIMIT
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != NrgpChallan.Status.DRAFT:
+            raise serializers.ValidationError("Posted or cancelled challans cannot be changed.")
+        attrs = super().validate(attrs)
+        company = self.context["company"]
+        party = attrs.get("party") or (self.instance.party if self.instance else None)
+        if party is None or party.company_id != company.pk:
+            raise serializers.ValidationError({"party": "Choose a customer of this company."})
+        if self.instance is not None and "party" in attrs and attrs["party"].pk != self.instance.party_id:
+            raise serializers.ValidationError({"party": "The customer can't be changed. Delete this draft and start again."})
+        consignee = attrs.get("consignee")
+        if consignee is not None and consignee.party_id != party.pk:
+            raise serializers.ValidationError({"consignee": "Choose one of this customer's addresses."})
+        invoice = attrs.get("invoice")
+        if invoice is not None and (invoice.company_id != company.pk or invoice.party_id != party.pk):
+            raise serializers.ValidationError({"invoice": "Choose a bill of this customer."})
+        lines = attrs.get("lines")
+        if lines is not None and not lines:
+            raise serializers.ValidationError({"lines": "Add at least one line."})
+        for n, line in enumerate(lines or [], start=1):
+            rl = line["receipt_line"]
+            if rl.receipt.company_id != company.pk or rl.receipt.party_id != party.pk:
+                raise serializers.ValidationError({"lines": f"Line {n}: that challan line is not this customer's."})
+            if rl.receipt.status != JobWorkReceipt.Status.AUTHORISED:
+                raise serializers.ValidationError({"lines": f"Line {n}: receipt {rl.receipt.number} is not authorised yet."})
+        return attrs
+
+    def _lines(self, challan, lines):
+        from .services import nrgp_line_tax
+
+        challan.lines.all().delete()
+        out = []
+        for n, data in enumerate(lines, start=1):
+            rl = data["receipt_line"]
+            hsn_code, gst_rate = nrgp_line_tax(rl.item, challan.date, challan.gst_rate)
+            if data.get("gst_rate") is not None:
+                gst_rate = data["gst_rate"]
+            out.append(NrgpLine(
+                challan=challan, line_no=n, receipt_line=rl, item_id=rl.item_id, qty=data["qty"], rate=data.get("rate", rl.rate),
+                hsn_code=hsn_code, gst_rate=gst_rate, order_line_id=rl.gate_line.order_line_id if rl.gate_line_id else None,
+            ))
+        NrgpLine.objects.bulk_create(out)
+
+    @transaction.atomic
+    def create(self, validated):
+        from .services import recalculate_nrgp
+
+        lines = validated.pop("lines")
+        _allocate(validated, DocType.NRGP, validated["date"])
+        challan = NrgpChallan.objects.create(**validated)
+        self._lines(challan, lines)
+        recalculate_nrgp(challan)
+        return challan
+
+    @transaction.atomic
+    def update(self, instance, validated):
+        from .services import recalculate_nrgp
+
+        lines = validated.pop("lines", None)
+        validated.pop("series", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        fy = FinancialYear.for_date(instance.company, instance.date)
+        if fy.pk != instance.financial_year_id:
+            raise serializers.ValidationError({"date": f"Keep the date within financial year {instance.financial_year.name}."})
+        instance.save()
+        if lines is not None:
+            self._lines(instance, lines)
+        recalculate_nrgp(instance)
+        return instance

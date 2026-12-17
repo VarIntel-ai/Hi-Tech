@@ -59,38 +59,76 @@ def profit_and_loss(company, start, end):
 
 
 def balance_sheet(company, as_on):
-    """Assets against liabilities on a date, with profit to date. Legacy S7015. Closing stock is not in the books yet."""
+    """Assets against liabilities on a date, with profit to date. Legacy S7015. Closing stock is not in the books yet.
+
+    A group with a balance-sheet schedule (AccountGroup.schedule, legacy AGROUP.SCH_CODE) is shown under that schedule
+    line, added together with the other groups of the same line, and the lines come in schedule order; groups without
+    one follow under their own name."""
     moves = _movements(company, end=as_on)
     assets, liabilities = defaultdict(list), defaultdict(list)
+    order = {}
     profit = ZERO
     for acc in LedgerAccount.objects.filter(company=company).select_related("group"):
         dr, cr = moves.get(acc.pk, (ZERO, ZERO))
         bal = acc.opening_balance + dr - cr
         if not bal:
             continue
-        nature = acc.group.nature
+        group = acc.group
+        nature = group.nature
         if nature in (N.INCOME, N.EXPENSE):
             profit -= bal  # income is a credit balance (negative)
-        elif bal > 0:
-            assets[acc.group.name].append({"code": acc.code, "name": acc.name, "amount": bal, "account": acc.pk})
+            continue
+        key = group.schedule or group.name
+        if group.schedule:
+            rank = group.schedule_order if group.schedule_order is not None else 998
+            order[key] = min(order.get(key, (999, key)), (rank, key))
         else:
-            liabilities[acc.group.name].append({"code": acc.code, "name": acc.name, "amount": -bal, "account": acc.pk})
+            order.setdefault(key, (999, key))
+        row = {"code": acc.code, "name": acc.name, "account": acc.pk, "group_name": group.name}
+        if bal > 0:
+            assets[key].append({**row, "amount": bal})
+        else:
+            liabilities[key].append({**row, "amount": -bal})
     if profit > 0:
         liabilities["Profit & loss account"].append({"code": "", "name": "Profit to date", "amount": profit, "account": None})
     elif profit < 0:
         assets["Profit & loss account"].append({"code": "", "name": "Loss to date", "amount": -profit, "account": None})
+    order["Profit & loss account"] = (1000, "")
     ta = sum((r["amount"] for g in assets.values() for r in g), ZERO)
     tl = sum((r["amount"] for g in liabilities.values() for r in g), ZERO)
-    return {"assets": _groups(assets), "liabilities": _groups(liabilities), "total_assets": str(ta), "total_liabilities": str(tl),
-            "difference": str(ta - tl)}
+    return {"assets": _groups(assets, order), "liabilities": _groups(liabilities, order), "total_assets": str(ta),
+            "total_liabilities": str(tl), "difference": str(ta - tl)}
 
 
-def _groups(groups):
+def _groups(groups, order=None):
     out = []
-    for name in sorted(groups):
+    for name in sorted(groups, key=(lambda n: order.get(n, (999, n))) if order else None):
         rows = sorted(groups[name], key=lambda r: r["name"])
         out.append({"group": name, "total": str(sum((r["amount"] for r in rows), ZERO)),
                     "ledgers": [{**r, "amount": str(r["amount"])} for r in rows]})
+    return out
+
+
+AS_PER_DETAILS = "As per details"
+
+
+def particulars(lines):
+    """Legacy VDATA.PARTICULAR: for each of `lines` (voucher lines), the ledger on the other side of its voucher, i.e.
+    the largest line of the opposite side (a customer's sales bill line shows 'SALE GST', the sales line shows the
+    customer). 'As per details' when the voucher has no line on the other side. Returns {line id: name}."""
+    lines = list(lines)
+    by_voucher = {}
+    for other in (VoucherLine.objects.filter(voucher_id__in={l.voucher_id for l in lines}).order_by("id")
+                  .values("id", "voucher_id", "debit", "credit", "account__name")):
+        by_voucher.setdefault(other["voucher_id"], []).append(other)
+    out = {}
+    for line in lines:
+        side = "credit" if line.debit > 0 else "debit"
+        best = None
+        for other in by_voucher.get(line.voucher_id, []):
+            if other["id"] != line.pk and other[side] > 0 and (best is None or other[side] > best[side]):
+                best = other
+        out[line.pk] = best["account__name"] if best else AS_PER_DETAILS
     return out
 
 
@@ -178,3 +216,33 @@ def tally_xml(company, start, end):
             "<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME>"
             f"<STATICVARIABLES><SVCURRENTCOMPANY>{escape(company.legal_name or company.name)}</SVCURRENTCOMPANY></STATICVARIABLES>"
             f"</REQUESTDESC><REQUESTDATA>{body}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>")
+
+
+def tds_register(company, start, end, section=None):
+    """TDS deducted on purchase bills (legacy TDS register): one row per bill, plus totals by section and month
+    (what is paid by challan 281 each month and filed in the quarterly 26Q)."""
+    from apps.purchase.models import BillStatus, PurchaseBill
+
+    bills = (PurchaseBill.objects.filter(company=company, status=BillStatus.POSTED, tds_amount__gt=0,
+                                         date__gte=start, date__lte=end)
+             .select_related("party", "tds_section").order_by("date", "number"))
+    if section:
+        bills = bills.filter(tds_section_id=section) if section != "none" else bills.filter(tds_section__isnull=True)
+    rows, summary = [], defaultdict(lambda: {"bills": 0, "base": ZERO, "tds": ZERO})
+    for b in bills:
+        code = b.tds_section.code if b.tds_section_id else ""
+        deductee = b.party.deductee_type
+        rows.append({
+            "bill": b.pk, "number": b.number, "date": b.date, "bill_no": b.bill_no, "bill_date": b.bill_date,
+            "party": b.party_id, "party_code": b.party.code, "party_name": b.party.name, "pan": b.party.pan,
+            "deductee": "Company" if deductee == "C" else "Other", "section": code, "base": str(b.tds_basic),
+            "rate": str(b.tds_rate), "tds": str(b.tds_amount), "bill_total": str(b.grand_total),
+        })
+        key = (code, b.date.strftime("%Y-%m"), deductee)
+        s = summary[key]
+        s["bills"] += 1
+        s["base"] += b.tds_basic
+        s["tds"] += b.tds_amount
+    totals = [{"section": k[0], "month": k[1], "deductee": "Company" if k[2] == "C" else "Other", "bills": v["bills"],
+               "base": str(v["base"]), "tds": str(v["tds"])} for k, v in sorted(summary.items())]
+    return {"rows": rows, "summary": totals, "total": str(sum((b.tds_amount for b in bills), ZERO))}

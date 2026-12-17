@@ -201,6 +201,10 @@ def check(ewb):
         errors["sub_supply_desc"] = "Describe the sub type when it is Others."
     if not ewb.from_pincode or not ewb.to_pincode:
         errors["to_pincode"] = "Both PIN codes are needed."
+    else:
+        from apps.core.pincodes import check_eway_bill
+
+        errors.update(check_eway_bill(ewb))  # the portal refuses a PIN code of another state
     if ewb.invoice_id and ewb.invoice.status != "P":
         errors["invoice"] = "The invoice must be posted first."
     if ewb.invoice_id and EwayBill.objects.filter(invoice=ewb.invoice, status=EwayBill.Status.GENERATED).exclude(pk=ewb.pk).exists():

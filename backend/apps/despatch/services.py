@@ -62,7 +62,7 @@ def effective_pack_qty(order_line):
 def open_order_lines(company, party, when=None):
     """Order lines of the party that can still be packed (legacy vsCOItemsPack)."""
     qs = (CustomerOrderLine.objects
-          .filter(order__company=company, order__party=party, order__status=CustomerOrder.Status.OPEN)
+          .filter(order__company=company, order__party=party, order__status=CustomerOrder.Status.OPEN, closed=False)
           .select_related("order", "item__uom", "item__hsn")
           .order_by("order__date", "order__id", "line_no"))
     return qs
@@ -121,6 +121,8 @@ def validate_packing(company, packing, lines, *, instance=None):
             raise ValidationError({"lines": f"Order line {ol} belongs to another customer."})
         if ol.order.status != CustomerOrder.Status.OPEN:
             raise ValidationError({"lines": f"{ol.order} is not open."})
+        if ol.closed:
+            raise ValidationError({"lines": f"{ol.item.code}: line {ol.line_no} of order {ol.order.number} is short-closed."})
         if line["qty"] <= 0:
             raise ValidationError({"lines": f"{ol.item.code}: quantity must be more than zero."})
         per_order_line[ol] += line["qty"]
@@ -267,7 +269,8 @@ def autopack(company, *, party, series, when, line_ids, user=None, request=None)
     )
     SalesInvoiceLine.objects.bulk_create(
         SalesInvoiceLine(invoice=invoice, line_no=n, item=l.item, qty=l.qty, rate=l.order_line.rate,
-                         discount_pct=l.order_line.discount_pct, order_line=l.order_line, description="")
+                         discount_pct=l.order_line.discount_pct, order_line=l.order_line, description="",
+                         pack_qty=l.pack_qty, packets=l.packets)
         for n, l in enumerate(lines, start=1)
     )
     PackingLine.objects.filter(pk__in=[l.pk for l in lines]).update(invoice=invoice)

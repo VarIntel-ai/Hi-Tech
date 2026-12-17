@@ -6,19 +6,17 @@
     # back into the shared database:
     python manage.py move_organisation --org motorblast --to shared [--remove-old]
 
-Run as the database owner (ERP_DB_OWNER=1). The organisation is closed while it moves (its users see "switched
-off" for a moment), every row is copied keeping its id (apps/core/moving.py), the counts are compared, and only then
-does its address switch to the new place. The old rows stay where they were unless --remove-old is given (after a
-successful move); without it, run again later with --remove-old-only once all looks right.
+Run as the database owner (ERP_DB_OWNER=1). The move takes the organisation's lock (apps/core/fence.py): it waits
+for work already running for it to finish, and its users see "being moved, try again in a minute" until the end.
+Every row is copied keeping its id (apps/core/moving.py), the counts are compared, and only then does it switch to
+the new place. The old rows stay where they were unless --remove-old is given; without it, run again later with
+--remove-old-only shared. They are deleted only if they are exactly as they were copied (a fingerprint of every row
+is kept with the organisation), so nothing written to the old place after the copy is ever lost.
 """
-
-import time
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-
-from apps.core.tenant import TTL
 
 
 class Command(BaseCommand):
@@ -35,9 +33,9 @@ class Command(BaseCommand):
         parser.add_argument("--db-sslmode", default="")
         parser.add_argument("--db-hosted-by", default="varintel", choices=["varintel", "client"])
         parser.add_argument("--remove-old", action="store_true", help="Delete the rows left behind after the move")
-        parser.add_argument("--wait", type=int, default=TTL + 5,
-                            help="Seconds to wait after switching it off, before copying (default: the server's cache "
-                                 "time + 5; 0 only when the app is stopped)")
+        parser.add_argument("--wait", type=int, default=180,
+                            help="Seconds to wait for work running for the organisation (requests, background rounds) "
+                                 "to finish before giving up; nothing is moved then (default 180)")
         parser.add_argument("--remove-old-only", choices=["shared"], help="Only delete the rows left in the shared "
                                                                           "database (an old own database is dropped)")
 
@@ -56,7 +54,10 @@ class Command(BaseCommand):
                 raise CommandError("That is where the organisation lives now: nothing left behind there.")
             if where != "default":
                 raise CommandError("Rows left in an old own database: drop that database instead.")
-            self._remove_shared(org, routing.alias_for(org))
+            from apps.core import fence
+
+            with fence.moving(org, o["wait"]):
+                self._remove_shared(org)
             return
         if not o["to"]:
             raise CommandError("Say --to own or --to shared.")
@@ -83,54 +84,66 @@ class Command(BaseCommand):
         else:
             dst = "default"
 
-        was_active = org.is_active
-        Organisation.objects.using("default").filter(pk=org.pk).update(is_active=False)
-        forget_cache()
-        if o["wait"]:
-            # Every server process keeps where organisations live for TTL seconds: wait until all of them see it
-            # switched off, so nothing is saved in the old place while it is copied (and lost after the switch).
-            self.stdout.write(f"{org.name} is switched off; waiting {o['wait']} s for every server process to see it ...")
-            time.sleep(o["wait"])
+        from apps.core import fence
+
         try:
-            self.stdout.write(f"Copying {org.name} from {src} to {dst} ...")
-            counts = moving.copy(org.pk, src, dst, log=self.stdout.write)
-            if dst != "default":
-                moving.offset_sequences(dst, org.pk)
-            with transaction.atomic(using="default"):
-                Organisation.objects.using("default").filter(pk=org.pk).update(
-                    database=Organisation.Storage.OWN if dst != "default" else Organisation.Storage.SHARED)
-                if dst == "default":
-                    OrgDatabase.objects.using("default").filter(organisation=org).delete()
-        except Exception as exc:
+            lock = fence.moving(org, o["wait"])
+            lock.__enter__()
+        except fence.Moving as exc:
             if dst != "default":
                 OrgDatabase.objects.using("default").filter(organisation=org).delete()
                 routing.forget(dst)
-            raise CommandError(f"Not moved, {org.name} stays where it was: {exc}") from exc
+            raise CommandError(f"Not moved: {exc}.") from exc
+        try:
+            self.stdout.write(f"{org.name} is held (its users wait a moment). Copying from {src} to {dst} ...")
+            left = {}
+            try:
+                counts = moving.copy(org.pk, src, dst, log=self.stdout.write, fingerprint=left)
+                if dst != "default":
+                    moving.offset_sequences(dst, org.pk)
+                with transaction.atomic(using="default"):
+                    Organisation.objects.using("default").filter(pk=org.pk).update(
+                        database=Organisation.Storage.OWN if dst != "default" else Organisation.Storage.SHARED,
+                        left_behind={"where": "shared" if src == "default" else "own", "fingerprint": left})
+                    if dst == "default":
+                        OrgDatabase.objects.using("default").filter(organisation=org).delete()
+            except Exception as exc:
+                if dst != "default":
+                    OrgDatabase.objects.using("default").filter(organisation=org).delete()
+                    routing.forget(dst)
+                raise CommandError(f"Not moved, {org.name} stays where it was: {exc}") from exc
+            finally:
+                forget_cache()
+                forget_companies()
+            self.stdout.write(self.style.SUCCESS(
+                f"{org.name} now works from {'its own' if dst != 'default' else 'the shared'} database "
+                f"({sum(counts.values())} rows; the biggest: "
+                + ", ".join(f"{t} {n}" for t, n in sorted(counts.items(), key=lambda x: -x[1])[:4]) + ")."))
+            if o["remove_old"] and src == "default":
+                self._remove_shared(org)  # still held: nothing can have changed the old rows meanwhile
         finally:
-            Organisation.objects.using("default").filter(pk=org.pk).update(is_active=was_active)
-            forget_cache()
-            forget_companies()
-        self.stdout.write(self.style.SUCCESS(
-            f"{org.name} now works from {'its own' if dst != 'default' else 'the shared'} database "
-            f"({sum(counts.values())} rows; the biggest: "
-            + ", ".join(f"{t} {n}" for t, n in sorted(counts.items(), key=lambda x: -x[1])[:4]) + ")."))
-        if o["remove_old"]:
-            if src == "default":
-                self._remove_shared(org, dst)
-            else:
-                self.stdout.write("The old own database is left as it is: drop it when no longer wanted.")
-            if src != "default":
-                routing.forget(src)
-        else:
-            self.stdout.write("The old rows are still in the old place: run again with --remove-old-only "
-                              f"{'shared' if src == 'default' else src} once all looks right.")
+            lock.__exit__(None, None, None)
+        if src != "default":
+            routing.forget(src)
+            self.stdout.write("The old own database is left as it is: drop it when no longer wanted.")
+        elif not o["remove_old"]:
+            self.stdout.write("The old rows are still in the shared database: run again with --remove-old-only shared "
+                              "once all looks right.")
 
-    def _remove_shared(self, org, now):
-        """Delete what the organisation left in the shared database, only if it matches where it lives now."""
+    def _remove_shared(self, org):
+        """Delete what the organisation left in the shared database, only if it is exactly as it was copied."""
         from apps.core import moving
+        from apps.core.models import Organisation
 
-        differ = moving.drift(org.pk, "default", now)
+        org = Organisation.objects.using("default").get(pk=org.pk)
+        if org.database == Organisation.Storage.SHARED:
+            raise CommandError("It works from the shared database now: nothing left behind there.")
+        left = org.left_behind or {}
+        if left.get("where") != "shared" or not left.get("fingerprint"):
+            raise CommandError("No record of rows left in the shared database by a move (removed already?).")
+        differ = moving.changed_since(org.pk, "default", left["fingerprint"])
         if differ:
-            raise CommandError("Not removed: the rows left behind differ from where it works now (written after the "
-                               "copy?) - " + "; ".join(f"{t}: left {a} / now {b}" for t, (a, b) in list(differ.items())[:5]))
+            raise CommandError("Not removed: rows left in the shared database changed after the copy - "
+                               + ", ".join(list(differ)[:6]) + ". Look at them before deleting anything.")
         moving.remove(org.pk, "default", log=self.stdout.write)
+        Organisation.objects.using("default").filter(pk=org.pk).update(left_behind=None)

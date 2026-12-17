@@ -40,11 +40,11 @@ class ExpiringTokenAuthentication(TokenAuthentication):
 def _check_org(user):
     """A sign-in works only at its own organisation's address (Varintel's platform admins: everywhere)."""
     from .tenancy import everyone, explicit_org_id, set_user
-    from .usernames import belongs_to
+    from .usernames import belongs_to, is_platform_admin
 
     org = explicit_org_id()
-    allowed = user.is_superuser if org is None else belongs_to(user, org)
-    if not allowed and not (everyone() and user.is_superuser):
+    allowed = is_platform_admin(user) if org is None else belongs_to(user, org)
+    if not allowed and not (everyone() and is_platform_admin(user)):
         raise exceptions.AuthenticationFailed("This sign-in belongs to another organisation.")
     set_user(user)
 

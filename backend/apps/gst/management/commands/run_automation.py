@@ -71,13 +71,20 @@ class Command(BaseCommand):
             if alert_round:
                 alerted_at = time.monotonic()
             # Each organisation's work separately, in its own database and with only its own rows.
-            for org in Organisation.objects.using("default").filter(is_active=True).order_by("pk"):
+            from apps.core import fence
+
+            for org in Organisation.objects.using("default").select_related("own_database").filter(
+                    is_active=True).order_by("pk"):
                 try:
-                    # Read again just before: an organisation switched off meanwhile (being moved) is left alone.
-                    if not Organisation.objects.using("default").filter(pk=org.pk, is_active=True).exists():
-                        continue
-                    with use_org(org):
-                        self.cycle(org, alert_round)
+                    # Held for the whole round (a move waits for it), with where the organisation lives read
+                    # afresh under the lock: one being moved is skipped this round.
+                    with fence.working_for(org) as current:
+                        if current is None or not current.is_active:
+                            continue
+                        with use_org(current):
+                            self.cycle(current, alert_round)
+                except fence.Moving:
+                    log.info("%s is being moved: skipped this round", org.slug)
                 except Exception:  # one organisation's trouble (its database down) must not stop the others
                     log.exception("Automation for %s failed this round", org.slug)
             if not loop or stop["flag"]:

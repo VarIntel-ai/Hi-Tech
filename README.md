@@ -430,8 +430,8 @@ organisation, and Postgres row-level security keeps organisations apart even if 
 
 1. On the server, in the app folder (live: `~/hitech-host`), look first; this changes nothing:
    `python3 scripts/saas_live_settings.py`. It lists the settings below, the database login the app uses and the
-   app users who are superusers. **Every superuser becomes a Varintel platform admin, allowed into every
-   organisation**: keep only Varintel's people as superusers; client staff get the Administrator role.
+   app users who are superusers. A superuser is the top login of its own organisation only; to work in every
+   organisation (Varintel's platform admins) it must also be named in `PLATFORM_ADMINS`.
 2. Add the settings: `python3 scripts/saas_live_settings.py --write` (backs up `.env`, adds only what is missing,
    makes the secrets on the server and never prints them): `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD`,
    `FIELD_ENCRYPTION_KEY` (never change it afterwards), `DEFAULT_ORG_SLUG=hitech`, `DEFAULT_ORG_NAME=Hi-Tech`.
@@ -444,7 +444,8 @@ organisation, and Postgres row-level security keeps organisations apart even if 
    sign in and open a bill.
 
 **Running several organisations:** `manage.py create_organisation` (a new client, optionally `--own-database`),
-`move_organisation --to own|shared` (keeps every id; removes the old rows only if they still match),
+`move_organisation --to own|shared` (keeps every id; holds the organisation's work during the copy, its users see
+"being moved" for that time; removes the old rows only if they are exactly as copied),
 `set_portal_login` (an organisation's e-invoice portal login per GSTIN, encrypted), `migrate_all` (every
 database). Run them as the owner: `docker compose exec -e ERP_DB_OWNER=1 backend python manage.py ...`.
 

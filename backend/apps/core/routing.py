@@ -18,7 +18,7 @@ from django.db.backends.signals import connection_created
 from django.dispatch import receiver
 
 SHARED = "shared"
-CONTROL_MODELS = {"core.orgdatabase"}  # kept only in the control (default) database
+CONTROL_MODELS = {"core.orgdatabase", "sessions.session"}  # kept only in the control (default) database
 
 
 def alias_for(org):
@@ -40,7 +40,11 @@ def alias_for(org):
 
 
 def alias_name(org, target):
-    return f"org_{org.slug}_{target.pk}"
+    """Named by the OrgDatabase row and its details, so a change made in place is never missed by a process."""
+    import hashlib
+
+    details = f"{target.host}|{target.port}|{target.name}|{target.user}|{target.sslmode}|{target.password_encrypted}"
+    return f"org_{org.slug}_{target.pk}_{hashlib.sha256(details.encode()).hexdigest()[:8]}"
 
 
 def register(alias, org, target=None):
@@ -118,7 +122,7 @@ def _fallback_org(cursor):
 
 
 def install():
-    """While an organisation's work runs, `transaction.atomic()` and raw SQL on `django.db.connection` (which Django
+    """While an organisation's work runs, `transaction.atomic()` (no database named) and raw SQL on `django.db.connection` (which Django
     sends to `default`) use that organisation's database, so transactions, row locks (select_for_update) and the
     stock lock work the same on a database of its own. Control data names its database ("default") and is never
     written inside an organisation's work. Called once, from CoreConfig.ready."""
@@ -131,7 +135,7 @@ def install():
     plain = transaction.get_connection
 
     def get_connection(using=None):
-        if using is None or using == DEFAULT_DB_ALIAS:
+        if using is None:  # "default" named on purpose (control data) stays there
             from .tenancy import current_alias
 
             using = current_alias() or DEFAULT_DB_ALIAS

@@ -50,9 +50,24 @@ def local_username(username, org_slug=None):
     return rest if org_slug is None or prefix == org_slug else username
 
 
+def platform_admins():
+    """Usernames (as stored) of Varintel's platform admins: PLATFORM_ADMINS, comma separated."""
+    import os
+
+    return {n.strip().lower() for n in os.environ.get("PLATFORM_ADMINS", "").split(",") if n.strip()}
+
+
+def is_platform_admin(user):
+    """A Varintel platform admin may work in every organisation and at the platform addresses. It takes both: being
+    a superuser and being named in PLATFORM_ADMINS. Any other superuser is an administrator of its own organisation
+    only (its client's own top login)."""
+    return bool(user is not None and getattr(user, "is_authenticated", False) and user.is_active
+                and user.is_superuser and user.username.lower() in platform_admins())
+
+
 def belongs_to(user, org_id):
     """Whether `user` may work in the organisation: its own users, and Varintel's platform admins everywhere."""
-    if user.is_superuser:
+    if is_platform_admin(user):
         return True
     from .models import UserSecurity
 
@@ -75,7 +90,7 @@ def find_user(name, org):
     if user is None:
         return None
     if org is None:
-        return user if user.is_superuser else None
+        return user if is_platform_admin(user) else None
     return user if belongs_to(user, org.pk) else None
 
 

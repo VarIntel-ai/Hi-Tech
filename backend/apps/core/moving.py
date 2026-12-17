@@ -111,8 +111,28 @@ def _adapt(value):
     return Jsonb(value) if isinstance(value, (dict, list)) else value
 
 
-def copy(org_id, src_alias, dst_alias, log=print):
-    """Copy every row of the organisation from src to dst in one transaction; return {table: rows}."""
+def _fingerprint(cursor, steps):
+    """{table: [rows, digest of every row's full contents]}: any change, of any column, changes it."""
+    out = {}
+    for table, where, params in steps:
+        cursor.execute(f"SELECT count(*), coalesce(md5(string_agg(md5(t::text), '' ORDER BY md5(t::text))), '') "
+                       f"FROM {_q(table)} t WHERE {where}", params)
+        out[table] = list(cursor.fetchone())
+    return out
+
+
+def fingerprint(org_id, alias):
+    """The fingerprint of the rows remove() would delete from `alias`, read now."""
+    steps, _ = plan(alias, org_id, superusers=False)
+    with transaction.atomic(using=alias), connections[alias].cursor() as c:
+        c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+        return _fingerprint(c, steps)
+
+
+def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
+    """Copy every row of the organisation from src to dst in one transaction; return {table: rows}. With a dict as
+    `fingerprint`, fill it with the fingerprint of the rows remove() would later delete from src, from the same
+    snapshot the copy read."""
     from rest_framework.authtoken.models import Token
 
     steps, users = plan(src_alias, org_id)
@@ -179,6 +199,8 @@ def copy(org_id, src_alias, dst_alias, log=print):
                     d.executemany(sql, rows)
                     total += len(rows)
                 counts[table] = total
+            if fingerprint is not None:
+                fingerprint.update(_fingerprint(s, plan(src_alias, org_id, superusers=False)[0]))
             for table, where, params in steps:  # same number of rows on both sides
                 d.execute(f"SELECT count(*) FROM {_q(table)} WHERE {where}", params)
                 found = d.fetchone()[0]
@@ -188,22 +210,11 @@ def copy(org_id, src_alias, dst_alias, log=print):
     return counts
 
 
-def drift(org_id, a_alias, b_alias):
-    """Tables where the organisation's rows differ between two databases: their number, or the latest change time
-    (updated_at). Run before deleting what a move left behind: a write that reached the old place after the copy
-    shows here, and nothing is deleted."""
-    steps, _ = plan(a_alias, org_id)
-    seen = {}
-    for alias in (a_alias, b_alias):
-        with transaction.atomic(using=alias), connections[alias].cursor() as c:
-            c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
-            for table, where, params in steps:
-                c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = 'updated_at'",
-                          [table])
-                latest = "max(updated_at)" if c.fetchone() else "NULL"
-                c.execute(f"SELECT count(*), {latest} FROM {_q(table)} WHERE {where}", params)
-                seen.setdefault(table, []).append(c.fetchone())
-    return {t: v for t, v in seen.items() if v[0] != v[1]}
+def changed_since(org_id, alias, then):
+    """Tables whose rows in `alias` are not what they were at the copy (`then`, from copy's fingerprint): a write
+    that reached the old place afterwards. Run before deleting what a move left behind; nothing is deleted if any."""
+    now = fingerprint(org_id, alias)
+    return {t: (then.get(t), v) for t, v in now.items() if then.get(t) != v}
 
 
 def remove(org_id, alias, log=print):

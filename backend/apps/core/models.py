@@ -38,6 +38,9 @@ class Organisation(models.Model):
     database = models.CharField(max_length=10, choices=Storage.choices, default=Storage.SHARED)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    left_behind = models.JSONField(null=True, blank=True, editable=False,
+                                   help_text="After a move: where the old rows are and their fingerprint at the copy, "
+                                             "so they are deleted only if nothing changed them since")
 
     class Meta:
         ordering = ["name"]

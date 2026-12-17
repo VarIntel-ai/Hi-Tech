@@ -551,8 +551,9 @@ class HomeFeedTests(TestCase):
         self.home()  # warm the permission cache and content types
         with CaptureQueriesContext(connection) as ctx:
             self.home()
-        # 60 + 1: every request tells the database which organisation it is for (set_config, apps/core/routing.py).
-        self.assertLess(len(ctx), 61 + 1, f"{len(ctx)} queries")
+        # 60 + 3: every request tells the database which organisation it is for (set_config, apps/core/routing.py)
+        # and holds its organisation's move lock (take + release, apps/core/fence.py).
+        self.assertLess(len(ctx), 63 + 1, f"{len(ctx)} queries")
 
 
 class HomeArithmeticTests(TestCase):

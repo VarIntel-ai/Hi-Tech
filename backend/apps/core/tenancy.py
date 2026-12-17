@@ -28,6 +28,7 @@ from contextlib import contextmanager
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q, sql
 from django.utils import timezone
 
 _org = contextvars.ContextVar("erp_org", default=None)      # Organisation id the work is for
@@ -70,10 +71,16 @@ def _fallback_org_id():
     if not ids:
         # An empty database (a fresh install, a test that emptied every table) starts its first organisation, as
         # the migration that made organisations does.
+        # Plain SQL naming only the first columns: this can run during an upgrade, before later columns exist.
+        from django.db import connections
+
         slug = os.environ.get("DEFAULT_ORG_SLUG", "").strip() or "main"
-        org, _ = Organisation.objects.using("default").get_or_create(
-            slug=slug, defaults={"name": os.environ.get("DEFAULT_ORG_NAME", "").strip() or "Main"})
-        return org.pk
+        name = os.environ.get("DEFAULT_ORG_NAME", "").strip() or "Main"
+        with connections["default"].cursor() as c:
+            c.execute("INSERT INTO core_organisation (slug, name, domains, database, is_active, created_at) "
+                      "VALUES (%s, %s, '[]'::jsonb, 'shared', true, now()) ON CONFLICT (slug) DO NOTHING", [slug, name])
+            c.execute("SELECT id FROM core_organisation WHERE slug = %s", [slug])
+            return c.fetchone()[0]
     return ids[0] if len(ids) == 1 else None
 
 
@@ -109,8 +116,8 @@ def use_org(org, user=None, alias=None):
     slug = getattr(org, "slug", None) or (_org_row(org_id).slug if org_id is not None else None)
     tokens = (_org.set(org_id), _alias.set(alias), _everyone.set(False),
               _user.set(getattr(user, "pk", user) if user is not None else _user.get()), _slug.set(slug))
-    set_connection_org(alias, org_id)
     try:
+        set_connection_org(alias, org_id)  # inside: a failure here still puts everything back below
         yield
     finally:
         _org.reset(tokens[0])
@@ -137,14 +144,15 @@ def platform(alias=None):
     clients). Never used for a client's request."""
     from .routing import set_connection_org
 
-    tokens = (_org.set(None), _alias.set(alias), _everyone.set(True))
-    set_connection_org(alias, ALL)
+    tokens = (_org.set(None), _alias.set(alias), _everyone.set(True), _user.set(_user.get()))
     try:
+        set_connection_org(alias, ALL)
         yield
     finally:
         _org.reset(tokens[0])
         _alias.reset(tokens[1])
         _everyone.reset(tokens[2])
+        _user.reset(tokens[3])  # a sign-in checked inside must not stamp the next request's rows
         set_connection_org(current_alias(), _org.get())
 
 
@@ -174,6 +182,14 @@ class OrgQuerySet(models.QuerySet):
             _stamp_new(obj)
         return super().bulk_create(objs, *args, **kwargs)
 
+    def _pin(self):
+        """Updates and deletes run as another kind of query, which would drop OrgQuery's limit: fix it first."""
+        if isinstance(self.query, OrgQuery):
+            qs = self._chain()
+            qs.query = self.query.pinned()
+            return qs
+        return self
+
     def update(self, **kwargs):
         # A bulk change made by someone signed in still says who and when. Loaders and system jobs (no user) are
         # left alone: some of them keep CMC's own times on purpose.
@@ -181,9 +197,67 @@ class OrgQuerySet(models.QuerySet):
         if uid:
             kwargs.setdefault("updated_at", timezone.now())
             kwargs.setdefault("updated_by_id", uid)
-        return super().update(**kwargs)
+        try:
+            return super(OrgQuerySet, self._pin()).update(**kwargs)
+        finally:
+            self._result_cache = None  # as Django's own: rows read before are out of date (prefetched lists too)
 
     update.alters_data = True
+
+    def _update(self, values):
+        return super(OrgQuerySet, self._pin())._update(values)
+
+    _update.alters_data = True
+
+    def _raw_delete(self, using):
+        return super(OrgQuerySet, self._pin())._raw_delete(using)
+
+    _raw_delete.alters_data = True
+
+    def delete(self):
+        try:
+            return super(OrgQuerySet, self._pin()).delete()
+        finally:
+            self._result_cache = None  # as Django's own: a prefetched list it was called on is read again
+
+    delete.alters_data = True
+
+
+class OrgQuery(sql.Query):
+    """A query that is limited to the organisation current WHEN IT RUNS (not when it was built). Querysets are often
+    built once and kept: a view's `queryset = Model.objects.all()` or a serializer field's queryset is made when the
+    server process first loads that code, inside whichever organisation's request came first; a filter fixed then
+    would hide every other organisation's rows in that process (empty lists, 'not found')."""
+
+    def get_compiler(self, using=None, connection=None, elide_empty=True):
+        org = _org.get()
+        if org is None or _everyone.get() or self.combinator or not self._own_table_first():
+            # A union's parts are limited one by one, each as its own query. A sub-query whose own table Django
+            # trimmed away (an exclude across a relation) is left: the query around it is limited, and so is the
+            # database login (row-level security).
+            query = self
+        else:
+            query = self.clone()
+            query.__class__ = sql.Query  # limited once: compiling it again adds nothing more
+            query.add_q(Q(organisation_id=org))
+        return sql.Query.get_compiler(query, using, connection, elide_empty)
+
+    def _own_table_first(self):
+        if not self.alias_map:
+            return True
+        alias, first = next(iter(self.alias_map.items()))
+        # Trimmed (exclude() across a relation builds such a sub-query): its own table is no longer used.
+        return first.table_name == self.model._meta.db_table and self.alias_refcount.get(alias, 0) > 0
+
+    def pinned(self):
+        """A plain copy limited to the current organisation now (for updates and deletes, which Django runs as
+        another kind of query)."""
+        org = _org.get()
+        query = self.clone()
+        query.__class__ = sql.Query
+        if org is not None and not _everyone.get():
+            query.add_q(Q(organisation_id=org))
+        return query
 
 
 class _OrgFilter:
@@ -192,9 +266,7 @@ class _OrgFilter:
 
     def get_queryset(self):
         qs = super().get_queryset()
-        org = _org.get()
-        if org is not None and not _everyone.get():
-            qs = qs.filter(organisation_id=org)
+        qs.query.__class__ = OrgQuery  # a new query each time: the organisation is read when it runs
         return qs
 
 

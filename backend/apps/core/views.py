@@ -60,7 +60,13 @@ def login(request):
         token.delete()
         token = None
     if token is None:
-        token = Token.objects.create(user=user)
+        from django.db import IntegrityError, transaction
+
+        try:
+            with transaction.atomic():
+                token = Token.objects.create(user=user)
+        except IntegrityError:  # another sign-in of the same user made it a moment ago: share it
+            token = Token.objects.get(user=user)
     audit.record("LOGIN", user=user, request=request)
     return Response(_session_payload(user, token))
 

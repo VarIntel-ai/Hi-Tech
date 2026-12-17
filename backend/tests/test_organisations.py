@@ -156,3 +156,82 @@ class OrganisationTests(TestCase):
 
     def test_with_several_organisations_an_unknown_address_opens_none(self):
         self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="localhost").status_code, 404)
+
+    # ------------------------------------------------------------------ second review (Codex, Opus)
+
+    def test_a_queryset_kept_from_one_organisation_works_for_the_next(self):
+        # A view's `queryset = Company.objects.all()` is made once, in whichever organisation's request loaded it.
+        with use_org(self.other):
+            kept = Company.objects.all()
+            field_like = Company.objects.filter(code__startswith="")
+        with use_org(self.first):
+            self.assertIn("HT1", kept.values_list("code", flat=True))
+            self.assertNotIn("OC1", kept.values_list("code", flat=True))
+            self.assertTrue(field_like.filter(pk=self.ht1.pk).exists())
+            self.assertEqual(kept.filter(pk=self.oc1.pk).update(name="X"), 0)
+            self.assertEqual(kept.filter(pk=self.oc1.pk).count(), 0)
+        with use_org(self.other):
+            self.assertEqual(list(kept.values_list("code", flat=True)), ["OC1"])
+            # an exclude() across a relation (a trimmed sub-query) still runs
+            self.assertEqual(SalesInvoice.objects.exclude(lines__qty__gt=0).count(), 0)
+
+    def test_a_failure_while_entering_an_organisation_leaves_nothing_set(self):
+        from unittest import mock
+
+        from apps.core import tenancy
+
+        with mock.patch("apps.core.routing.set_connection_org", side_effect=[RuntimeError("db down"), None]):
+            with self.assertRaises(RuntimeError), use_org(self.other):
+                pass
+        self.assertIsNone(tenancy.explicit_org_id())
+        self.assertIsNone(tenancy.current_alias())
+
+    def test_a_superuser_is_a_platform_admin_only_when_named(self):
+        from unittest import mock
+
+        from apps.core.usernames import belongs_to
+
+        self.assertTrue(self.admin.is_superuser)
+        self.assertTrue(belongs_to(self.admin, self.first.pk))  # its own organisation, as always
+        self.assertFalse(belongs_to(self.admin, self.other.pk))
+        self.assertEqual(self.login("other.localhost", "admin", "x").status_code, 400)
+        with mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "admin"}):
+            self.assertTrue(belongs_to(self.admin, self.other.pk))
+
+    def test_django_admin_is_not_served_at_another_organisations_address(self):
+        from unittest import mock
+
+        with mock.patch.dict("os.environ", {"PLATFORM_HOSTS": ""}):
+            # (/admin/ itself: it only sends to the sign-in page, which needs the built static files)
+            self.assertEqual(self.client.get("/admin/", HTTP_HOST="other.localhost").status_code, 404)
+            self.assertEqual(self.client.get("/admin/", HTTP_HOST="hitech.localhost").status_code, 302)
+        with mock.patch.dict("os.environ", {"PLATFORM_HOSTS": "admin.localhost"}):
+            self.assertEqual(self.client.get("/admin/", HTTP_HOST="hitech.localhost").status_code, 404)
+            self.assertEqual(self.client.get("/admin/", HTTP_HOST="admin.localhost").status_code, 302)
+
+    def test_while_an_organisation_is_being_moved_its_requests_wait_outside(self):
+        from django.db import connections
+
+        from apps.core import fence
+
+        mover = connections.create_connection("default")  # the move runs in another process: its own session
+        try:
+            with mover.cursor() as c:
+                c.execute("SELECT pg_advisory_lock(%s, %s)", [fence.SPACE, self.other.pk])
+            r = self.client.get("/api/branding/", HTTP_HOST="other.localhost")
+            self.assertEqual(r.status_code, 503)
+            self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="hitech.localhost").status_code, 200)
+        finally:
+            mover.close()  # ends the session: the lock goes with it
+        self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="other.localhost").status_code, 200)
+
+    def test_a_request_sees_where_the_organisation_lives_now_not_a_cached_list(self):
+        from apps.core import fence, tenant
+
+        tenant._orgs()  # this process's list, read now
+        Organisation.objects.filter(pk=self.other.pk).update(is_active=False)
+        cached = next(o for o in tenant._orgs() if o.pk == self.other.pk)
+        self.assertTrue(cached.is_active)  # still the old list
+        with fence.working_for(cached) as current:
+            self.assertFalse(current.is_active)
+        self.assertEqual(self.client.get("/api/branding/", HTTP_HOST="other.localhost").status_code, 403)

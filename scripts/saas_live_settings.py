@@ -81,12 +81,16 @@ def look(env):
     rows, err = psql(env, "SELECT username, is_active, coalesce(to_char(date_joined, 'YYYY-MM-DD'), '') "
                           "FROM auth_user WHERE is_superuser ORDER BY username")
     if err is None:
-        print(f"\nApp users who are superusers ({len(rows)}): after the upgrade each one is a platform admin, "
-              "allowed into every organisation.")
+        named = {n.strip().lower() for n in env.get("PLATFORM_ADMINS", "").split(",") if n.strip()}
+        print(f"\nApp users who are superusers ({len(rows)}): each is the top login of its own organisation; "
+              "only those named in PLATFORM_ADMINS may work in every organisation.")
         for row in rows:
             name, active, joined = row.split("|")
-            print(f"  {name:<24} {'active' if active == 't' else 'switched off'}  joined {joined}")
-        print("  Keep only Varintel's own people as superusers; give client staff the Administrator role instead.")
+            role = "PLATFORM ADMIN (every organisation)" if name.lower() in named else "its own organisation only"
+            print(f"  {name:<24} {'active' if active == 't' else 'switched off':<12}  joined {joined}  -> {role}")
+        missing = named - {r.split("|")[0].lower() for r in rows}
+        if missing:
+            print(f"  ! PLATFORM_ADMINS names {', '.join(sorted(missing))}: not a superuser here, so not a platform admin.")
 
     rows, err = psql(env, "SELECT to_regclass('core_organisation') IS NOT NULL")
     if err is None and rows:

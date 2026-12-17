@@ -68,6 +68,16 @@ def _diag(org):
     return f"{os.getpid()}|{alias}|{seen}|{org.database}"
 
 
+def admin_served_at(org):
+    """Django admin (raw tables) is for Varintel: at the platform addresses when PLATFORM_HOSTS is set, otherwise
+    only at the first organisation's address (where it always was before organisations)."""
+    if platform_hosts():
+        return False
+    from .usernames import first_org_id
+
+    return org.pk == first_org_id()
+
+
 PLATFORM_PATHS = ("/admin/", "/api/health/", "/api/platform/", "/static/")
 
 
@@ -85,12 +95,32 @@ class TenantMiddleware:
         if host in platform_hosts():
             if not request.path.startswith(PLATFORM_PATHS):
                 return JsonResponse({"detail": "This address is for Varintel's platform administration only."}, status=404)
+            from .usernames import is_platform_admin
+
             user = getattr(request, "user", None)
-            if request.path.startswith("/api/platform/") and not (user and user.is_authenticated and user.is_superuser):
-                pass  # the platform API checks its own token sign-in
+            if user is not None and user.is_authenticated and not is_platform_admin(user):
+                # Here every organisation's rows are visible: nobody else may stay signed in.
+                from django.contrib.auth import logout
+
+                logout(request)
+                return JsonResponse({"detail": "Only Varintel's platform admins work at this address."}, status=403)
             with platform():
                 return self.get_response(request)
         org = org_for_host(host)
+        if org is None:
+            return JsonResponse({"detail": "No organisation works at this address."}, status=404)
+        if request.path.startswith("/admin/") and not admin_served_at(org):
+            return JsonResponse({"detail": "Not found."}, status=404)
+        from . import fence
+
+        try:
+            with fence.working_for(org) as org:  # held to the end of the request: a move waits for it
+                return self._for(request, org)
+        except fence.Moving:
+            return JsonResponse({"detail": f"{org.name} is being moved to new storage. Try again in a minute."},
+                                status=503, headers={"Retry-After": "30"})
+
+    def _for(self, request, org):
         if org is None:
             return JsonResponse({"detail": "No organisation works at this address."}, status=404)
         if not org.is_active:

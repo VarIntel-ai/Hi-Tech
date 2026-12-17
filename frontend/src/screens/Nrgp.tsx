@@ -18,7 +18,7 @@ import {
 } from '../components/ui'
 import { UnitTag } from '../components/UnitTag'
 import { date, dateTime, money, qty, today } from '../format'
-import { defaultSeriesId } from '../series'
+import { defaultSeriesId, SeriesSelect, useDocSeries } from '../series'
 
 /** NRGP challan (CMC S5050, series NG): the customer's own goods going back without a bill, mostly empty bins and
  *  rework / rejected parts. Each line knocks a quantity off one of their job work challans. */
@@ -207,6 +207,8 @@ export function NrgpEditor() {
   })
   const err = (name: string) => fieldError(save.error, name)
   const seriesId = form.series ?? defaultSeriesId(series.data, form.date) ?? null
+  // A second NRGP series (CMC NJ: rejected goods going back) is picked here; with one series it is just shown.
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (sid) => setForm((f) => ({ ...f, series: sid })))
 
   // Live totals: value at the challan rate, GST shown (not charged) per line at its own rate — CGST + SGST in our
   // state, IGST outside it.
@@ -264,6 +266,9 @@ export function NrgpEditor() {
             <Field label="Customer" required error={err('party')}>
               <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} display={(p) => `${p.code} - ${p.name}`}
                 onChange={(pid) => set({ party: pid, consignee: null, invoice: null, lines: [] })} disabled={!editable || (!isNew && Boolean(form.party))} />
+            </Field>
+            <Field label="Series" error={err('series')}>
+              <SeriesSelect list={seriesList} value={seriesId} disabled={status !== 'D' || !editable} onChange={(sid) => set({ series: sid })} aria-label="Series" />
             </Field>
             <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Goes with bill" hint="The job work bill on the same truck" error={err('invoice')}>

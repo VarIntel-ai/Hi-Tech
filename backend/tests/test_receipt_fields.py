@@ -77,6 +77,18 @@ class ReceiptFieldTests(GateFlowTests):
         self.assertEqual((D(a["accepted_qty"]), a["receive_type"], a["inspection"]), (D("990"), "R", "OK"))
         self.assertEqual((D(b["accepted_qty"]), b["receive_type"], b["inspection"]), (D("808"), "N", "P"))
 
+    def test_job_work_type_not_said_is_normal(self):
+        """CMC stamps "Normal Jobwork" on every receipt: a receipt saved without a type is normal job work."""
+        for n, given in enumerate((None, "")):
+            body = self._body(self._gate_entry(challan_no=f"39{n}"))
+            for line in body["lines"]:
+                line["location"] = self.jws.pk
+            if given is not None:
+                body["job_work_type"] = given
+            res = self._post(body)
+            self.assertEqual(res.status_code, 201, res.data)
+            self.assertEqual(res.data["job_work_type"], "N")
+
     def test_f57_rule_when_the_company_asks_for_it(self):
         entry = self._gate_entry()
         body = self._body(entry)

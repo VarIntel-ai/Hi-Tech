@@ -110,6 +110,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     grid_columns = {
         "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
         "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
+        "approval": Col("approval_status", CHOICE),
     }
 
     def perform_create(self, serializer):

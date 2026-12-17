@@ -1,7 +1,10 @@
 import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { api } from '../api/client'
+import { useSession } from '../auth/session'
+import { Button, ErrorBanner, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
 import { AddressBox } from '../components/AddressBox'
 import { date, money } from '../format'
 import { NextYearCard } from './NextYear'
@@ -130,7 +133,10 @@ const items: MasterConfig<Item> = {
     { key: 'unit', label: 'Unit', width: 90, filter: 'text', render: (r) => r.uom_code },
     { key: 'hsn', label: 'HSN', width: 110, filter: 'text', render: (r) => r.hsn_code },
     { key: 'sale_rate', label: 'Sale rate', width: 120, filter: 'number', text: (r) => r.sale_rate, render: (r) => money(r.sale_rate), align: 'right' },
+    { key: 'approval', label: 'Authorised', width: 120, filter: { options: [{ value: 'P', label: 'Waiting' }, { value: 'A', label: 'Approved' }] },
+      text: (r) => (r.approval_status === 'P' ? 'Waiting' : 'Approved'), render: (r) => (r.approval_status === 'P' ? 'Waiting' : 'Approved') },
   ],
+  extra: (form) => (form.id && form.approval_status === 'P' ? <ItemApproval id={form.id} /> : null),
   fields: [
     { name: 'code', label: 'Code', maxLength: 30 },
     { name: 'name', label: 'Name', wide: true },
@@ -154,6 +160,27 @@ const items: MasterConfig<Item> = {
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
   blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null, store_location: null, store_rack: null },
+}
+
+/** A new item waiting for authorisation (CMC S1061 Item Authorization): whoever may authorise items approves it here. */
+function ItemApproval({ id }: { id: number }) {
+  const { can } = useSession()
+  const qc = useQueryClient()
+  const approve = useMutation({
+    mutationFn: () => api(`/masters/items/${id}/approve/`, { method: 'POST' }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['/masters/items/'] }),
+  })
+  return (
+    <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-stroke-soft-200 pt-5">
+      <p className="flex-1 text-paragraph-sm text-text-sub-600">
+        {approve.isSuccess ? 'Authorised.' : 'This item is waiting for authorisation.'}
+      </p>
+      <ErrorBanner error={approve.error} />
+      {!approve.isSuccess && can('masters.approve_item') && (
+        <Button tone="primary" disabled={approve.isPending} onClick={() => approve.mutate()}>Authorise item</Button>
+      )}
+    </div>
+  )
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {

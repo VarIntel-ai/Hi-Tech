@@ -42,6 +42,21 @@ export interface Company {
   allow_over_order_invoice: boolean
   /** Every purchase receipt line must come from a purchase order. */
   purchase_receipt_needs_po: boolean
+  /** Authorised signatory printed under the signature (CMC AU_NAME / AU_STAT). */
+  signatory_name?: string
+  signatory_designation?: string
+  /** ISO form no. printed on purchase orders (CMC PO_FORM). */
+  po_form_no?: string
+  /** Person responsible for TDS and returns (CMC PER_*). */
+  responsible_person?: { name?: string; designation?: string; pan?: string; address?: string; city?: string; state?: string; pin?: string }
+  bank_micr?: string
+  /** A purchase receipt needs a gate entry first (CMC GE_YN). */
+  gate_entry_required?: boolean
+  /** One purchase receipt may take lines from several purchase orders (CMC MULTI_PO). */
+  multi_po_receipt?: boolean
+  /** New items / customer orders wait for authorisation. */
+  item_authorisation?: boolean
+  order_authorisation?: boolean
   is_active: boolean
   financial_years: FinancialYear[]
   /** Whether e-invoices for this GSTIN can reach the portal: own / main login, missing, or not needed (test mode). */
@@ -59,11 +74,19 @@ export interface User {
   must_change_password?: boolean
 }
 
+/** The subscription (Varintel): a warning after valid_until, read-only after grace_until. */
+export interface Licence {
+  state: 'ok' | 'expired' | 'read_only'
+  valid_until: string | null
+  grace_until: string | null
+}
+
 export interface Session {
   token: string
   user: User
   companies: Company[]
   default_company: number | null
+  licence?: Licence
 }
 
 export interface State {
@@ -222,6 +245,9 @@ export interface Item {
   store_rack?: number | null
   store_rack_code?: string
   is_active: boolean
+  /** Item authorisation (CMC S1061): P = waiting, A = approved. */
+  approval_status?: 'P' | 'A'
+  approved_at?: string | null
 }
 
 export interface PartyAddress {
@@ -474,6 +500,14 @@ export interface SalesInvoice extends TaxDocument {
   job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
   /** The place of supply the rules would choose; differs from place_of_supply when one was picked by hand. */
   place_of_supply_auto?: number | null
+  /** An e-way bill made on the portal by hand (CMC ST38_NO): printed when the app made none. */
+  manual_ewb_no?: string
+  manual_ewb_date?: string | null
+  /** Sale type as typed ('' = worked out), and the one the print shows (CMC S_TYPE). */
+  sale_type?: '' | 'TAX' | 'JOB' | 'SERVICE'
+  sale_type_shown?: 'TAX' | 'JOB' | 'SERVICE'
+  /** Credit days as billed: due date minus bill date. */
+  credit_days?: number | null
 }
 
 /** One challan line returned on a job work invoice ("Job work only" annexure). */
@@ -511,6 +545,12 @@ export interface SalesNote extends TaxDocument {
   customer_ref_no: string
   customer_ref_date: string | null
   location: number | null
+  /** How returned goods came back (CMC BILLMAS_DC VEH_NO, D_NAME, TRANSPORT, T_CASE, PACKING). */
+  vehicle_no?: string
+  driver_name?: string
+  transporter_name?: string
+  packages?: number
+  packing_note?: string
 }
 
 export interface OrderLine {
@@ -573,6 +613,9 @@ export interface CustomerOrder {
   expired?: boolean
   revisions?: OrderRevision[]
   lines: OrderLine[]
+  /** Authorisation (CMC S5018): P = waiting, A = authorised. */
+  approval_status?: 'P' | 'A'
+  authorised_at?: string | null
 }
 
 export interface PendingOrderLine {

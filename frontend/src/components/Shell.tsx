@@ -143,6 +143,7 @@ export function Shell() {
         <div className="shell-work relative mx-2 mb-2 lg:ml-0">
           <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
           <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            <LicenceBanner />
             {company ? <ScreenOutlet key={`${company.id}:${units.map((u) => u.id).join(',')}`} /> : <NoCompany />}
           </main>
         </div>
@@ -458,5 +459,31 @@ function NoCompany() {
         Your user is not linked to any company yet. Ask an administrator to add you to a company in Admin.
       </p>
     </Card>
+  )
+}
+
+/** The subscription: administrators are warned once it has ended; past the grace date everyone sees that the app is
+ *  read-only (the server refuses changes, except from Varintel). */
+function LicenceBanner() {
+  const { licence, can, user } = useSession()
+  if (!licence || licence.state === 'ok') return null
+  const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '')
+  if (licence.state === 'read_only') {
+    return (
+      <div className="mb-4">
+        <Notice tone="error">
+          The subscription ended on {day(licence.valid_until)}, so the app is read-only: you can see and print everything, but nothing
+          can be changed{user?.is_superuser ? ' (except by Varintel)' : ''}. Ask Varintel to renew it.
+        </Notice>
+      </div>
+    )
+  }
+  if (!can('core.change_company') && !user?.is_superuser) return null
+  return (
+    <div className="mb-4">
+      <Notice tone="warning">
+        The subscription ended on {day(licence.valid_until)}.{licence.grace_until ? ` After ${day(licence.grace_until)} the app becomes read-only.` : ''} Ask Varintel to renew it.
+      </Notice>
+    </div>
   )
 }

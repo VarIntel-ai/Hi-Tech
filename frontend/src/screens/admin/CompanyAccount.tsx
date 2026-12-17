@@ -6,14 +6,14 @@ import type { Company } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { useStates } from '../../components/MasterScreen'
 import {
-  Button, Card, ErrorBanner, Field, fieldError, FormGrid, HintText, Modal, Notice, Select, Table, Td, TextInput, Th, Tr,
+  Button, Card, cn, ErrorBanner, Field, fieldError, FormGrid, HintText, Modal, Notice, Select, Table, Td, TextInput, Th, Tr,
 } from '../../components/ui'
 
 /* The customer's account on the Varintel platform: how many companies, plants and users its plan allows, adding a
    company within that, and whether each GSTIN can reach the e-invoice portal. */
 
 interface Count { used: number; limit: number }
-interface Usage { note: string; companies: Count; plants: Count; users: Count }
+interface Usage { note: string; companies: Count; plants: Count; users: Count; licence?: { state: string; valid_until: string | null; grace_until: string | null } }
 
 const KINDS = [
   { key: 'companies', field: 'max_companies', label: 'Companies', hint: 'One per PAN' },
@@ -61,6 +61,13 @@ export function PlanCard() {
             })}
           </div>
           {u.note && <HintText className="mt-2">{u.note}</HintText>}
+          {u.licence && (u.licence.valid_until || u.licence.grace_until) && (
+            <HintText className={cn('mt-2', u.licence.state !== 'ok' && 'text-state-warning-base')}>
+              Subscription paid up to {u.licence.valid_until ?? 'no end date'}
+              {u.licence.grace_until ? `; read-only after ${u.licence.grace_until}` : ''}
+              {u.licence.state === 'expired' ? ' (ended: renew before the grace date)' : u.licence.state === 'read_only' ? ' (ended: the app is read-only)' : ''}.
+            </HintText>
+          )}
           <HintText className="mt-2">
             A new place with a different PAN is a new company. The same PAN in another state (its own GSTIN), or another address
             under the same GSTIN, is a plant: add it in the Plant Master.
@@ -77,6 +84,7 @@ function LimitsDialog({ usage, onClose }: { usage: Usage; onClose: () => void })
   const qc = useQueryClient()
   const [form, setForm] = useState<Record<string, string>>({
     max_companies: String(usage.companies.limit), max_plants: String(usage.plants.limit), max_users: String(usage.users.limit), note: usage.note,
+    valid_until: usage.licence?.valid_until ?? '', grace_until: usage.licence?.grace_until ?? '',
   })
   const save = useMutation({
     mutationFn: () => api<Usage>('/companies/limits/', { method: 'PUT', json: form }),
@@ -95,6 +103,12 @@ function LimitsDialog({ usage, onClose }: { usage: Usage; onClose: () => void })
         ))}
         <Field label="Plan / note" wide>
           <TextInput value={form.note} maxLength={200} onChange={(v) => setForm((f) => ({ ...f, note: v }))} />
+        </Field>
+        <Field label="Paid up to" error={fieldError(save.error, 'valid_until')} hint="After this date administrators are warned; empty = no end">
+          <TextInput type="date" value={form.valid_until} onChange={(v) => setForm((f) => ({ ...f, valid_until: v }))} />
+        </Field>
+        <Field label="Read-only after" error={fieldError(save.error, 'grace_until')} hint="Grace period end: after it only Varintel can change anything">
+          <TextInput type="date" value={form.grace_until} onChange={(v) => setForm((f) => ({ ...f, grace_until: v }))} />
         </Field>
       </FormGrid>
     </Modal>

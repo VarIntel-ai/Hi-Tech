@@ -57,11 +57,16 @@ const blank = (): Form => ({
   transporter_name: '', transporter_gstin: '', vehicle_no: '', lr_no: '', driver_name: '', job_work: false, ship_to: null, place_of_supply: null, order: null,
 })
 
+/** The sale type under the title (CMC S_TYPE): worked out from the lines unless picked. */
+const SALE_TYPE_LABEL: Record<string, string> = { TAX: 'Tax invoice', JOB: 'Job work sale', SERVICE: 'Service invoice' }
+
 function toPayload(form: Form) {
   const { lines, annexure: _a, job_work_short: _s, einvoice: _e, ...rest } = form
   return {
     ...rest,
     invoice_type: rest.invoice_type ?? '',
+    sale_type: rest.sale_type ?? '',
+    manual_ewb_date: rest.manual_ewb_date || null,
     freight_amount: rest.freight_amount || '0',
     tcs_rate: rest.tcs_rate || '0',
     lines: lines
@@ -512,6 +517,16 @@ export function InvoiceEditor() {
                     <Checkbox label="Reverse charge" checked={Boolean(form.reverse_charge)} onChange={(v) => set({ reverse_charge: v })} />
                     <Checkbox label="Job work invoice" checked={Boolean(form.job_work)}
                       onChange={(v) => set({ job_work: v, ...(posManual ? {} : { place_of_supply: null }), ...(editable ? { series: seriesFor(seriesList, v) ?? form.series } : {}) })} />
+                    <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
+                      Printed as
+                      <select className="rounded-md border border-stroke-soft-200 bg-bg-white-0 px-2 py-1 text-paragraph-sm text-text-strong-950"
+                        value={form.sale_type ?? ''} onChange={(e) => set({ sale_type: e.target.value as Form['sale_type'] })} aria-label="Sale type">
+                        <option value="">Worked out{form.sale_type_shown ? ` (${SALE_TYPE_LABEL[form.sale_type_shown]})` : ''}</option>
+                        <option value="TAX">Tax invoice</option>
+                        <option value="JOB">Job work sale</option>
+                        <option value="SERVICE">Service invoice</option>
+                      </select>
+                    </label>
                   </div>
                   {isNew && form.party && openChallans.data && (
                     <p className="text-paragraph-xs text-text-sub-600">
@@ -1902,6 +1917,37 @@ function SignedQr({ einvId, invoiceId }: { einvId: number; invoiceId: number }) 
   )
 }
 
+/** The e-way bill no. typed from the portal, when it was made there by hand. Saved through the transport step. */
+function ManualEwbCard({ invoice, onChanged }: { invoice: SalesInvoice; onChanged: () => void }) {
+  const { can } = useSession()
+  const [no, setNo] = useState(invoice.manual_ewb_no ?? '')
+  const [on, setOn] = useState(invoice.manual_ewb_date ?? '')
+  useEffect(() => { setNo(invoice.manual_ewb_no ?? ''); setOn(invoice.manual_ewb_date ?? '') }, [invoice.manual_ewb_no, invoice.manual_ewb_date])
+  const save = useMutation({
+    mutationFn: () => api(`/sales/invoices/${invoice.id}/transport/`, { method: 'POST', json: { manual_ewb_no: no.replace(/\s/g, ''), manual_ewb_date: on || null } }),
+    onSuccess: onChanged,
+  })
+  const editable = invoice.status === 'P' && can('sales.change_salesinvoice')
+  const dirty = no !== (invoice.manual_ewb_no ?? '') || on !== (invoice.manual_ewb_date ?? '')
+  return (
+    <Card title="E-way bill made on the portal" icon={RiTruckLine}
+      description="Made by hand on the e-way bill portal? Type its number here: it is printed on the bill.">
+      <ErrorBanner error={save.error} />
+      <FormGrid as="fieldset" disabled={!editable}>
+        <Field label="E-way bill no." hint="12 digits" error={fieldError(save.error, 'manual_ewb_no')}>
+          <TextInput value={no} maxLength={14} onChange={setNo} />
+        </Field>
+        <Field label="E-way bill date" error={fieldError(save.error, 'manual_ewb_date')}>
+          <TextInput type="date" value={on} onChange={setOn} />
+        </Field>
+      </FormGrid>
+      {editable && dirty && (
+        <div className="mt-3"><Button tone="primary" onClick={() => save.mutate()} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button></div>
+      )}
+    </Card>
+  )
+}
+
 function IrnStep({ invoice, onChanged, onEnterDistance, onGoStage, onCancel }: {
   invoice: SalesInvoice; onChanged: () => void; onEnterDistance: () => void; onGoStage: (stage: Stage) => void; onCancel?: () => void
 }) {
@@ -2094,6 +2140,9 @@ function IrnStep({ invoice, onChanged, onEnterDistance, onGoStage, onCancel }: {
           ]} />
         </Card>
       </div>
+
+      {/* An e-way bill made by hand on the portal (CMC ST38_NO): kept and printed when the app made none. */}
+      {!ewbMade && !invoice.ewb_numbers?.length && <ManualEwbCard invoice={invoice} onChanged={onChanged} />}
 
 
       {/* Once an e-way bill exists its details are in the IRN box above, so this card only offers to make one. */}

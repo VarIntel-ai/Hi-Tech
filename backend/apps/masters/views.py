@@ -94,7 +94,8 @@ class ItemViewSet(CompanyScopedViewSet):
     queryset = Item.objects.select_related("uom", "hsn", "store_location", "store_rack")
     serializer_class = s.ItemSerializer
     search_fields = ["code", "name", "drawing_no"]
-    grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate"}
+    grid_fields = {"code": "code", "name": "name", "type": "item_type", "unit": "uom__code", "hsn": "hsn__code", "sale_rate": "sale_rate",
+                   "approval": "approval_status"}
     filterset_fields = ["item_type", "is_active", "is_stocked", "approval_status"]
 
     def get_queryset(self):

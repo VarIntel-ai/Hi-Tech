@@ -48,7 +48,7 @@ const CARDS: Record<string, CardExtra> = {
   S3052: { title: 'Material receipt (job work)', what: 'Customer’s material dropped at the plant', icon: RiInboxArchiveLine,
     news: [{ label: 'New receipt', to: '/gate/receipts/new', perm: 'gate.add_jobworkreceipt' }], watch: ['jw_over_limit', 'jw_near_limit', 'jw_receipt_auth'] },
   S5001: { title: 'Customer order', what: 'Order (PO) received from a customer', icon: RiShoppingCart2Line,
-    news: [{ label: 'New order', to: '/sales/orders/new', perm: 'sales.add_customerorder' }] },
+    news: [{ label: 'New order', to: '/sales/orders/new', perm: 'sales.add_customerorder' }], watch: ['order_auth'] },
   S5016: { title: 'Packing list', what: 'Material packed and ready to go', icon: RiArchive2Line,
     news: [{ label: 'New packing list', to: '/despatch/packing-lists/new', perm: 'despatch.add_packinglist' }], watch: ['despatch_due', 'packed_unbilled'] },
   S5052: { title: 'Sale bill', what: 'Make the invoice for the customer', icon: RiReceiptLine,

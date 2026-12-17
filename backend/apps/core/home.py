@@ -900,18 +900,18 @@ def _attention(companies, has, today, sections):
         from apps.masters.models import Item
 
         add("item_auth", "Items to authorise", Item.objects.filter(company__in=companies, approval_status="P", is_active=True).count(),
-            tone="information", to="/masters/items?approval_status=P")
+            tone="information", to="/masters/items")
     if has("masters.approve_party"):
         from apps.masters.models import Party
 
         add("party_auth", "Accounts to approve", Party.objects.filter(company__in=companies, approval_status="P", is_active=True).count(),
-            tone="information", to="/purchase/suppliers?approval=P")
+            tone="information", to="/purchase/suppliers")
     if has("sales.authorise_customerorder"):
         from apps.sales.models import CustomerOrder
 
         add("order_auth", "Customer orders to authorise",
             CustomerOrder.objects.filter(company__in=companies, approval_status="P", status=CustomerOrder.Status.OPEN).count(),
-            tone="information", to="/sales/orders?approval_status=P")
+            tone="information", to="/sales/orders")
     if has("purchase.view_materialreceipt"):
         add("mrn_auth", "Purchase receipts to approve", MaterialReceipt.objects.filter(company__in=companies, status=MaterialReceipt.Status.DRAFT).count(),
             tone="information", to="/purchase/receipts?status=D")

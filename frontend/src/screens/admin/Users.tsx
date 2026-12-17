@@ -18,6 +18,8 @@ interface Limits { account_groups: number[]; item_types: string[]; series_codes:
 interface ManagedUser {
   id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
   role_tag: string; manager_right: boolean; order_value_limit: string; limits: Limits
+  /** Rights of this person alone, on top of their roles ("app.codename"), e.g. from the CMC rights import. */
+  extra_rights?: string[]
   is_active: boolean; is_superuser: boolean; roles: number[]; role_names: string[]; company_ids: number[]
   must_change_password: boolean; password_changed_at: string | null; last_login: string | null; date_joined: string
 }
@@ -163,7 +165,7 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
     phone: user?.phone ?? '', designation: user?.designation ?? '', roles: user?.roles ?? [] as number[],
     companies: user?.company_ids ?? (company ? [company.id] : []), is_active: user?.is_active ?? true, password: isNew ? suggestPassword() : '',
     role_tag: user?.role_tag ?? '', manager_right: user?.manager_right ?? false, order_value_limit: user?.order_value_limit ?? '0',
-    limits: user?.limits ?? NO_LIMITS,
+    limits: user?.limits ?? NO_LIMITS, extra_rights: user?.extra_rights ?? [] as string[],
   }))
   const options = useQuery({ queryKey: ['/users/limit-options'], queryFn: () => api<LimitOptions>('/users/limit-options/') })
   const [copiedFrom, setCopiedFrom] = useState('')
@@ -274,6 +276,22 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
               onChange={(v) => set({ order_value_limit: v.replace(/[^\d.]/g, '') })} />
           </Field>
         </div>
+        {f.extra_rights.length > 0 && (
+          <div className="mt-3 rounded-xl p-3 ring-1 ring-inset ring-stroke-soft-200">
+            <span className="block text-label-sm text-text-strong-950">Rights of this person alone ({f.extra_rights.length})</span>
+            <HintText className="mb-2">On top of the roles above, e.g. the few rights this person had in the old program beyond the others of their role.</HintText>
+            {err('extra_rights') && <p className="mb-2 text-paragraph-xs text-error-base">{err('extra_rights')}</p>}
+            <div className="flex flex-wrap gap-1.5">
+              {f.extra_rights.map((r) => (
+                <span key={r} className="inline-flex items-center gap-1 rounded-md bg-bg-weak-50 px-1.5 py-0.5 font-mono text-label-xs text-text-sub-600">
+                  {r}
+                  {!self && <button type="button" className="text-text-soft-400 hover:text-error-base" aria-label={`Remove ${r}`}
+                    onClick={() => set({ extra_rights: f.extra_rights.filter((x) => x !== r) })}>×</button>}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className={cn('mt-5', self && 'pointer-events-none opacity-60')}>

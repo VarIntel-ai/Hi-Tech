@@ -400,7 +400,7 @@ class AuthorisationTests(TestCase):
         self.assertEqual(rows["item_auth"]["count"], 1)
         self.assertEqual(rows["order_auth"]["count"], 1)
         self.assertGreaterEqual(rows["party_auth"]["count"], 1)
-        self.assertEqual(rows["item_auth"]["to"], "/masters/items?approval_status=P")
+        self.assertEqual(rows["item_auth"]["to"], "/masters/items")
         ok = self.client.post(f"/api/masters/items/{res.data['id']}/approve/")
         self.assertEqual((ok.status_code, ok.data["approval_status"]), (200, "A"))
         ok = self.client.post(f"/api/sales/orders/{order.pk}/authorise/")

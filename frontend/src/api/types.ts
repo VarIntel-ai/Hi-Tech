@@ -284,6 +284,24 @@ export interface Item {
   /** Item authorisation (CMC S1061): P = waiting, A = approved. */
   approval_status?: 'P' | 'A'
   approved_at?: string | null
+  /** With one shared item list (STK-04): the units (company ids) the item is ticked for. */
+  units?: number[]
+}
+
+/** Settings of the whole organisation (Administration › Group Branding). */
+export interface GroupSettings {
+  /** Units share one item list, each item ticked for the units that use it (STK-04). */
+  shared_item_list: boolean
+  /** Every unit of the organisation; may_use = the signed-in user may tick or untick it. */
+  units: { id: number; code: string; name: string; may_use: boolean }[]
+}
+
+/** An item code that means different items in different units: sharing the list waits until it is put right. */
+export interface SharedItemConflict {
+  code: string
+  units: string[]
+  fields: string[]
+  names: string[]
 }
 
 export interface Department {

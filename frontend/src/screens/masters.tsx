@@ -1,11 +1,11 @@
-import type { Department, Hsn, HsnCatalogEntry, HsnRate, Item, ItemGroup, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
+import type { Department, GroupSettings, Hsn, HsnCatalogEntry, HsnRate, Item, ItemGroup, Location, NumberSeries, Party, PartyAddress, Plant, Rack, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, YES_NO, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, qs } from '../api/client'
 import { useSession } from '../auth/session'
-import { Button, ErrorBanner, Field, fieldError, HintText, IconButton, Notice, Select, Table, Td, TextInput, Th, Tr, useDebounced } from '../components/ui'
+import { Button, Checkbox, ErrorBanner, Field, fieldError, HintText, IconButton, Notice, Select, Table, Td, TextInput, Th, Tr, useDebounced } from '../components/ui'
 import { PincodeWarning } from '../components/PincodeWarning'
 import { AddressBox } from '../components/AddressBox'
 import { date, money } from '../format'
@@ -657,7 +657,58 @@ const years: MasterConfig<any> = {
 }
 
 export const PartiesScreen = () => <MasterScreen config={parties} />
-export const ItemsScreen = () => <MasterScreen config={items} />
+export function useGroupSettings() {
+  return useQuery({ queryKey: ['/group-settings'], queryFn: () => api<GroupSettings>('/group-settings/'), staleTime: 60_000 })
+}
+
+/** The unit ticks of an item when the organisation shares one item list (STK-04). This unit is always ticked (to take
+ * the item off this unit, delete it here); units the user does not work in show their tick but can't be changed. */
+function UnitTicks({ form, set, settings }: { form: Record<string, any>; set: (patch: Record<string, unknown>) => void; settings: GroupSettings }) {
+  const { company } = useSession()
+  const ticked: number[] = form.units ?? (company ? [company.id] : [])
+  const toggle = (id: number, on: boolean) => set({ units: on ? [...new Set([...ticked, id])] : ticked.filter((u) => u !== id) })
+  return (
+    <div className="mt-6 border-t border-stroke-soft-200 pt-5">
+      <h3 className="m-0 mb-1 text-label-md text-text-strong-950">Used in units</h3>
+      <HintText className="mb-3">
+        One item list for the group. Ticking a unit adds the item to its list; unticking takes it off (only while that unit
+        has no entries for it). Name, unit, HSN, rate and the other details stay the same in every unit; store, rack,
+        department, reorder level and active are each unit&apos;s own.
+      </HintText>
+      <div className="flex flex-wrap gap-x-6 gap-y-2">
+        {settings.units.map((u) => (
+          <Checkbox key={u.id} label={`${u.code} - ${u.name}`} checked={u.id === company?.id || ticked.includes(u.id)}
+            disabled={u.id === company?.id || !u.may_use} onChange={(on) => toggle(u.id, on)} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function ItemsScreen() {
+  const settings = useGroupSettings()
+  const shared = settings.data?.shared_item_list ? settings.data : null
+  const config = useMemo<MasterConfig<Item>>(() => {
+    if (!shared) return items
+    const code = (id: number) => shared.units.find((u) => u.id === id)?.code ?? String(id)
+    const options = shared.units.flatMap((u) => [
+      { value: String(u.id), label: `Ticked for ${u.code}` }, { value: `!${u.id}`, label: `Not ticked for ${u.code}` }])
+    return {
+      ...items,
+      columns: [...items.columns, {
+        key: 'units', label: 'Units', width: 130, filter: { options },
+        text: (r: Item) => (r.units ?? []).map(code).join(', '), render: (r: Item) => (r.units ?? []).map(code).join(', '),
+      }],
+      extra: (form, set, error) => (
+        <>
+          {items.extra?.(form, set, error)}
+          <UnitTicks form={form} set={set} settings={shared} />
+        </>
+      ),
+    }
+  }, [shared])
+  return <MasterScreen config={config} />
+}
 export const ItemGroupScreen = () => <MasterScreen config={itemGroups} />
 export const HsnScreen = () => <MasterScreen config={hsn} />
 export const RateListScreen = () => <MasterScreen config={rateList} />

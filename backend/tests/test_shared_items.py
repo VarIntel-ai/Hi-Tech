@@ -155,6 +155,9 @@ class SharedItemsTest(TestCase):
         self.assertIn("601-1-09385", both)
         self.assertNotIn("051201920aA", both)
         self.assertIn("051201920aA", only)
+        # The same through the list's Units column filter.
+        grid = {r["code"] for r in self.client.get("/api/masters/items/", {"f_units": f"!{self.ht2.pk}", "page_size": 500}).json()["results"]}
+        self.assertEqual(grid, only)
 
     def test_untick_only_while_the_unit_has_no_entries(self):
         self.share()

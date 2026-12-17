@@ -165,8 +165,11 @@ class ItemViewSet(CompanyScopedViewSet):
         qs = limit_items(super().get_queryset(), self.request)
         # Shared item list (STK-04): items ticked / not ticked for a unit (same code in that unit).
         params = getattr(self.request, "query_params", {})
-        for key, keep in (("in_unit", True), ("not_in_unit", False)):
-            raw = params.get(key)
+        wanted = [("in_unit", params.get("in_unit"), True), ("not_in_unit", params.get("not_in_unit"), False)]
+        for part in str(params.get("f_units") or "").split(","):  # the item list's Units column: "3" or "!3"
+            part = part.strip()
+            wanted.append(("f_units", part.lstrip("!"), not part.startswith("!")))
+        for key, raw, keep in wanted:
             if raw and str(raw).isdigit():
                 codes = Item.objects.filter(company_id=int(raw)).values("code")
                 qs = qs.filter(code__in=codes) if keep else qs.exclude(code__in=codes)

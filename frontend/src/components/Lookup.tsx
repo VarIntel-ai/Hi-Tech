@@ -22,12 +22,14 @@ interface LookupProps<T extends { id: number }> {
   hasError?: boolean
   /** Choices from this ticked unit instead of the working unit (a dialog acting on another unit's row). */
   unit?: number
+  /** Choices from this unit, ticked or not (a voucher line paying for another unit). */
+  forUnit?: number
 }
 
 /** Type-ahead picker over a searchable list endpoint (code or name). */
 export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
   const { endpoint, value, onChange, display, params, placeholder, disabled, autoFocus, size = 'small' } = props
-  const scope = props.unit ? { unit: props.unit } : { oneUnit: true }
+  const scope = props.forUnit ? { forUnit: props.forUnit } : props.unit ? { unit: props.unit } : { oneUnit: true }
   const field = useField()
   const id = props.id ?? field.id
   const hasError = props.hasError ?? field.hasError
@@ -42,14 +44,14 @@ export function Lookup<T extends { id: number }>(props: LookupProps<T>) {
   const wrapper = useRef<HTMLDivElement>(null)
 
   const selected = useQuery({
-    queryKey: [endpoint, 'one', value, props.unit ?? 'working'],
+    queryKey: [endpoint, 'one', value, props.forUnit ?? props.unit ?? 'working'],
     queryFn: () => api<T>(`${endpoint}${value}/`, scope),
     enabled: value != null,
     staleTime: 60_000,
   })
   // 20 rows a page; scrolling near the bottom of the list fetches the next page, so long lists are all reachable.
   const options = useInfiniteQuery({
-    queryKey: [endpoint, 'search', search, params, props.unit ?? 'working'],
+    queryKey: [endpoint, 'search', search, params, props.forUnit ?? props.unit ?? 'working'],
     queryFn: ({ pageParam }) => api<Page<T>>(`${endpoint}${qs({ search, page_size: 20, page: pageParam > 1 ? pageParam : undefined, ...params })}`, scope),
     initialPageParam: 1,
     getNextPageParam: (last, all) => (last.next ? all.length + 1 : undefined),

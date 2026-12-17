@@ -84,6 +84,9 @@ export interface UnitOptions {
   oneUnit?: boolean
   /** Send this request to this ticked unit (a row from another unit, e.g. a low-stock item to order). */
   unit?: number
+  /** Send this request to this unit whether ticked or not (a voucher line paying for another unit; the server checks
+   * the user may work there). */
+  forUnit?: number
 }
 
 /**
@@ -103,7 +106,8 @@ function unitHeaders(headers: Headers, path: string, method = 'GET', opts: UnitO
   const get = method.toUpperCase() === 'GET'
   let company = storage.company
   let ownRecord = false
-  if (opts.unit && units.includes(opts.unit)) company = opts.unit
+  if (opts.forUnit) company = opts.forUnit
+  else if (opts.unit && units.includes(opts.unit)) company = opts.unit
   else if (units.length > 1 && !opts.oneUnit) {
     const own = rowUnit(path)
     const rec = screenRecord()

@@ -1,12 +1,12 @@
 import {
   RiAddLine, RiArrowLeftLine, RiBankLine, RiBuilding2Line, RiCheckboxCircleLine, RiCloseCircleLine, RiContactsLine, RiDeleteBinLine,
-  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiSaveLine, RiUpload2Line,
+  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiPercentLine, RiSaveLine, RiUpload2Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
-import type { NamedRow, Party } from '../../api/types'
+import type { NamedRow, Party, TdsSection } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { useStates } from '../../components/MasterScreen'
@@ -130,7 +130,15 @@ const blank = (): Form => ({
   contact_designation: '', contact2_name: '', contact2_designation: '', contact2_phone: '', contact2_email: '',
   factory_address1: '', factory_address2: '', factory_city: '', factory_state: null, factory_pincode: '', quality_certification: '',
   bank_account_name: '', bank_account_no: '', bank_name: '', bank_branch: '', bank_ifsc: '', supplier_group: null, category: null,
+  tds_applicable: false, tds_section: null, tds_rate: null, tds_deductee: '',
 })
+
+const DEDUCTEE = [{ value: 'C', label: 'Company' }, { value: 'N', label: 'Individual / firm / other' }]
+
+/** TDS sections of the working unit (194C, 194J ...), seeded on first use. */
+export function useTdsSections() {
+  return useQuery({ queryKey: ['/accounts/tds-sections'], queryFn: () => api<TdsSection[]>('/accounts/tds-sections/', { oneUnit: true }), staleTime: 300_000 })
+}
 
 export function SupplierEditor() {
   const { id } = useParams()
@@ -145,6 +153,7 @@ export function SupplierEditor() {
   const [warnings, setWarnings] = useState<string[]>([])
   const [importFile, setImportFile] = useState('')
   const [approving, setApproving] = useState(false)
+  const sections = useTdsSections()
 
   const party = useQuery({ queryKey: ['/masters/parties', id], queryFn: () => api<Party>(`/masters/parties/${id}/`), enabled: !isNew })
   useEffect(() => { if (party.data) setForm({ ...party.data }) }, [party.data])
@@ -258,6 +267,20 @@ export function SupplierEditor() {
               <Field label="Designation"><TextInput value={form.contact2_designation} maxLength={60} onChange={(v) => set({ contact2_designation: v })} /></Field>
               <Field label="Contact no."><TextInput value={form.contact2_phone} maxLength={20} onChange={(v) => set({ contact2_phone: v })} /></Field>
               <Field label="Email" error={f('contact2_email')}><TextInput value={form.contact2_email} onChange={(v) => set({ contact2_email: v })} /></Field>
+            </FormGrid>
+          </Card>
+          <Card title="TDS" icon={RiPercentLine} description="Fills in the TDS section and rate on this supplier's bills">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <div className="flex items-end pb-1.5 sm:col-span-2"><Checkbox label="Deduct TDS on this supplier's bills" checked={Boolean(form.tds_applicable)} onChange={(v) => set({ tds_applicable: v })} /></div>
+              <Field label="Section" error={f('tds_section')}>
+                <Select value={form.tds_section ?? ''} placeholder="No section" onChange={(v) => set({ tds_section: v ? Number(v) : null })}
+                  options={(sections.data ?? []).filter((x) => x.is_active || x.id === form.tds_section).map((x) => ({ value: x.id, label: `${x.code} - ${x.name}` }))} />
+              </Field>
+              <Field label="Deductee" error={f('tds_deductee')}><Select value={form.tds_deductee ?? ''} placeholder="From the PAN" options={DEDUCTEE} onChange={(v) => set({ tds_deductee: v as Party['tds_deductee'] })} /></Field>
+              <Field label="Rate %" error={f('tds_rate')} hint="Blank = the section's rate (e.g. 1% individual, 2% company for 194C)">
+                <TextInput type="number" step="any" align="right" value={form.tds_rate ?? ''} onChange={(v) => set({ tds_rate: v === '' ? null : v })} />
+              </Field>
+              {p?.tds_default_rate ? <Field label="New bills start with"><TextInput readOnly value={`${p.tds_section_code} @ ${Number(p.tds_default_rate)}%`} /></Field> : null}
             </FormGrid>
           </Card>
           <Card title="Bank details" icon={RiBankLine} description="Check against the cancelled cheque">

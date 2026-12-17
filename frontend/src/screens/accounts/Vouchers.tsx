@@ -134,6 +134,7 @@ function toPayload(form: Form) {
     cheque_date: rest.cheque_date || null,
     lines: lines.filter((l) => l.account).map((l) => ({
       account: l.account, debit: l.debit || '0', credit: l.credit || '0', narration: l.narration, bill_side: l.bill_side,
+      for_company: l.for_company || null,
       allocations: l.allocations.filter((a) => num(a.amount)).map((a) => ({ open_item: a.open_item, amount: a.amount })),
     })),
   }
@@ -145,7 +146,10 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { can } = useSession()
+  const { can, companies, company } = useSession()
+  // Paying or receiving for another unit of the group (legacy: Unit-1 bank vouchers settling this unit's bills).
+  const otherUnits = companies.filter((c) => c.id !== company?.id)
+  const unitOptions = otherUnits.map((c) => ({ value: c.id, label: `${c.code} - ${c.name}` }))
   const [form, setForm] = useState<Form>(() => blank(kind))
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
@@ -207,6 +211,8 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
     ...(v.posted_at ? [['Posted', dateTime(v.posted_at)] as [string, string]] : []),
     ...(v.cleared_on ? [['Cleared by bank', date(v.cleared_on)] as [string, string]] : []),
     ...(v.cancelled_at ? [['Cancelled', `${dateTime(v.cancelled_at)} · ${v.cancel_reason}`] as [string, string]] : []),
+    ...(v.mirror_of_number ? [['Made by', `${v.mirror_of_unit} voucher ${v.mirror_of_number} (cancel it there)`] as [string, string]] : []),
+    ...(v.mirrors ?? []).map((m) => ['Entry in unit ' + m.unit, `Journal ${m.number}${m.status === 'X' ? ' (cancelled)' : ''}`] as [string, string]),
   ] : []
 
   return (
@@ -258,7 +264,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
           {(fieldError(err, 'lines') || fieldError(err, 'non_field_errors')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines') ?? fieldError(err, 'non_field_errors')}</p>}
           <Table dense>
             <thead><tr>
-              <Th className="w-8">#</Th><Th className="min-w-[280px]">Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th>
+              <Th className="w-8">#</Th>{otherUnits.length > 0 && <Th>For unit</Th>}<Th className="min-w-[280px]">Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th>
               <Th className="min-w-[180px]">Line narration</Th><Th>Bills adjusted</Th>{editable && <Th />}
             </tr></thead>
             <tbody>
@@ -267,8 +273,13 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
                 return (
                   <Tr key={l.key}>
                     <Td muted>{i + 1}</Td>
+                    {otherUnits.length > 0 && <Td>{editable
+                      ? <Select size="xsmall" className="w-40" aria-label={`Unit for line ${i + 1}`} value={l.for_company ?? ''} placeholder="This unit" options={unitOptions}
+                          onChange={(val) => setLine(i, { for_company: val ? Number(val) : null, account: null, account_name: '', allocations: [] })} />
+                      : <span className="text-text-sub-600">{l.for_company_code || 'This unit'}</span>}</Td>}
                     <Td>{editable
                       ? <Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={l.account} size="xsmall" aria-label={`Account for line ${i + 1}`} params={{ is_active: 'true' }}
+                          forUnit={l.for_company || undefined}
                           display={(a) => `${a.name} (${a.group_name})`} onChange={(aid, a) => setLine(i, { account: aid, account_name: a?.name, allocations: [] })} />
                       : <span><span className="font-medium">{l.account_name}</span> <span className="text-paragraph-xs text-text-sub-600">{l.account_code}</span></span>}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-32" type="number" step="any" aria-label={`Debit for line ${i + 1}`} value={l.debit}
@@ -288,11 +299,11 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
                   </Tr>
                 )
               })}
-              {form.lines.length === 0 && <EmptyRow colSpan={7} icon={RiBankCardLine}>Add a line.</EmptyRow>}
+              {form.lines.length === 0 && <EmptyRow colSpan={8} icon={RiBankCardLine}>Add a line.</EmptyRow>}
             </tbody>
             <tfoot>
               <tr>
-                <Tf colSpan={2} align="right" className="font-normal text-text-sub-600">Total</Tf>
+                <Tf colSpan={otherUnits.length > 0 ? 3 : 2} align="right" className="font-normal text-text-sub-600">Total</Tf>
                 <Tf align="right" className="tabular-nums">{money(dr)}</Tf>
                 <Tf align="right" className="tabular-nums">{money(cr)}</Tf>
                 <Tf colSpan={editable ? 3 : 2}>
@@ -334,8 +345,8 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
 /** Legacy "Against Ref": choose which of the party's open bills this line settles. The rest stays on account. */
 function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable: boolean; onClose: () => void; onApply: (patch: Partial<Line>) => void }) {
   const data = useQuery({
-    queryKey: ['/accounts/party-bills', line.account],
-    queryFn: () => api<PartyBills>(`/accounts/party-bills/${qs({ ledger: line.account })}`),
+    queryKey: ['/accounts/party-bills', line.account, line.for_company ?? 'here'],
+    queryFn: () => api<PartyBills>(`/accounts/party-bills/${qs({ ledger: line.account })}`, line.for_company ? { forUnit: line.for_company } : { oneUnit: true }),
   })
   const party = data.data?.party
   const [side, setSide] = useState<'R' | 'P'>(line.bill_side || 'R')

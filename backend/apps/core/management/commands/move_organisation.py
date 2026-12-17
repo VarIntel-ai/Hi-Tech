@@ -151,5 +151,8 @@ class Command(BaseCommand):
         if differ:
             raise CommandError("Not removed: rows left in the shared database changed after the copy - "
                                + ", ".join(list(differ)[:6]) + ". Look at them before deleting anything.")
-        moving.remove(org.pk, "default", log=self.stdout.write)
+        try:
+            moving.remove(org.pk, "default", log=self.stdout.write)
+        except moving.MoveError as exc:
+            raise CommandError(str(exc)) from exc
         Organisation.objects.using("default").filter(pk=org.pk).update(left_behind=None)

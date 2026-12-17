@@ -76,9 +76,10 @@ def _fallback_org_id():
 
         slug = os.environ.get("DEFAULT_ORG_SLUG", "").strip() or "main"
         name = os.environ.get("DEFAULT_ORG_NAME", "").strip() or "Main"
-        with connections["default"].cursor() as c:
+        with connections["default"].cursor() as c:  # plain values: works on Postgres and SQLite (development)
             c.execute("INSERT INTO core_organisation (slug, name, domains, database, is_active, created_at) "
-                      "VALUES (%s, %s, '[]'::jsonb, 'shared', true, now()) ON CONFLICT (slug) DO NOTHING", [slug, name])
+                      "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (slug) DO NOTHING",
+                      [slug, name, "[]", "shared", True, timezone.now()])
             c.execute("SELECT id FROM core_organisation WHERE slug = %s", [slug])
             return c.fetchone()[0]
     return ids[0] if len(ids) == 1 else None

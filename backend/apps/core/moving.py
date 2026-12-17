@@ -242,16 +242,26 @@ def remove(org_id, alias, log=print):
     gone = 0
     with transaction.atomic(using=alias), connections[alias].cursor() as c:
         c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
-        c.execute("DELETE FROM django_admin_log WHERE user_id = ANY(%s)", [users])  # Django admin site history
-        # A row of another organisation that names one of these users (a sign-in tried at the wrong address) keeps
-        # the row but loses the name.
+        # Another organisation's rows naming one of these users (work they did there) would lose who did it: refused
+        # before anything is deleted. The users stay, and so do the old rows; look at those rows first.
         c.execute("SELECT set_config('app.org', 'all', true)")
+        named = []
+        org_tables = {m._meta.db_table for m in org_models()}
         for table, columns in _translated_columns().items():
-            for column, (kind, nullable) in columns.items():
-                if kind == "user" and nullable:
-                    c.execute(f"UPDATE {_q(table)} SET {_q(column)} = NULL WHERE {_q(column)} = ANY(%s) "
-                              f"AND organisation_id <> %s", [users, org_id])
+            if table not in org_tables:  # link tables (user rights) carry no organisation: they go with the user
+                continue
+            for column, (kind, _nullable) in columns.items():
+                if kind == "user":
+                    c.execute(f"SELECT count(*) FROM {_q(table)} WHERE {_q(column)} = ANY(%s) AND organisation_id <> %s",
+                              [users, org_id])
+                    n = c.fetchone()[0]
+                    if n:
+                        named.append(f"{table}.{column} ({n})")
+        if named:
+            raise MoveError("Not removed: other organisations' rows name people of this one, who would be deleted: "
+                            + ", ".join(named[:6]) + ". Nothing was deleted.")
         c.execute("SELECT set_config('app.org', %s, true)", [str(org_id)])
+        c.execute("DELETE FROM django_admin_log WHERE user_id = ANY(%s)", [users])  # Django admin site history
         for table, where, params in reversed(steps):
             c.execute(f"DELETE FROM {_q(table)} WHERE {where}", params)
             gone += c.rowcount

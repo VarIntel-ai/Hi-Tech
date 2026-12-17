@@ -449,6 +449,12 @@ organisation, and Postgres row-level security keeps organisations apart even if 
 `set_portal_login` (an organisation's e-invoice portal login per GSTIN, encrypted), `migrate_all` (every
 database). Run them as the owner: `docker compose exec -e ERP_DB_OWNER=1 backend python manage.py ...`.
 
+**Limit, for now: Varintel's platform admins can't sign in inside an organisation that has its own database.**
+Their logins live in the shared database, and an own-database organisation's sign-ins are looked up in its own
+database, so they are refused there (refused, never let in elsewhere). Look after such an organisation with the
+commands above, or with a login made for it inside that organisation. Shared-database organisations are not
+affected.
+
 ## Data-safety rules, purchase return print / e-way bill, production plan
 
 - Deleting a company, e-invoice or a document's ledger voucher is refused while records point at it (PROTECT).

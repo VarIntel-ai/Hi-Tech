@@ -13,6 +13,7 @@ import {
 import { dateTime } from '../format'
 import { GstinCard, PlanCard } from './admin/CompanyAccount'
 import { BrandingCard } from './admin/Branding'
+import { LoginNetworkCard } from './admin/LoginNetwork'
 
 export { Login } from './auth/Login'
 
@@ -45,6 +46,7 @@ export function CompanySettings() {
       {save.isSuccess && <Notice tone="success">Saved.</Notice>}
       <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
         <BrandingCard />
+        <LoginNetworkCard />
         <Card title="Identity" description="Names and registrations">
           <FormGrid>
             {text('code', 'Code', { maxLength: 10 })}

@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from . import branding, home, home_layout, jobwork_board, users, views
+from . import branding, home, home_layout, jobwork_board, network, users, views
 
 router = DefaultRouter()
 router.register("states", views.StateViewSet)
@@ -19,6 +19,7 @@ urlpatterns = [
     path("auth/change-password/", users.change_password),
     path("branding/", branding.branding),
     path("branding/logo/", branding.logo),
+    path("login-network/", network.setting),
     path("home/", home.home),
     path("home/layout/", home_layout.layout),
     path("home/search/", home.search),

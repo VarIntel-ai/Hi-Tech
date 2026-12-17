@@ -9,6 +9,7 @@ import { ApiError, storage } from '../../api/client'
 import { useSession } from '../../auth/session'
 import { useBranding } from '../../components/Shell'
 import { Button, Card, ErrorBanner, Field, Notice, PageHeader, TextInput } from '../../components/ui'
+import { LoginNetworkCard } from './LoginNetwork'
 
 async function save(data: FormData) {
   const res = await fetch('/api/branding/', {
@@ -22,7 +23,10 @@ export function BrandingScreen() {
     <div className="mx-auto max-w-[720px]">
       <PageHeader title="Group Branding" icon={RiPaletteLine}
         description="Your group's name and logo, shown at the top left of every screen, for every unit." />
-      <BrandingCard />
+      <div className="flex flex-col gap-6">
+        <BrandingCard />
+        <LoginNetworkCard />
+      </div>
     </div>
   )
 }

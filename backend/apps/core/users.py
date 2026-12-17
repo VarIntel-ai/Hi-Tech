@@ -71,7 +71,7 @@ class RoleSerializer(serializers.ModelSerializer):
         return ROLE_NOTES.get(obj.name, "")
 
 
-SECURITY_FIELDS = ("phone", "designation", "role_tag", "manager_right", "order_value_limit")
+SECURITY_FIELDS = ("phone", "designation", "role_tag", "manager_right", "order_value_limit", "login_from_anywhere")
 
 
 class LimitsSerializer(serializers.Serializer):
@@ -112,6 +112,7 @@ def _rights_snapshot(user, company):
         "role_tag": sec.role_tag if sec else "",
         "manager_right": bool(sec and sec.manager_right),
         "order_value_limit": str(sec.order_value_limit) if sec else "0.00",
+        "login_from_anywhere": bool(sec and sec.login_from_anywhere),
         "account_groups": sorted(g.name for g in m.account_groups.all()) if m else [],
         "item_types": list(m.item_types) if m else [],
         "series_codes": list(m.series_codes) if m else [],
@@ -130,6 +131,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
     designation = serializers.CharField(required=False, allow_blank=True, max_length=60)
     role_tag = serializers.ChoiceField(choices=UserSecurity.RoleTag.choices, required=False, allow_blank=True)
     manager_right = serializers.BooleanField(required=False)
+    login_from_anywhere = serializers.BooleanField(required=False)
     order_value_limit = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0, required=False)
     limits = LimitsSerializer(required=False)
     # Rights given to this user alone, on top of their roles ("app.codename"), e.g. the few a CMC user had beyond
@@ -139,7 +141,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "username", "first_name", "last_name", "email", "phone", "designation", "role_tag", "manager_right",
-                  "order_value_limit", "limits", "extra_rights", "is_active", "is_superuser",
+                  "order_value_limit", "login_from_anywhere", "limits", "extra_rights", "is_active", "is_superuser",
                   "roles", "role_names", "companies", "company_ids", "password", "must_change_password", "password_changed_at",
                   "last_login", "date_joined"]
         read_only_fields = ["is_superuser", "last_login", "date_joined"]
@@ -169,6 +171,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         data["role_tag"] = sec.role_tag if sec else ""
         data["manager_right"] = bool(sec and sec.manager_right)
         data["order_value_limit"] = str(sec.order_value_limit if sec else 0)
+        data["login_from_anywhere"] = bool(sec and sec.login_from_anywhere)
         data["limits"] = _limits_of(obj, get_company(self.context["request"]))
         data["extra_rights"] = sorted(f"{p.content_type.app_label}.{p.codename}" for p in obj.user_permissions.all())
         return data
@@ -221,7 +224,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 raise PermissionDenied("Only a super administrator can change a super administrator.")
             if target.pk == request.user.pk and (attrs.get("is_active") is False or
                                                  any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits",
-                                                                          "extra_rights"))):
+                                                                          "extra_rights", "login_from_anywhere"))):
                 raise ValidationError("You can't switch off your own login or change your own rights. Ask another administrator.")
         if "companies" in attrs and not attrs["companies"]:
             raise ValidationError({"companies": "Give access to at least one company."})

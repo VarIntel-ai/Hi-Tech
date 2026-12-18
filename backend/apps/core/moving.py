@@ -18,7 +18,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
-from django.db import connections, transaction
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 
 INT_STEP = 10**7
 BIG_STEP = 10**12
@@ -147,6 +147,9 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                      User.user_permissions.through._meta.db_table, Token._meta.db_table}
     counts = {}
     outsiders = {}  # user id -> columns naming them, of people who would not move with the organisation
+    # Platform admins may be named without moving (see _carry_visitors). Known from the shared database, where they
+    # live: an own database only holds reference rows for them (not superusers).
+    visitors = _platform_admin_ids(DEFAULT_DB_ALIAS)
     src = connections[src_alias]
     dst = connections[dst_alias]
     # Every table read from one snapshot of the source, so the copy is consistent even if something writes there.
@@ -198,7 +201,7 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                             if row[i] is None:
                                 continue
                             if kind == "user":
-                                if row[i] not in users:
+                                if row[i] not in users and row[i] not in visitors:
                                     # Someone of another organisation (a platform admin) did this: moving would
                                     # lose who it was. Refused before anything is switched or deleted.
                                     outsiders.setdefault(row[i], set()).add(f"{table}.{column}")
@@ -213,6 +216,7 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                     d.executemany(sql, rows)
                     total += len(rows)
                 counts[table] = total
+            _carry_visitors(s, d, dst_alias, visitors, special, steps, users)
             if outsiders:
                 raise MoveError("rows name people who belong to another organisation and would not move with it, so "
                                 "who did them would be lost: " + "; ".join(
@@ -227,6 +231,52 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                     raise MoveError(f"{table}: {counts[table]} rows read but a different number in the target.")
     log(f"Copied {sum(counts.values())} rows in {sum(1 for v in counts.values() if v)} tables.")
     return counts
+
+
+def _platform_admin_ids(alias):
+    """Ids of Varintel's platform admins (superusers named in PLATFORM_ADMINS) in `alias`."""
+    from .usernames import platform_admins
+
+    names = sorted(platform_admins())
+    if not names:
+        return set()
+    User = get_user_model()
+    with connections[alias].cursor() as c:
+        c.execute(f"SELECT id FROM {_q(User._meta.db_table)} WHERE is_superuser AND lower(username) = ANY(%s)", [names])
+        return {r[0] for r in c.fetchall()}
+
+
+def _carry_visitors(s, d, dst_alias, visitors, special, steps, users):
+    """Platform admins who worked in the organisation (named as who did something) don't move with it: they belong to
+    Varintel and live in the shared database. So that their names stay on that work, the target gets a reference row
+    for each one named: id and name only, no password, switched off, not a superuser (it can't sign in there, and no
+    credential of Varintel's reaches a database a client may run). The shared database keeps its own real row: moving
+    back never touches it."""
+    named = set()
+    for table, where, params in steps:
+        for column, (kind, _nullable) in special.get(table, {}).items():
+            if kind == "user":
+                s.execute(f"SELECT DISTINCT {_q(column)} FROM {_q(table)} WHERE ({where}) AND {_q(column)} = ANY(%s)",
+                          [*params, sorted(visitors - users)])
+                named.update(r[0] for r in s.fetchall())
+    if not named:
+        return
+    User = get_user_model()
+    table = _q(User._meta.db_table)
+    s.execute(f"SELECT id, username, first_name, last_name, date_joined FROM {table} WHERE id = ANY(%s)", [sorted(named)])
+    rows = s.fetchall()
+    d.execute(f"SELECT id, username FROM {table} WHERE id = ANY(%s)", [sorted(named)])
+    there = dict(d.fetchall())
+    for pk, username, first, last, joined in rows:
+        if pk in there:
+            if there[pk].lower() != username.lower():
+                raise MoveError(f"User id {pk} is '{there[pk]}' in the target but platform admin '{username}' here.")
+            continue  # the shared database's real account, or a reference row left by an earlier move
+        if dst_alias == DEFAULT_DB_ALIAS:
+            raise MoveError(f"Platform admin '{username}' (id {pk}) is named here but missing in the shared database.")
+        d.execute(f"INSERT INTO {table} (id, password, last_login, is_superuser, username, first_name, last_name, "
+                  "email, is_staff, is_active, date_joined) VALUES (%s, '!', NULL, false, %s, %s, %s, '', false, false, %s)",
+                  [pk, username, first, last, joined])
 
 
 def changed_since(org_id, alias, then):

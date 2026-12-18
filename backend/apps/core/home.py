@@ -1016,6 +1016,7 @@ def management(request):
     before, the biggest customers this financial year, what customers owe by age, and profit from the books (this month
     and this financial year; closing stock is not in the books, as on the Profit & loss report). Each part follows the same
     permission as the screen it comes from."""
+    require_perm(request, "core.view_management_dashboard")
     company = get_company(request)
     companies = get_companies(request)  # the figures add up every unit ticked in the header
     has = request.user.has_perm

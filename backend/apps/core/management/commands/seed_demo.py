@@ -68,7 +68,7 @@ ROLES = {
         "custom": ["accounts.post_accountvoucher", "accounts.cancel_accountvoucher", "accounts.reconcile_accountvoucher",
                    "sales.post_salesinvoice", "sales.cancel_salesinvoice", "sales.post_salesnote",
                    "sales.cancel_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "purchase.post_purchasebill", "purchase.cancel_purchasebill",
-                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan"],
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan", "core.view_management_dashboard"],
     },
     "Purchase": {
         "view": ["masters.*", "purchase.*", "gate.gateentry", "inventory.stockmovement", "core.numberseries", "core.financialyear"],

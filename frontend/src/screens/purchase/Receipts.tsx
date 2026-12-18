@@ -157,13 +157,30 @@ export function MaterialReceiptEditor() {
     })
   }
 
-  function pickGate(gid: number | null, rec: GateEntry | null) {
+  async function pickGate(gid: number | null, rec: GateEntry | null) {
     if (!gid || !rec) return set({ gate_entry: null })
     set({
       gate_entry: gid, party: rec.party, challan_no: rec.challan_no || form.challan_no, challan_date: rec.challan_date || form.challan_date,
       bill_no: rec.bill_no || form.bill_no, bill_date: rec.bill_date || form.bill_date, vehicle_no: rec.vehicle_no || form.vehicle_no,
       eway_bill_no: rec.eway_bill_no || form.eway_bill_no, transporter: rec.transporter_name || form.transporter,
     })
+    // As CMC's MRN from a gate entry: its order lines come in with the challan quantity, the order's rate and the
+    // item's own store and rack. Lines already on the receipt are kept; each can still be changed or removed.
+    const [entry, open] = await Promise.all([
+      api<GateEntry>(`/gate/entries/${gid}/`),
+      api<PendingPoLine[]>(`/purchase/orders/pending-lines/${qs({ party: rec.party })}`),
+    ])
+    const byLine = new Map(open.map((p) => [p.po_line, p]))
+    const fromGate = (entry.lines ?? []).filter((g) => g.po_line && byLine.has(g.po_line)).map((g): MaterialReceiptLine => {
+      const p = byLine.get(g.po_line!)!
+      return {
+        po_line: p.po_line, po_number: p.order_number, po_date: p.order_date, po_qty: p.ordered_qty, item: p.item, item_code: p.item_code,
+        item_name: p.item_name, uom: p.uom, received_qty: String(g.challan_qty), rejected_qty: '0', rate: p.net_rate,
+        assessable_rate: Number(p.net_rate || 0) ? undefined : (g.assessable_rate ? String(g.assessable_rate) : undefined),
+        location: g.store_location ?? defaultLoc, rack: g.store_rack ?? '', remarks: '',
+      }
+    })
+    if (fromGate.length) setForm((f) => ({ ...f, lines: [...f.lines.filter((l) => !fromGate.some((n) => n.po_line === l.po_line)), ...fromGate] }))
   }
 
   const save = useMutation({

@@ -39,6 +39,25 @@ class OpenPurchaseLineTests(PurchaseFlowTests):
         self.assertIn(order["lines"][0]["id"], [r["po_line"] for r in rows])
         self.assertEqual(D(self._receipt(order, "50")["lines"][0]["received_qty"]), D("50"))
 
+    def test_open_line_may_leave_the_rate_to_the_receipt(self):
+        order = self._authorise(self._order(self.local, [(self.caustic, "0", "0")]))
+        self.assertEqual(order["status"], "A")
+        res = self.client.post(f"/api/purchase/orders/{self._order(self.local, [(self.caustic, '5', '0')])['id']}/authorise/")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("enter a rate", str(res.data))
+
+    def test_open_line_with_receipts_can_be_amended(self):
+        order = self._open_order()
+        self._ok(self.client.post(f"/api/purchase/receipts/{self._receipt(order, '400')['id']}/authorise/"))
+        self._ok(self.client.post(f"/api/purchase/orders/{order['id']}/amend/"))
+        line = {"id": order["lines"][0]["id"], "item": self.caustic.pk, "qty": "0", "rate": "3400"}
+        body = {k: order[k] for k in ("series", "date", "po_type", "party", "valid_upto")}
+        res = self.client.put(f"/api/purchase/orders/{order['id']}/", {**body, "lines": [line]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.put(f"/api/purchase/orders/{order['id']}/", {**body, "lines": [{**line, "qty": "100"}]}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("already received", str(res.data))
+
     def test_line_with_quantity_still_stops_over_receipt(self):
         order = self._authorise(self._order(self.local, [(self.caustic, "10", "3300")]))
         rows = self._ok(self.client.get("/api/purchase/orders/pending-lines/", {"party": self.local.pk}))

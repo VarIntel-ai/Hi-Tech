@@ -186,8 +186,9 @@ def authorise_order(order, *, user=None, request=None):
     for line in lines:
         if line.qty < 0:
             raise ValidationError(f"Line {line.line_no}: quantity can't be below zero (0 means an open order).")
-        if line.line_type != PurchaseOrderLine.LineType.FREE and line.rate <= 0:
-            raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost).")
+        # An open line (qty 0) may leave the rate to the receipt, as CMC's open orders do (High Tech PO 1 and 14).
+        if line.line_type != PurchaseOrderLine.LineType.FREE and line.rate <= 0 and not line.is_open_ended:
+            raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost). An open line (quantity 0) may leave it to the receipt.")
     if order.valid_upto and order.valid_upto < order.date:
         raise ValidationError({"valid_upto": "Valid-up-to date is before the order date."})
     from .buying import check_order_indents, refresh_order_indents

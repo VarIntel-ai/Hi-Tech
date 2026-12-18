@@ -419,3 +419,10 @@ class ReferenceRowTests(TestCase):
         r = self.client.post("/api/auth/login/", {"username": "ref_admin", "password": REFERENCE_PASSWORD},
                              content_type="application/json")
         self.assertEqual(r.status_code, 400)
+
+    def test_moves_check_who_is_in_the_organisations_roles(self):
+        """Role memberships name people too: one held by someone who doesn't move must be noticed (a platform admin
+        gets a reference row, anyone else makes the move refuse), not fail as a broken link at the end."""
+        from apps.core.moving import _translated_columns
+
+        self.assertEqual(_translated_columns()["auth_user_groups"]["user_id"][0], "user")

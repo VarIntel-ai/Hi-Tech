@@ -97,7 +97,8 @@ def _translated_columns():
     """{table: {column: 'contenttype' | 'permission' | 'user'}} for links that need translating or checking."""
     User = get_user_model()
     cols = {}
-    models = org_models() + [User.user_permissions.through, Group.permissions.through]
+    # Role memberships too: a role of the organisation may hold someone who doesn't move with it (a platform admin).
+    models = org_models() + [User.user_permissions.through, Group.permissions.through, User.groups.through]
     for model in models:
         for f in model._meta.concrete_fields:
             if f.is_relation and f.many_to_one:

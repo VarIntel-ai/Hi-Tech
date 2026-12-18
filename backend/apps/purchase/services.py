@@ -160,7 +160,6 @@ def _close_or_reopen(order):
         order.save(update_fields=["status", "updated_at"])
 
 
-@transaction.atomic
 def _check_order_value_limit(order, user):
     """A user with an Order Value Limit may only authorise orders up to it (legacy ORD_VALUE_N); 0 means no limit."""
     if user is None or user.is_superuser:
@@ -173,6 +172,7 @@ def _check_order_value_limit(order, user):
                               "Ask someone with a higher limit to authorise it.")
 
 
+@transaction.atomic
 def authorise_order(order, *, user=None, request=None):
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != PurchaseOrder.Status.DRAFT:
@@ -184,10 +184,11 @@ def authorise_order(order, *, user=None, request=None):
     if not lines:
         raise ValidationError("Add at least one item.")
     for line in lines:
-        if line.qty <= 0:
-            raise ValidationError(f"Line {line.line_no}: quantity must be more than zero.")
-        if line.line_type != PurchaseOrderLine.LineType.FREE and line.rate <= 0:
-            raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost).")
+        if line.qty < 0:
+            raise ValidationError(f"Line {line.line_no}: quantity can't be below zero (0 means an open order).")
+        # An open line (qty 0) may leave the rate to the receipt, as CMC's open orders do (High Tech PO 1 and 14).
+        if line.line_type != PurchaseOrderLine.LineType.FREE and line.rate <= 0 and not line.is_open_ended:
+            raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost). An open line (quantity 0) may leave it to the receipt.")
     if order.valid_upto and order.valid_upto < order.date:
         raise ValidationError({"valid_upto": "Valid-up-to date is before the order date."})
     from .buying import check_order_indents, refresh_order_indents

@@ -56,7 +56,7 @@ function NoteForm() {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { can } = useSession()
+  const { can, company } = useSession()
   // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
   const [params] = useSearchParams()
   const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null, vehicle_no: '', driver_name: '', transporter_name: '', packages: 0, packing_note: '', doc_through: '' })
@@ -233,7 +233,7 @@ function NoteForm() {
 
         {Boolean(form.against_invoice) && (
           <Card title="Bill lines corrected" icon={RiFileTextLine} bodyClassName="p-3"
-            description="Which line of the invoice each note line corrects. A wrong-bill or rejection note on a job work bill puts the parts back on the challans that bill line took them from.">
+            description={`Which line of the invoice each note line corrects. A wrong-bill${company?.rejection_note_reopens_challans === false ? '' : ' or rejection'} note on a job work bill puts the parts back on the challans that bill line took them from.`}>
             <Table dense>
               <thead><tr><Th>Note line</Th><Th>Item</Th><Th align="right">Qty</Th><Th>Against bill line</Th></tr></thead>
               <tbody>

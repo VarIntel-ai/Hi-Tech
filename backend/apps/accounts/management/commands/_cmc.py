@@ -140,7 +140,9 @@ class SalesNotes:
 
 def series_modes(folder):
     """SR_CODE -> SERIES.YMD (Y yearly, M monthly, D daily) from series.tsv; CMC's values if the file is missing."""
-    modes = {"S1": "M", "P4": "M", "B2": "M", "P3": "D", "JV": "D"}
+    # High Tech's SERIES.YMD (EM25): every series not listed here is yearly.
+    modes = {**dict.fromkeys(["G2", "JV", "MS", "P3", "PG", "PQ", "SA"], "D"),
+             **dict.fromkeys(["SS", "S0", "S1", "P1", "P2", "PV", "P4", "PA", "M3", "D4", "G3", "B1", "B2", "B5", "BS", "CI", "CV"], "M")}
     for sr, ymd, *_ in read(folder, "series.tsv", required=False):
         if text(ymd) in ("Y", "M", "D"):
             modes[sr] = text(ymd)

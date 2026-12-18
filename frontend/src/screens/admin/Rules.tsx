@@ -10,9 +10,9 @@ import { Button, Card, Checkbox, ErrorBanner, Notice, PageHeader } from '../../c
 /** The switches that change how this company works (the legacy company settings). Only rules the system
  *  enforces are listed here; each one says what it changes. */
 type Rules = Pick<Company, 'einvoice_enabled' | 'round_off_invoice' | 'allow_negative_stock' | 'f57_mandatory' | 'allow_over_order_invoice' | 'purchase_receipt_needs_po'
-  | 'gate_entry_required' | 'multi_po_receipt' | 'item_authorisation' | 'order_authorisation' | 'nrgp_default_reason' | 'receipt_store'>
+  | 'gate_entry_required' | 'multi_po_receipt' | 'item_authorisation' | 'order_authorisation' | 'nrgp_default_reason' | 'receipt_store' | 'rejection_note_reopens_challans'>
 const KEYS: (keyof Rules)[] = ['einvoice_enabled', 'round_off_invoice', 'allow_negative_stock', 'f57_mandatory', 'allow_over_order_invoice', 'purchase_receipt_needs_po',
-  'gate_entry_required', 'multi_po_receipt', 'item_authorisation', 'order_authorisation', 'nrgp_default_reason', 'receipt_store']
+  'gate_entry_required', 'multi_po_receipt', 'item_authorisation', 'order_authorisation', 'nrgp_default_reason', 'receipt_store', 'rejection_note_reopens_challans']
 
 function Rule({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -78,6 +78,8 @@ export function CompanyRules() {
         </Card>
         <Card title="Sales and invoices">
           {rule('einvoice_enabled', 'E-invoicing applies', 'B2B, SEZ and export invoices are queued for an IRN when posted.')}
+          {rule('rejection_note_reopens_challans', "Rejection credit notes put parts back on the customer's challans",
+            "On a job work bill, parts the customer rejects and returns show as pending again on the challans the bill took them from, so they can be reworked and billed or returned against them. Off: they only come into store, as in CMC. Notes already posted keep the choice they were posted under.")}
           {rule('round_off_invoice', 'Round invoice totals to the nearest rupee', 'The difference is shown as round off on the invoice.')}
           {rule('allow_negative_stock', 'Allow stock to go below zero',
             'When off, anything that takes stock out (invoices, store issues, despatch, production, cancelling a receipt) is refused if the store does not hold the quantity.')}

@@ -6,17 +6,25 @@ have order quantity 0.
 
 from decimal import Decimal as D
 
-from apps.purchase.models import PurchaseOrder, PurchaseOrderLine
+from apps.purchase.models import PurchaseOrder
 
 from .test_purchase import PurchaseFlowTests
 
 
 class OpenPurchaseLineTests(PurchaseFlowTests):
     def _open_order(self):
-        order = self._authorise(self._order(self.local, [(self.caustic, "10", "3300")]))
-        # The PO screen asks for a quantity; open lines come from CMC's orders (qty 0 there).
-        PurchaseOrderLine.objects.filter(pk=order["lines"][0]["id"]).update(qty=0)
-        return order
+        # Quantity 0 on the PO screen is an open line, as CMC's orders (O_QTY 0).
+        return self._authorise(self._order(self.local, [(self.caustic, "0", "3300")]))
+
+    def test_open_line_is_saved_and_authorised_from_the_screen(self):
+        order = self._open_order()
+        self.assertEqual(order["status"], "A")
+        self.assertEqual(D(order["lines"][0]["qty"]), 0)
+        res = self.client.post("/api/purchase/orders/", {
+            "series": self.po_series.pk, "date": "2026-10-01", "po_type": "P", "party": self.local.pk, "valid_upto": "2027-03-31",
+            "lines": [{"item": self.caustic.pk, "qty": "-1", "rate": "3300"}]}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("qty", str(res.data))
 
     def test_open_line_is_pending_and_takes_any_quantity(self):
         order = self._open_order()
@@ -30,6 +38,25 @@ class OpenPurchaseLineTests(PurchaseFlowTests):
         rows = self._ok(self.client.get("/api/purchase/orders/pending-lines/", {"party": self.local.pk}))
         self.assertIn(order["lines"][0]["id"], [r["po_line"] for r in rows])
         self.assertEqual(D(self._receipt(order, "50")["lines"][0]["received_qty"]), D("50"))
+
+    def test_open_line_may_leave_the_rate_to_the_receipt(self):
+        order = self._authorise(self._order(self.local, [(self.caustic, "0", "0")]))
+        self.assertEqual(order["status"], "A")
+        res = self.client.post(f"/api/purchase/orders/{self._order(self.local, [(self.caustic, '5', '0')])['id']}/authorise/")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("enter a rate", str(res.data))
+
+    def test_open_line_with_receipts_can_be_amended(self):
+        order = self._open_order()
+        self._ok(self.client.post(f"/api/purchase/receipts/{self._receipt(order, '400')['id']}/authorise/"))
+        self._ok(self.client.post(f"/api/purchase/orders/{order['id']}/amend/"))
+        line = {"id": order["lines"][0]["id"], "item": self.caustic.pk, "qty": "0", "rate": "3400"}
+        body = {k: order[k] for k in ("series", "date", "po_type", "party", "valid_upto")}
+        res = self.client.put(f"/api/purchase/orders/{order['id']}/", {**body, "lines": [line]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.put(f"/api/purchase/orders/{order['id']}/", {**body, "lines": [{**line, "qty": "100"}]}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("already received", str(res.data))
 
     def test_line_with_quantity_still_stops_over_receipt(self):
         order = self._authorise(self._order(self.local, [(self.caustic, "10", "3300")]))

@@ -67,6 +67,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
     receipt = JobWorkReceipt.objects.select_for_update().select_related("gate_entry").get(pk=receipt.pk)
     if receipt.status != JobWorkReceipt.Status.DRAFT:
         raise ValidationError("Only receipts awaiting authorisation can be authorised.")
+    receipt.series.check_approver(user)
     receipt.financial_year.check_date(receipt.date)
     if receipt.gate_entry.status == GateEntry.Status.CANCELLED:
         raise ValidationError("The gate entry has been cancelled.")

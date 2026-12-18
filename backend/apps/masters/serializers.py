@@ -259,7 +259,7 @@ class ItemSerializer(CompanyScopedSerializer):
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
-            "hsn", "hsn_code", "goods_hsn", "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
+            "hsn", "hsn_code", "goods_hsn", "drawing_no", "model_no", "mrp", "is_fixed_asset", "remarks", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
             "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "department", "department_code", "is_active",
             "approval_status", "approved_at", "units",
         ]
@@ -394,7 +394,7 @@ SUPPLIER_FIELDS = [
     "bank_ifsc", "approval_status", "approval_status_display", "registration_no", "approved_items", "yearly_audit",
     "approval_remarks", "approved_by_name", "approved_at", "documents",
     "tds_applicable", "tds_section", "tds_section_code", "tds_rate", "tds_deductee", "tds_default_rate",
-    "contact3_name", "contact3_phone", "contact3_email",
+    "contact3_name", "contact3_phone", "contact3_email", "supplier_type", "lead_days",
 ]
 
 
@@ -419,7 +419,8 @@ class PartySerializer(CompanyScopedSerializer):
             "id", "code", "name", "party_type", "party_type_display", "registration", "registration_display",
             "gstin", "pan", "address1", "address2", "city", "state", "state_name", "state_code", "pincode",
             "contact_person", "phone", "email", "vendor_code", "credit_days", "credit_limit", "is_active",
-            "ledger", "addresses", "district", "cin", "iec", "print_name", "pincode_warning", *SUPPLIER_FIELDS,
+            "ledger", "addresses", "district", "cin", "iec", "print_name", "pincode_warning",
+            "fax", "bank_micr", "gst_registered_on", *SUPPLIER_FIELDS,
         ]
         # Approval is changed only through the approve action, by someone with the right.
         read_only_fields = ["ledger", "approval_status", "registration_no", "approved_by", "approved_at", "approval_remarks"]

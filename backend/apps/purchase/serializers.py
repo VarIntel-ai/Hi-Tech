@@ -401,8 +401,8 @@ class BillLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseBillLine
         fields = ["id", "line_no", "mrn_line", "mrn_number", "mrn_date", "po_number", "po_date", "item", "item_code",
-                  "item_name", "description", "qty", "rate", "discount_pct", "account", "account_name", "typed_gst_rate",
-                  *LINE_COMPUTED]
+                  "item_name", "description", "gstr2_ref", "qty", "rate", "discount_pct", "account", "account_name",
+                  "typed_gst_rate", *LINE_COMPUTED]
         read_only_fields = ["id", "line_no", *LINE_COMPUTED]
         extra_kwargs = {"description": {"required": False}, "item": {"required": False}}
 

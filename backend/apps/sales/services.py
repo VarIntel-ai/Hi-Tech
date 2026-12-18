@@ -285,10 +285,14 @@ def recalculate(doc):
         if not line.description:
             line.description = line.item.name
         fill_boxes(line)
-        if isinstance(doc, SalesInvoice) and not line.customer_item_code:
-            entry = PartyItem.current(doc.party, line.item, doc.date)
-            if entry:
-                line.customer_item_code = entry.customer_item_code
+        if not line.customer_item_code:
+            source = getattr(line, "against_line", None)
+            if source is not None and source.customer_item_code:
+                line.customer_item_code = source.customer_item_code
+            else:
+                entry = PartyItem.current(doc.party, line.item, doc.date)
+                if entry:
+                    line.customer_item_code = entry.customer_item_code
         inputs.append(tax.LineIn(line.qty, line.rate, line.gst_rate, line.discount_pct, line.cess_rate))
 
     # CGST + SGST or IGST: the seller's state (the plant's, when it has its own GSTIN) against the place of supply.
@@ -308,7 +312,7 @@ def recalculate(doc):
     if lines:
         type(lines[0]).objects.bulk_update(
             lines, fields + ["hsn_code", "uqc", "gst_rate", "cess_rate", "description", "pack_qty", "packets"]
-            + (["customer_item_code"] if is_invoice else [])
+            + ["customer_item_code"]
         )
     for f in ("taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total"):
         setattr(doc, f, getattr(totals, f))
@@ -908,8 +912,8 @@ def reopen_order_line(line, *, user=None, request=None):
     return line
 
 
-ORDER_SNAPSHOT_FIELDS = ("date", "customer_po_no", "customer_po_date", "valid_from", "valid_upto", "remarks")
-ORDER_LINE_SNAPSHOT_FIELDS = ("qty", "rate", "discount_pct", "delivery_date", "pack_qty", "remarks")
+ORDER_SNAPSHOT_FIELDS = ("date", "customer_po_no", "customer_po_date", "is_job_work", "valid_from", "valid_upto", "remarks")
+ORDER_LINE_SNAPSHOT_FIELDS = ("qty", "rate", "discount_pct", "delivery_date", "customer_po_line", "pack_qty", "remarks")
 
 
 def _plain(value):

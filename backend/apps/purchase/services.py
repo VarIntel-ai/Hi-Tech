@@ -177,6 +177,7 @@ def authorise_order(order, *, user=None, request=None):
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValidationError("Only orders awaiting approval can be authorised.")
+    order.series.check_approver(user)
     if order.party.approval_status in (Party.Approval.REJECTED, Party.Approval.BLOCKED):
         raise ValidationError(f"{order.party.name} is {order.party.get_approval_status_display().lower()} as a supplier"
                               f"{': ' + order.party.approval_remarks if order.party.approval_remarks else ''}.")
@@ -380,6 +381,7 @@ def authorise_receipt(receipt, *, user=None, request=None):
     receipt = MaterialReceipt.objects.select_for_update().get(pk=receipt.pk)
     if receipt.status != MaterialReceipt.Status.DRAFT:
         raise ValidationError("Only receipts awaiting authorisation can be authorised.")
+    receipt.series.check_approver(user)
     receipt.financial_year.check_date(receipt.date)
     lines = list(receipt.lines.select_related("item", "location", "po_line__order", "returnable_issue_line__issue__out_location"))
     if not any(l.received_qty > 0 for l in lines):

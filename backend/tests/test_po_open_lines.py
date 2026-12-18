@@ -46,6 +46,25 @@ class OpenPurchaseLineTests(PurchaseFlowTests):
         self.assertEqual(res.status_code, 400)
         self.assertIn("enter a rate", str(res.data))
 
+    def test_bill_prices_an_open_line_without_a_rate_difference(self):
+        # High Tech PO 1: open line, no rate; the bill (P3 1, 3-Apr-2026) sets 205. Nothing to accept.
+        order = self._authorise(self._order(self.local, [(self.caustic, "0", "0")]))
+        receipt = self._receipt(order, "150")
+        receipt["lines"][0]["assessable_rate"] = "205"
+        self._ok(self.client.post(f"/api/purchase/receipts/{receipt['id']}/authorise/"))
+        body = {"series": self.pb_series.pk, "date": "2026-10-10", "party": self.local.pk, "bill_no": "2600050", "bill_date": "2026-10-06",
+                "lines": [{"mrn_line": receipt["lines"][0]["id"], "qty": "150", "rate": "205"}]}
+        bill = self._ok(self.client.post("/api/purchase/bills/", body, format="json"), 201)
+        self.assertEqual(bill["rate_differences"], [])
+        self._ok(self.client.post(f"/api/purchase/bills/{bill['id']}/post/"))
+        # A rated order line still asks for the tick.
+        order = self._authorise(self._order(self.local, [(self.caustic, "0", "200")]))
+        receipt = self._receipt(order, "10")
+        self._ok(self.client.post(f"/api/purchase/receipts/{receipt['id']}/authorise/"))
+        body.update(bill_no="2600051", lines=[{"mrn_line": receipt["lines"][0]["id"], "qty": "10", "rate": "205"}])
+        bill = self._ok(self.client.post("/api/purchase/bills/", body, format="json"), 201)
+        self.assertEqual(len(bill["rate_differences"]), 1)
+
     def test_open_line_with_receipts_can_be_amended(self):
         order = self._open_order()
         self._ok(self.client.post(f"/api/purchase/receipts/{self._receipt(order, '400')['id']}/authorise/"))

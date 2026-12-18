@@ -59,6 +59,17 @@ class DataSafetyTests(test_despatch.DespatchFlowTests):
         self.assertEqual(Hsn.objects.get(pk=hsn.pk).rates.count(), len(old) + 1)
         self.assertTrue(hsn.rates.filter(pk=first_id).exists())
 
+    def test_cancelled_document_does_not_freeze_the_gst_rate(self):
+        res = self._ok(self._manual_invoice(self.other, "10"))
+        hsn = self.bracket.hsn
+        old = list(hsn.rates.values("effective_from", "gst_rate", "cess_rate"))
+        url = f"/api/masters/hsn/{hsn.pk}/"
+        body = {"code": hsn.code, "description": hsn.description, "rates": old + [{"effective_from": "2026-12-01", "gst_rate": "5", "cess_rate": "0"}]}
+        self.assertEqual(self.client.put(url, body, format="json").status_code, 400)
+        self._ok(self.client.post(f"/api/sales/invoices/{res['id']}/cancel/", {"reason": "posted at the old rate"}, format="json"))
+        self._ok(self.client.put(url, body, format="json"))
+        self.assertTrue(hsn.rates.filter(effective_from="2026-12-01", gst_rate=5).exists())
+
     def test_party_ledger_follows_type(self):
         party = self.customer
         self.assertEqual(party.ledger.group.name, "Sundry Debtors")

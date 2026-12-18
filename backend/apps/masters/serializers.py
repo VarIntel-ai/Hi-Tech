@@ -125,18 +125,20 @@ class HsnSerializer(CompanyScopedSerializer):
 
 
 def hsn_used_until(hsn):
-    """Latest date of a posted (or later cancelled) sales or purchase document with an item of this HSN."""
+    """Latest date of a posted sales or purchase document with an item of this HSN. Cancelled ones don't count: each
+    line keeps its own rate, and cancelling a bill posted at an out-of-date rate is how it is put right (High Tech
+    P3 28-Apr-2026 at 18% before HSN 2807/2808 got their 5% from 22-Sep-2025)."""
     from django.db.models import Max
 
     from apps.purchase.models import BillStatus, PurchaseBillLine, PurchaseReturnLine
     from apps.sales.models import DocStatus, SalesInvoiceLine, SalesNoteLine
 
     dates = [
-        SalesInvoiceLine.objects.filter(item__hsn=hsn).exclude(invoice__status=DocStatus.DRAFT).aggregate(d=Max("invoice__date"))["d"],
-        SalesNoteLine.objects.filter(item__hsn=hsn).exclude(note__status=DocStatus.DRAFT).aggregate(d=Max("note__date"))["d"],
-        PurchaseReturnLine.objects.filter(item__hsn=hsn).exclude(ret__status=BillStatus.DRAFT).aggregate(d=Max("ret__date"))["d"],
+        SalesInvoiceLine.objects.filter(item__hsn=hsn).filter(invoice__status=DocStatus.POSTED).aggregate(d=Max("invoice__date"))["d"],
+        SalesNoteLine.objects.filter(item__hsn=hsn).filter(note__status=DocStatus.POSTED).aggregate(d=Max("note__date"))["d"],
+        PurchaseReturnLine.objects.filter(item__hsn=hsn).filter(ret__status=BillStatus.POSTED).aggregate(d=Max("ret__date"))["d"],
     ]
-    bills = PurchaseBillLine.objects.filter(item__hsn=hsn).exclude(bill__status=BillStatus.DRAFT)
+    bills = PurchaseBillLine.objects.filter(item__hsn=hsn, bill__status=BillStatus.POSTED)
     agg = bills.aggregate(a=Max("bill__date"), b=Max("bill__bill_date"))
     dates += [agg["a"], agg["b"]]
     dates = [d for d in dates if d]

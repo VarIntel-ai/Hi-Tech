@@ -346,3 +346,40 @@ class ConsoleReservationTests(TestCase):
             r = self.post("delta", ["erp.gamma.com"])
         self.assertEqual(r.status_code, 400)
         self.assertIn("Gamma", str(r.json()))
+
+
+@override_settings(PLATFORM_ACTIONS_INLINE=True)
+@mock.patch.dict("os.environ", ENV)
+class ConsoleLicenceTests(TestCase):
+    """A client's lapsed subscription never locks Varintel out of the console (where it is renewed)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+        cls.varintel = get_user_model().objects.create_superuser("varintel", "", PW)
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        forget_cache()
+
+    def test_platform_admin_signs_in_and_renews_a_read_only_client(self):
+        from datetime import date
+
+        first = Organisation.objects.order_by("pk").first()
+        with use_org(first):
+            limits = PlatformLimits.objects.first() or PlatformLimits()
+            limits.valid_until, limits.grace_until = date(2020, 1, 1), date(2020, 2, 1)
+            limits.save()
+        r = self.client.post("/api/platform/auth/login/", {"username": "varintel", "password": PW},
+                             content_type="application/json", HTTP_HOST="platform.localhost")
+        self.assertEqual(r.status_code, 200, r.content)
+        token = r.json()["token"]
+        r = self.client.put(f"/api/platform/organisations/{first.pk}/plan/", {"valid_until": "2030-01-01",
+                                                                             "grace_until": "2030-02-01"},
+                            content_type="application/json", HTTP_HOST="platform.localhost",
+                            HTTP_AUTHORIZATION=f"Token {token}")
+        self.assertEqual(r.status_code, 200, r.content)
+        # the client itself is still held to its subscription (now renewed: open again)
+        self.assertEqual(r.json()["valid_until"], "2030-01-01")

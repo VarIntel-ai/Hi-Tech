@@ -507,6 +507,36 @@ def rate_differences(bill):
     return rows
 
 
+def receipt_balance(mrn, bill=None):
+    """What is still to bill on a receipt line: accepted, less billed on other bills, less returned before billing."""
+    return mrn.accepted_qty - mrn.billed_qty(exclude_bill=bill) - mrn.returned_qty(unbilled_only=True)
+
+
+def over_receipt(bill):
+    """Bill lines for more than is left to bill on their receipt line. Only passed with the override (stock is not
+    touched: it stays at what was received). CMC never checked this: 9 of High Tech's 910 bill lines went over."""
+    rows = []
+    if not bill.pk:
+        return rows
+    for line in bill.lines.select_related("mrn_line__receipt", "item"):
+        if line.mrn_line_id is None:
+            continue
+        balance = receipt_balance(line.mrn_line, bill)
+        if line.qty > balance:
+            rows.append({"line_no": line.line_no, "item_code": line.item.code, "receipt": line.mrn_line.receipt.number,
+                         "balance": str(balance), "billed": str(line.qty), "excess": str(line.qty - balance)})
+    return rows
+
+
+def check_over_receipt_override(ok, reason, user):
+    if not ok:
+        return
+    if not (reason or "").strip():
+        raise ValidationError({"over_receipt_reason": "Say why the bill is for more than was received."})
+    if user is not None and not user.has_perm("purchase.bill_over_receipt"):
+        raise ValidationError({"over_receipt_ok": "You don't have the right to bill more than was received."})
+
+
 def duplicate_bill(bill, fy):
     return (
         PurchaseBill.objects.filter(company=bill.company, party=bill.party, financial_year=fy, bill_no__iexact=bill.bill_no.strip())
@@ -619,9 +649,11 @@ def post_bill(bill, *, user=None, request=None):
             raise ValidationError(f"Line {line.line_no}: pick an authorised receipt of this supplier.")
         if mrn.item_id != line.item_id:
             raise ValidationError(f"Line {line.line_no}: item differs from the receipt.")
-        balance = mrn.accepted_qty - mrn.billed_qty(exclude_bill=bill) - mrn.returned_qty(unbilled_only=True)
-        if line.qty > balance:
-            raise ValidationError(f"Line {line.line_no}: quantity is more than the unbilled balance {balance} on {mrn.receipt}.")
+        balance = receipt_balance(mrn, bill)
+        if line.qty > balance and not bill.over_receipt_ok:
+            raise ValidationError(f"Line {line.line_no}: quantity is more than the unbilled balance {balance} on {mrn.receipt}. "
+                                  "Tick 'Bill more than received' and give the reason to pass it.")
+    check_over_receipt_override(bill.over_receipt_ok and bool(over_receipt(bill)), bill.over_receipt_reason, user)
     recalculate_bill(bill)
     # Read the lines again: recalculating has just set their taxable value and GST.
     lines = list(bill.lines.select_related("item", "account__group"))
@@ -664,7 +696,11 @@ def post_bill(bill, *, user=None, request=None):
     bill.posted_by = user
     bill.posted_at = timezone.now()
     bill.save()
-    audit.record("POST", bill, user=user, request=request, changes={"number": bill.number, "total": str(bill.grand_total)})
+    changes = {"number": bill.number, "total": str(bill.grand_total)}
+    excess = over_receipt(bill)
+    if excess:
+        changes["over_receipt"] = {"reason": bill.over_receipt_reason, "lines": excess}
+    audit.record("POST", bill, user=user, request=request, changes=changes)
     return bill
 
 

@@ -40,6 +40,8 @@ const BILL_COLUMNS: GridColumn<PurchaseBill>[] = [
   { key: 'net', label: 'Net payable', width: 120, align: 'right', filter: 'number', text: (r) => r.net_payable,
     cell: (r) => <span className="font-medium text-text-strong-950">{money(r.net_payable)}</span> },
   { key: 'status', label: 'Status', width: 120, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+  { key: 'over_receipt', label: 'Over receipt', width: 110, filter: { options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] },
+    text: (r) => (r.over_receipt_ok ? 'Yes' : 'No'), cell: (r) => (r.over_receipt_ok ? <span className="text-warning-base" title={r.over_receipt_reason}>Yes</span> : '') },
 ]
 
 export function PurchaseBillList() {
@@ -89,7 +91,7 @@ const blank = (): Form => ({
   date: today(), bill_no: '', bill_date: today(), rrgr_no: '', rrgr_date: null, transporter: '', vehicle_no: '', eway_bill_no: '',
   bill_type: 'M', non_gst: false, purchase_account: null, tds_section: null,
   itc_eligible: true, packing_forwarding: '0', freight: '0', insurance: '0', other_add: '0', other_less: '0', tcs_amount: '0',
-  round_off: '0', tds_rate: '0', tds_basic: '0', rate_difference_ok: false, remarks: '', lines: [],
+  round_off: '0', tds_rate: '0', tds_basic: '0', rate_difference_ok: false, over_receipt_ok: false, over_receipt_reason: '', remarks: '', lines: [],
 })
 
 function toPayload(form: Form) {
@@ -218,6 +220,7 @@ export function PurchaseBillEditor() {
   const t = editable && calc.data ? calc.data : b
   const kind = calc.data?.supply_kind ?? b?.supply_kind
   const diffs = b?.rate_differences ?? []
+  const excess = b?.over_receipt ?? []
   const money0 = (k: (typeof CHARGES)[number], label: string, hint?: string) => (
     <Field label={label} hint={hint} error={fieldError(err, k)}>
       <TextInput type="number" step="any" align="right" value={form[k]} onChange={(v) => set({ [k]: v } as Partial<Form>)} />
@@ -250,6 +253,13 @@ export function PurchaseBillEditor() {
           <b>Rate differs from the purchase order:</b>{' '}
           {diffs.map((d) => `line ${d.line_no} ${d.item_code}: bill ${money(d.bill_rate)} vs order ${money(d.po_rate)}`).join('; ')}.
           {' '}Tick “Rate difference accepted” below to post anyway.
+        </Notice>
+      )}
+      {excess.length > 0 && (
+        <Notice tone="warning">
+          <b>Billed more than was received:</b>{' '}
+          {excess.map((x) => `line ${x.line_no} ${x.item_code}: ${qty(x.billed)} billed, ${qty(x.balance)} left on ${x.receipt} (${qty(x.excess)} over)`).join('; ')}.
+          {' '}Stock stays at what was received.{b?.over_receipt_reason ? ` Reason: ${b.over_receipt_reason}` : ''}
         </Notice>
       )}
 
@@ -393,6 +403,16 @@ export function PurchaseBillEditor() {
                 {money0('tds_basic', 'TDS on amount', 'Blank or 0 = taxable value')}
                 {money0('round_off', 'Round off', 'Under ₹1, + or −')}
                 <Checkbox label="Rate difference accepted" checked={Boolean(form.rate_difference_ok)} onChange={(v) => set({ rate_difference_ok: v })} className="self-end pb-2" />
+                {material && (can('purchase.bill_over_receipt') || form.over_receipt_ok) && (
+                  <Checkbox label="Bill more than received" checked={Boolean(form.over_receipt_ok)} className="self-end pb-2"
+                    onChange={(v) => set(v ? { over_receipt_ok: true } : { over_receipt_ok: false, over_receipt_reason: '' })} />
+                )}
+                {form.over_receipt_ok && (
+                  <Field label="Why more than received" error={fieldError(err, 'over_receipt_reason') || fieldError(err, 'over_receipt_ok')} wide>
+                    <TextInput value={form.over_receipt_reason ?? ''} maxLength={200} placeholder="e.g. supplier billed by weight; short receipt to be taken up"
+                      onChange={(v) => set({ over_receipt_reason: v })} />
+                  </Field>
+                )}
               </FormGrid>
             </Card>
             {b && b.voucher_lines.length > 0 && (

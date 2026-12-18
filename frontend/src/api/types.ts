@@ -1256,6 +1256,10 @@ export interface PurchaseBill {
   net_payable: Decimal
   rate_difference_ok: boolean
   rate_differences: { line_no: number; item_code: string; bill_rate: Decimal; po_rate: Decimal }[]
+  /** Billing more than was received on a receipt line, passed by someone with the right, with a reason */
+  over_receipt_ok: boolean
+  over_receipt_reason: string
+  over_receipt: { line_no: number; item_code: string; receipt: string; balance: Decimal; billed: Decimal; excess: Decimal }[]
   due_date: string | null
   remarks: string
   taxable_value: Decimal

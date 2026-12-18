@@ -71,8 +71,9 @@ class OrderLineSerializer(serializers.ModelSerializer):
         return str(obj.received_qty()) if obj.pk else "0"
 
     def validate(self, attrs):
-        if attrs.get("qty") is not None and attrs["qty"] <= 0:
-            raise serializers.ValidationError({"qty": "Quantity must be more than zero."})
+        # 0 is an open order line (legacy PODATA.O_QTY 0): received against with no limit until the order is closed.
+        if attrs.get("qty") is not None and attrs["qty"] < 0:
+            raise serializers.ValidationError({"qty": "Quantity can't be below zero (0 means an open order, no limit)."})
         if attrs.get("discount_pct") is not None and not (0 <= attrs["discount_pct"] <= 100):
             raise serializers.ValidationError({"discount_pct": "Discount must be between 0 and 100 percent."})
         return attrs

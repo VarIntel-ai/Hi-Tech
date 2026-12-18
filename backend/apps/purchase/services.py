@@ -160,7 +160,6 @@ def _close_or_reopen(order):
         order.save(update_fields=["status", "updated_at"])
 
 
-@transaction.atomic
 def _check_order_value_limit(order, user):
     """A user with an Order Value Limit may only authorise orders up to it (legacy ORD_VALUE_N); 0 means no limit."""
     if user is None or user.is_superuser:
@@ -173,6 +172,7 @@ def _check_order_value_limit(order, user):
                               "Ask someone with a higher limit to authorise it.")
 
 
+@transaction.atomic
 def authorise_order(order, *, user=None, request=None):
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != PurchaseOrder.Status.DRAFT:
@@ -184,8 +184,8 @@ def authorise_order(order, *, user=None, request=None):
     if not lines:
         raise ValidationError("Add at least one item.")
     for line in lines:
-        if line.qty <= 0:
-            raise ValidationError(f"Line {line.line_no}: quantity must be more than zero.")
+        if line.qty < 0:
+            raise ValidationError(f"Line {line.line_no}: quantity can't be below zero (0 means an open order).")
         if line.line_type != PurchaseOrderLine.LineType.FREE and line.rate <= 0:
             raise ValidationError(f"Line {line.line_no}: enter a rate (or mark the line free of cost).")
     if order.valid_upto and order.valid_upto < order.date:

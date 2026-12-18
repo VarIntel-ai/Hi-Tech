@@ -358,6 +358,10 @@ class PurchaseBill(Amounts):
     rate_difference_ok = models.BooleanField(
         default=False, help_text="Accept bill rates higher than the purchase order rates"
     )
+    over_receipt_ok = models.BooleanField(
+        default=False, help_text="Accept billing more than was received on a receipt line (stock stays at the receipt)"
+    )
+    over_receipt_reason = models.CharField(max_length=200, blank=True, help_text="Why the bill is for more than was received")
     due_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=300, blank=True)
     voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
@@ -376,7 +380,10 @@ class PurchaseBill(Amounts):
                 fields=["company", "financial_year", "number"], condition=~Q(number=""), name="uniq_purchase_bill_number"
             )
         ]
-        permissions = [("post_purchasebill", "Can post purchase bill"), ("cancel_purchasebill", "Can cancel purchase bill")]
+        permissions = [
+            ("post_purchasebill", "Can post purchase bill"), ("cancel_purchasebill", "Can cancel purchase bill"),
+            ("bill_over_receipt", "Can bill more than was received"),
+        ]
 
     def __str__(self):
         return f"Purchase bill {self.number or '(draft #%s)' % self.pk} / {self.bill_no}"

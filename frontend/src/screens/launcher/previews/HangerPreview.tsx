@@ -310,6 +310,7 @@ function LineView({ rules, loader, shiftName }: { rules: LineRules; loader: stri
         <div className="hw-line">
           <div className="hw-rail" aria-hidden>
             <span className="hw-hoist" style={{ '--pos': hoist.pos } as CSSProperties} />
+            <span className="hw-cable" style={{ '--pos': hoist.pos, '--lift': hoist.lift } as CSSProperties} />
             {/* The lot on the hoist, full size: it rises out of the tank, travels, and is lowered into the next one. */}
             {hoist.carrying && (
               <span className="hw-carry" style={{ '--pos': hoist.pos, '--lift': hoist.lift } as CSSProperties}>

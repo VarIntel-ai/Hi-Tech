@@ -99,10 +99,28 @@ class NumberSeriesSerializer(CompanyScopedSerializer):
             "id", "financial_year", "financial_year_name", "doc_type", "doc_type_display", "code", "name",
             "prefix", "next_number", "padding", "is_default", "is_active", "gstin", "no_back_date", "reset_period",
             "reset_period_display", "preview", "book_ledger", "book_ledger_name", "entry_mode",
+            "default_location", "default_rack", "default_department", "approver", "approver_name",
         ]
 
     reset_period_display = serializers.CharField(source="get_reset_period_display", read_only=True)
     book_ledger_name = serializers.CharField(source="book_ledger.name", read_only=True, default="")
+    approver_name = serializers.SerializerMethodField()
+
+    def get_approver_name(self, obj):
+        user = obj.approver
+        return (user.get_full_name() or user.get_username()) if user else ""
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        company = self.context.get("company") or getattr(self.instance, "company", None)
+        for f in ("default_location", "default_rack", "default_department"):
+            value = attrs.get(f)
+            if value is not None and company is not None and value.company_id != company.pk:
+                raise serializers.ValidationError({f: "This belongs to another unit."})
+        rack, loc = attrs.get("default_rack"), attrs.get("default_location")
+        if rack is not None and loc is not None and rack.location_id != loc.pk:
+            raise serializers.ValidationError({"default_rack": "This rack is in another store."})
+        return attrs
 
     def validate_book_ledger(self, value):
         company = self.context.get("company")

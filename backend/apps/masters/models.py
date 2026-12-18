@@ -303,6 +303,11 @@ class Item(CompanyModel):
     uom = models.ForeignKey(Uom, on_delete=models.PROTECT)
     hsn = models.ForeignKey(Hsn, on_delete=models.PROTECT)
     drawing_no = models.CharField(max_length=60, blank=True)
+    model_no = models.CharField("Model", max_length=60, blank=True)
+    mrp = models.DecimalField("MRP", max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(0)],
+                              help_text="Maximum retail price; 0 = not set")
+    is_fixed_asset = models.BooleanField(default=False, help_text="The item is a fixed asset (machine, tool, furniture)")
+    remarks = models.CharField(max_length=200, blank=True)
     # A customer's part billed for job work carries a service SAC (998898); its e-way bill needs the part's own goods
     # HSN. Set once here, every e-way bill starts with it (and it can still be changed on the e-way bill).
     goods_hsn = models.CharField(max_length=8, blank=True, help_text="Goods HSN of the part itself, for e-way bills of job work")
@@ -442,9 +447,23 @@ class Party(CompanyModel):
     category = models.ForeignKey(PartyCategory, null=True, blank=True, on_delete=models.PROTECT, related_name="parties")
     organisation_type = models.CharField(max_length=4, choices=OrganisationType.choices, blank=True)
     organisation_other = models.CharField(max_length=60, blank=True)
+    class SupplierType(models.TextChoices):
+        MANUFACTURER = "MFR", "Manufacturer"
+        TRADER = "TRD", "Trader"
+        DEALER1 = "D1", "1st stage dealer"
+        DEALER2 = "D2", "2nd stage dealer"
+        SERVICE = "SRV", "Service provider"
+        CONSIGNEE = "CNS", "Consignee"
+        OTHER = "OTH", "Others"
+
+    supplier_type = models.CharField(max_length=3, choices=SupplierType.choices, blank=True,
+                                     help_text="What the supplier is: manufacturer, trader, dealer, service provider")
+    lead_days = models.PositiveSmallIntegerField(default=0, help_text="Supplier's usual delivery time in days; 0 = not set")
+    gst_registered_on = models.DateField("GST registration date", null=True, blank=True)
     msme = models.CharField(max_length=6, choices=Msme.choices, blank=True, help_text="MSME suppliers must be paid within 45 days")
     udyam_no = models.CharField(max_length=19, blank=True, help_text="Udyam registration number, e.g. UDYAM-HR-05-0012345")
     landline = models.CharField(max_length=20, blank=True)
+    fax = models.CharField("Fax / other phone", max_length=30, blank=True)
     website = models.CharField(max_length=100, blank=True)
     contact_designation = models.CharField(max_length=60, blank=True)
     contact2_name = models.CharField(max_length=100, blank=True)
@@ -471,6 +490,7 @@ class Party(CompanyModel):
     bank_name = models.CharField(max_length=100, blank=True)
     bank_branch = models.CharField(max_length=100, blank=True)
     bank_ifsc = models.CharField(max_length=11, blank=True, validators=[validate_ifsc])
+    bank_micr = models.CharField("MICR", max_length=9, blank=True, help_text="Bank MICR code (9 digits)")
     # TDS profile (legacy ACMAS.TDS_YN / SEC_CODE / TDS_RATE / DED_CODE / TDS_AC): defaults the TDS on this supplier's bills.
     tds_applicable = models.BooleanField(default=False, help_text="Deduct TDS on this supplier's bills")
     tds_section = models.ForeignKey("accounts.TdsSection", null=True, blank=True, on_delete=models.PROTECT, related_name="+")

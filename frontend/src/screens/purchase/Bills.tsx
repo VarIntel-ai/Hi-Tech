@@ -100,7 +100,7 @@ function toPayload(form: Form) {
   return {
     ...rest, ...charges,
     lines: lines.map((l) => ({
-      mrn_line: l.mrn_line, item: l.item, description: l.description, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0',
+      mrn_line: l.mrn_line, item: l.item, description: l.description, gstr2_ref: l.gstr2_ref ?? '', qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0',
       account: l.account || null, typed_gst_rate: rest.bill_type !== 'M' && l.typed_gst_rate !== '' && l.typed_gst_rate != null ? l.typed_gst_rate : null,
     })),
   }
@@ -354,7 +354,11 @@ export function PurchaseBillEditor() {
                     <Td>{editable && !material
                       ? <Lookup<Item> endpoint="/masters/items/" value={l.item ?? null} size="xsmall" display={(it) => `${it.code} - ${it.name}`}
                           onChange={(iid, it) => setLine(i, { item: iid, item_code: it?.code, item_name: it?.name })} aria-label={`Item for line ${i + 1}`} />
-                      : <><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></>}</Td>
+                      : <><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></>}
+                      {editable
+                        ? <TextInput size="xsmall" className="mt-1 w-44" maxLength={40} placeholder="GSTR-2A/2B ref." aria-label={`GSTR-2A/2B reference for line ${i + 1}`}
+                            value={l.gstr2_ref ?? ''} onChange={(v) => setLine(i, { gstr2_ref: v })} />
+                        : l.gstr2_ref && <div className="text-paragraph-xs text-text-sub-600">GSTR-2A/2B: {l.gstr2_ref}</div>}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Quantity for line ${i + 1}`} value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : qty(l.qty)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-28" type="number" step="any" aria-label={`Rate for line ${i + 1}`} value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-16" type="number" step="any" aria-label={`Discount for line ${i + 1}`} value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct) || ''}</Td>

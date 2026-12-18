@@ -266,7 +266,9 @@ class JobWorkReceiptViewSet(CompanyScopedViewSet):
         """Legacy rule for every company: a receipt where every item arrived in full (received = challan qty) is
         authorised as it is saved; only short receipts wait for someone to authorise them."""
         lines = list(receipt.lines.all())
-        if receipt.status == JobWorkReceipt.Status.DRAFT and lines and all(l.received_qty == l.challan_qty > 0 for l in lines):
+        # A series that names its approver leaves the receipt for that person (CMC SERIES.USER_CODE_APR).
+        if (receipt.status == JobWorkReceipt.Status.DRAFT and lines and all(l.received_qty == l.challan_qty > 0 for l in lines)
+                and receipt.series.may_authorise(self.request.user)):
             services.authorise_receipt(receipt, user=self.request.user, request=self.request)
             receipt.refresh_from_db()
 

@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet, LastDocThroughMixin
 from apps.core.context import get_companies, get_company
-from apps.core.grid import CHOICE, DATE, NUMBER, Col, auto_col
+from apps.core.grid import BOOL, CHOICE, DATE, NUMBER, Col, auto_col
 from apps.core.models import State
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party, PartyAddress, PartyItem
@@ -60,7 +60,7 @@ class NoteFilter(DocumentFilter):
 class OrderFilter(DocumentFilter):
     class Meta:
         model = CustomerOrder
-        fields = ["status", "party", "series", "approval_status"]
+        fields = ["status", "party", "series", "approval_status", "is_job_work"]
 
 
 # The invoice and note lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
@@ -110,7 +110,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     grid_columns = {
         "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
         "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
-        "approval": Col("approval_status", CHOICE),
+        "approval": Col("approval_status", CHOICE), "job_work": Col("is_job_work", BOOL),
     }
 
     def perform_create(self, serializer):
@@ -127,6 +127,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         order = self.get_object()
         if order.approval_status != "P":
             raise ValidationError("This order is already authorised.")
+        order.series.check_approver(request.user)
         order.approval_status, order.authorised_by, order.authorised_at = "A", request.user, timezone.now()
         order.save(update_fields=["approval_status", "authorised_by", "authorised_at", "updated_at"])
         audit.record("AUTHORISE", order, request=request, changes={"authorised": True, "screen": "Customer order authorisation"})

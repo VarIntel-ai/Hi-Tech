@@ -22,6 +22,11 @@ const ORG_TYPES = [
   { value: 'PUB', label: 'Public Ltd.' }, { value: 'PVT', label: 'Pvt. Ltd.' }, { value: 'PART', label: 'Partnership' },
   { value: 'LLP', label: 'LLP' }, { value: 'PROP', label: 'Proprietorship' }, { value: 'OTH', label: 'Other' },
 ]
+const SUPPLIER_TYPES = [
+  { value: 'MFR', label: 'Manufacturer' }, { value: 'TRD', label: 'Trader' }, { value: 'D1', label: '1st stage dealer' },
+  { value: 'D2', label: '2nd stage dealer' }, { value: 'SRV', label: 'Service provider' }, { value: 'CNS', label: 'Consignee' },
+  { value: 'OTH', label: 'Others' },
+]
 const MSME = [{ value: 'MICRO', label: 'Micro' }, { value: 'SMALL', label: 'Small' }, { value: 'MEDIUM', label: 'Medium' }]
 const REGISTRATION = [
   { value: 'REG', label: 'Registered (regular)' }, { value: 'COM', label: 'Composition' }, { value: 'URP', label: 'Unregistered' },
@@ -133,6 +138,7 @@ const blank = (): Form => ({
   bank_account_name: '', bank_account_no: '', bank_name: '', bank_branch: '', bank_ifsc: '', supplier_group: null, category: null,
   tds_applicable: false, tds_section: null, tds_rate: null, tds_deductee: '',
   print_name: '', district: '', cin: '', iec: '', contact3_name: '', contact3_phone: '', contact3_email: '',
+  supplier_type: '', lead_days: 0, fax: '', bank_micr: '', gst_registered_on: null,
 })
 
 const DEDUCTEE = [{ value: 'C', label: 'Company' }, { value: 'N', label: 'Individual / firm / other' }]
@@ -223,6 +229,8 @@ export function SupplierEditor() {
             <Field label="Type"><Select value={form.party_type ?? 'S'} options={[{ value: 'S', label: 'Supplier' }, { value: 'B', label: 'Customer and supplier' }]} onChange={(v) => set({ party_type: v as 'S' | 'B' })} /></Field>
             <Field label="Supplier group" error={f('supplier_group')}><Select value={form.supplier_group ?? ''} placeholder="Choose" options={lists.groups} onChange={(v) => set({ supplier_group: v ? Number(v) : null })} /></Field>
             <Field label="Category" error={f('category')}><Select value={form.category ?? ''} placeholder="Choose" options={lists.categories} onChange={(v) => set({ category: v ? Number(v) : null })} /></Field>
+            <Field label="Supplier type" error={f('supplier_type')}><Select value={form.supplier_type ?? ''} placeholder="Choose" options={SUPPLIER_TYPES} onChange={(v) => set({ supplier_type: v as Party['supplier_type'] })} /></Field>
+            <Field label="Lead time (days)" error={f('lead_days')} hint="Usual delivery time; 0 = not set"><TextInput type="number" value={String(form.lead_days ?? 0)} onChange={(v) => set({ lead_days: Number(v) || 0 })} /></Field>
             <Field label="Type of organisation"><Select value={form.organisation_type ?? ''} placeholder="Choose" options={ORG_TYPES} onChange={(v) => set({ organisation_type: v as Party['organisation_type'] })} /></Field>
             {form.organisation_type === 'OTH' && <Field label="Other (say what)" error={f('organisation_other')}><TextInput value={form.organisation_other} maxLength={60} onChange={(v) => set({ organisation_other: v })} /></Field>}
             <Field label="GST registration" error={f('registration')}><Select value={form.registration ?? 'REG'} options={REGISTRATION} onChange={(v) => set({ registration: v as Party['registration'] })} /></Field>
@@ -230,6 +238,7 @@ export function SupplierEditor() {
             <Field label="PAN" error={f('pan')}><TextInput value={form.pan} maxLength={10} onChange={(v) => set({ pan: v.toUpperCase() })} /></Field>
             <Field label="CIN" error={f('cin')} hint="Corporate identity number (companies)"><TextInput value={form.cin} maxLength={21} onChange={(v) => set({ cin: v.toUpperCase() })} /></Field>
             <Field label="IEC" error={f('iec')} hint="Import export code"><TextInput value={form.iec} maxLength={10} onChange={(v) => set({ iec: v.toUpperCase() })} /></Field>
+            <Field label="GST registration date" error={f('gst_registered_on')}><TextInput type="date" value={form.gst_registered_on ?? ''} onChange={(v) => set({ gst_registered_on: v || null })} /></Field>
             <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
             {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
             <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days} onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
@@ -250,6 +259,7 @@ export function SupplierEditor() {
               <Field label="State" required error={f('state')}><Select value={form.state ?? ''} placeholder="Choose" options={stateOptions} onChange={(v) => set({ state: v ? Number(v) : null })} /></Field>
               <PincodeWarning pincode={form.pincode} state={form.state} />
               <Field label="Landline"><TextInput value={form.landline} maxLength={20} onChange={(v) => set({ landline: v })} /></Field>
+              <Field label="Fax / other phone" error={f('fax')}><TextInput value={form.fax} maxLength={30} onChange={(v) => set({ fax: v })} /></Field>
             </FormGrid>
           </Card>
           <Card title="Factory address" icon={RiMapPinLine} description="Leave blank when it is the same as the billing address">
@@ -299,6 +309,7 @@ export function SupplierEditor() {
               <Field label="Account name" wide><TextInput value={form.bank_account_name} maxLength={100} onChange={(v) => set({ bank_account_name: v })} /></Field>
               <Field label="Account no." error={f('bank_account_no')}><TextInput value={form.bank_account_no} maxLength={20} onChange={(v) => set({ bank_account_no: v.replace(/\s/g, '') })} /></Field>
               <Field label="IFSC" error={f('bank_ifsc')}><TextInput value={form.bank_ifsc} maxLength={11} onChange={(v) => set({ bank_ifsc: v.toUpperCase() })} /></Field>
+              <Field label="MICR" error={f('bank_micr')} hint="9 digits"><TextInput value={form.bank_micr} maxLength={9} onChange={(v) => set({ bank_micr: v.replace(/\D/g, '') })} /></Field>
               <Field label="Bank name"><TextInput value={form.bank_name} maxLength={100} onChange={(v) => set({ bank_name: v })} /></Field>
               <Field label="Branch"><TextInput value={form.bank_branch} maxLength={100} onChange={(v) => set({ bank_branch: v })} /></Field>
             </FormGrid>

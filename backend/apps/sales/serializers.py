@@ -67,7 +67,7 @@ class OrderLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = CustomerOrderLine
         fields = ["id", "line_no", "item", "item_code", "item_name", "qty", "rate", "discount_pct", "delivery_date",
-                  "pack_qty", "remarks", "invoiced_qty", "closed", "closed_at", "closed_by_name", "close_reason"]
+                  "customer_po_line", "pack_qty", "remarks", "invoiced_qty", "closed", "closed_at", "closed_by_name", "close_reason"]
         read_only_fields = ["line_no", "closed", "closed_at", "close_reason"]
 
     def get_closed_by_name(self, obj):
@@ -111,7 +111,7 @@ class CustomerOrderSerializer(CompanyScopedSerializer):
     class Meta:
         model = CustomerOrder
         fields = ["id", "series", "number", "date", "party", "party_name", "ship_to", "customer_po_no",
-                  "customer_po_date", "status", "status_display", "remarks", "revision_no", "revision_date",
+                  "customer_po_date", "is_job_work", "status", "status_display", "remarks", "revision_no", "revision_date",
                   "valid_from", "valid_upto", "expired", "revisions", "lines", "created_at",
                   "approval_status", "authorised_at"]
         read_only_fields = ["number", "status", "revision_no", "revision_date", "approval_status", "authorised_at"]
@@ -239,10 +239,11 @@ class NoteLineSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SalesNoteLine
-        fields = ["id", "line_no", "item", "item_code", "description", "qty", "rate", "discount_pct", "against_line",
-                  "against_line_no", *BOX_FIELDS, *LINE_COMPUTED]
+        fields = ["id", "line_no", "item", "item_code", "description", "customer_item_code", "qty", "rate", "discount_pct",
+                  "against_line", "against_line_no", *BOX_FIELDS, *LINE_COMPUTED]
         read_only_fields = ["id", "line_no", "breakdown", *LINE_COMPUTED]
-        extra_kwargs = {"description": {"required": False}, "against_line": {"required": False}}
+        extra_kwargs = {"description": {"required": False}, "against_line": {"required": False},
+                        "customer_item_code": {"required": False}}
 
     def validate(self, attrs):
         # A rate-only note has quantity 0; nothing may be negative.
@@ -596,6 +597,10 @@ class SalesNoteSerializer(TaxDocumentSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        # CMC SERIES.L_CODE: a series can name the store its notes receive goods into.
+        series = attrs.get("series")
+        if self.instance is None and series is not None and series.default_location_id and not attrs.get("location"):
+            attrs["location"] = series.default_location
         inv = attrs.get("against_invoice")
         party = attrs.get("party") or (self.instance and self.instance.party)
         if inv and (inv.company_id != self.context["company"].pk or inv.party_id != party.pk):

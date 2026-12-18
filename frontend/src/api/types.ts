@@ -125,6 +125,11 @@ export interface NumberSeries {
   book_ledger_name?: string
   /** S = single entry (book line added by itself), D = both sides typed (legacy SERIES.SD_YN). */
   entry_mode?: 'S' | 'D'
+  default_location?: number | null
+  default_rack?: number | null
+  default_department?: number | null
+  approver?: number | null
+  approver_name?: string
 }
 
 export interface Uom {
@@ -270,6 +275,10 @@ export interface Item {
   hsn: number
   hsn_code: string
   drawing_no: string
+  model_no?: string
+  mrp?: string
+  is_fixed_asset?: boolean
+  remarks?: string
   goods_hsn?: string
   sale_rate: Decimal
   weight_kg: Decimal
@@ -372,6 +381,11 @@ export interface Party {
   category?: number | null
   category_name?: string
   organisation_type?: '' | 'PUB' | 'PVT' | 'PART' | 'LLP' | 'PROP' | 'OTH'
+  supplier_type?: '' | 'MFR' | 'TRD' | 'D1' | 'D2' | 'SRV' | 'CNS' | 'OTH'
+  lead_days?: number
+  fax?: string
+  bank_micr?: string
+  gst_registered_on?: string | null
   organisation_other?: string
   msme?: '' | 'MICRO' | 'SMALL' | 'MEDIUM'
   udyam_no?: string
@@ -649,6 +663,7 @@ export interface OrderLine {
   rate: Decimal
   discount_pct: Decimal
   delivery_date: string | null
+  customer_po_line?: string
   pack_qty: Decimal
   remarks: string
   invoiced_qty?: Decimal
@@ -686,6 +701,7 @@ export interface CustomerOrder {
   party_name: string
   ship_to: number | null
   customer_po_no: string
+  is_job_work?: boolean
   customer_po_date: string | null
   status: 'O' | 'C' | 'X'
   status_display: string
@@ -1189,6 +1205,7 @@ export interface PurchaseBillLine extends TaxAmounts {
   item: number | null
   item_code?: string
   item_name?: string
+  gstr2_ref?: string
   description: string
   qty: Decimal
   rate: Decimal

@@ -45,6 +45,7 @@ class CustomerOrder(models.Model):
     ship_to = models.ForeignKey("masters.PartyAddress", null=True, blank=True, on_delete=models.PROTECT)
     customer_po_no = models.CharField(max_length=40, blank=True)
     customer_po_date = models.DateField(null=True, blank=True)
+    is_job_work = models.BooleanField(default=False, help_text="Job work order (the customer's own material is worked on)")
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     remarks = models.CharField(max_length=300, blank=True)
     # Authorisation (legacy POMAST.A_YN / AUTH_USER, screen S5018 Customer Order Authorization). Orders are authorised
@@ -109,6 +110,7 @@ class CustomerOrderLine(models.Model):
     rate = models.DecimalField(max_digits=14, decimal_places=4)
     discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     delivery_date = models.DateField(null=True, blank=True)
+    customer_po_line = models.CharField("Customer PO line", max_length=10, blank=True, help_text="Line no. on the customer's PO")
     pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0,
                                    help_text="Quantity per packet for this customer (legacy AVG_QTY); 0 = item standard")
     remarks = models.CharField(max_length=200, blank=True)
@@ -465,6 +467,7 @@ class SalesNote(TaxDocument):
 
 class SalesNoteLine(TaxLine):
     note = models.ForeignKey(SalesNote, on_delete=models.CASCADE, related_name="lines")
+    customer_item_code = models.CharField(max_length=40, blank=True)
     against_line = models.ForeignKey(
         SalesInvoiceLine, null=True, blank=True, on_delete=models.PROTECT, related_name="note_lines",
         help_text="The bill line this line corrects (CMC REF_BILLDATAID)",

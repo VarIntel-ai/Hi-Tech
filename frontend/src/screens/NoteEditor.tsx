@@ -228,7 +228,8 @@ function NoteForm() {
 
         <Card title="Items" icon={RiShoppingCart2Line} description="For a rate difference, enter the quantity and the difference in rate per unit." bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
-          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines} showBoxes />
+          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines}
+            party={form.party} date={form.date} showCustomerCode showBoxes />
         </Card>
 
         {Boolean(form.against_invoice) && (

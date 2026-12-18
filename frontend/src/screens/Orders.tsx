@@ -9,6 +9,7 @@ import { api, qs, type Page } from '../api/client'
 import type { CustomerOrder, Item, NumberSeries, OrderLine, OrderRevision, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
+import { YES_NO } from '../components/MasterScreen'
 import { Lookup } from '../components/Lookup'
 import { UnitTag } from '../components/UnitTag'
 import {
@@ -28,6 +29,7 @@ const ORDER_COLUMNS: GridColumn<CustomerOrder>[] = [
   { key: 'party', label: 'Customer', width: 240, filter: 'text', text: (o) => o.party_name, cell: (o) => <span title={o.party_name}>{o.party_name}</span> },
   { key: 'po', label: 'Customer PO', width: 200, filter: 'text', text: (o) => o.customer_po_no,
     cell: (o) => <>{o.customer_po_no} {o.customer_po_date && <span className="text-text-sub-600">{date(o.customer_po_date)}</span>}</> },
+  { key: 'job_work', label: 'Job work', width: 100, filter: YES_NO, text: (o) => (o.is_job_work ? 'Yes' : ''), cell: (o) => (o.is_job_work ? 'Yes' : '') },
   { key: 'lines', label: 'Lines', width: 80, align: 'right', filter: 'number', cell: (o) => o.lines.length },
   { key: 'status', label: 'Status', width: 120, filter: { options: ORDER_STATUSES }, text: (o) => o.status_display, cell: (o) => <StatusBadge status={o.status} label={o.status_display} /> },
   { key: 'approval', label: 'Authorised', width: 130, filter: { options: [{ value: 'P', label: 'Waiting' }, { value: 'A', label: 'Authorised' }] },
@@ -63,7 +65,7 @@ export function OrderList() {
   )
 }
 
-const blankLine = (): OrderLine => ({ item: null, qty: '1', rate: '0', discount_pct: '0', delivery_date: null, pack_qty: '0', remarks: '' })
+const blankLine = (): OrderLine => ({ item: null, qty: '1', rate: '0', discount_pct: '0', delivery_date: null, customer_po_line: '', pack_qty: '0', remarks: '' })
 
 export function OrderEditor() {
   const { id } = useParams()
@@ -71,7 +73,7 @@ export function OrderEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [form, setForm] = useState<Partial<CustomerOrder> & { lines: OrderLine[] }>({ date: today(), lines: [blankLine()], customer_po_no: '', remarks: '', ship_to: null })
+  const [form, setForm] = useState<Partial<CustomerOrder> & { lines: OrderLine[] }>({ date: today(), lines: [blankLine()], customer_po_no: '', is_job_work: false, remarks: '', ship_to: null })
   const [notice, setNotice] = useState('')
   // Amending: the changes are saved as a new revision (CMC REV_NO), the old order kept in the history.
   const [amend, setAmend] = useState<{ date: string; reason: string } | null>(null)
@@ -89,7 +91,7 @@ export function OrderEditor() {
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { ...form, lines: form.lines.filter((l) => l.item).map(({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty, remarks }) => ({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty: pack_qty || '0', remarks })) }
+      const body = { ...form, lines: form.lines.filter((l) => l.item).map(({ id: lid, item, qty, rate, discount_pct, delivery_date, customer_po_line, pack_qty, remarks }) => ({ id: lid, item, qty, rate, discount_pct, delivery_date, customer_po_line: customer_po_line ?? '', pack_qty: pack_qty || '0', remarks: remarks ?? '' })) }
       return isNew ? api<CustomerOrder>('/sales/orders/', { method: 'POST', json: body }) : api<CustomerOrder>(`/sales/orders/${id}/`, { method: 'PUT', json: body })
     },
     onSuccess: (saved) => {
@@ -112,10 +114,10 @@ export function OrderEditor() {
   })
   const amendSave = useMutation({
     mutationFn: (a: { date: string; reason: string }) => {
-      const { lines, customer_po_no, customer_po_date, ship_to, remarks, valid_upto } = form
+      const { lines, customer_po_no, customer_po_date, is_job_work, ship_to, remarks, valid_upto } = form
       const body = {
-        revision_date: a.date, reason: a.reason, customer_po_no, customer_po_date, ship_to, remarks, valid_upto,
-        lines: lines.filter((l) => l.item).map(({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty, remarks }) => ({ id: lid, item, qty, rate, discount_pct, delivery_date, pack_qty: pack_qty || '0', remarks })),
+        revision_date: a.date, reason: a.reason, customer_po_no, customer_po_date, is_job_work, ship_to, remarks, valid_upto,
+        lines: lines.filter((l) => l.item).map(({ id: lid, item, qty, rate, discount_pct, delivery_date, customer_po_line, pack_qty, remarks }) => ({ id: lid, item, qty, rate, discount_pct, delivery_date, customer_po_line: customer_po_line ?? '', pack_qty: pack_qty || '0', remarks: remarks ?? '' })),
       }
       return api<CustomerOrder>(`/sales/orders/${id}/amend/`, { method: 'POST', json: body })
     },
@@ -188,6 +190,10 @@ export function OrderEditor() {
             </Field>
             <Field label="Customer PO no."><TextInput value={form.customer_po_no} onChange={(v) => set({ customer_po_no: v })} /></Field>
             <Field label="PO date"><TextInput type="date" value={form.customer_po_date} onChange={(v) => set({ customer_po_date: v || null })} /></Field>
+            <Field label="Order type">
+              <Select value={form.is_job_work ? 'J' : 'N'} options={[{ value: 'N', label: 'Normal' }, { value: 'J', label: 'Job work' }]}
+                onChange={(v) => set({ is_job_work: v === 'J' })} />
+            </Field>
             <Field label="Effective from" error={fieldError(err, 'valid_from')} hint={isNew ? 'Empty = the order date' : undefined}>
               <TextInput type="date" value={form.valid_from} onChange={(v) => set({ valid_from: v || null })} />
             </Field>
@@ -204,7 +210,7 @@ export function OrderEditor() {
             <thead>
               <tr>
                 <Th className="w-8">#</Th><Th className="min-w-[240px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
-                <Th>Delivery date</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th><Th>Line</Th>{editable && <Th />}
+                <Th>Delivery date</Th><Th title="Line no. on the customer's PO">PO line</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th>Remarks</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th><Th>Line</Th>{editable && <Th />}
               </tr>
             </thead>
             <tbody>
@@ -223,7 +229,9 @@ export function OrderEditor() {
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-28" aria-label="Rate" type="number" step="any" value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label="Discount" type="number" step="any" value={l.discount_pct} onChange={(v) => setLine(i, { discount_pct: v })} /> : Number(l.discount_pct)}</Td>
                   <Td className="whitespace-nowrap">{editable ? <TextInput size="xsmall" className="w-36" aria-label="Delivery date" type="date" value={l.delivery_date} onChange={(v) => setLine(i, { delivery_date: v || null })} /> : date(l.delivery_date)}</Td>
+                  <Td>{editable ? <TextInput size="xsmall" className="w-16" aria-label={`Customer PO line for line ${i + 1}`} maxLength={10} value={l.customer_po_line ?? ''} onChange={(v) => setLine(i, { customer_po_line: v })} /> : l.customer_po_line}</Td>
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label="Quantity per packet" type="number" step="any" value={l.pack_qty} onChange={(v) => setLine(i, { pack_qty: v })} /> : Number(l.pack_qty) ? qty(l.pack_qty) : ''}</Td>
+                  <Td>{editable ? <TextInput size="xsmall" className="w-36" aria-label={`Remarks for line ${i + 1}`} maxLength={200} value={l.remarks ?? ''} onChange={(v) => setLine(i, { remarks: v })} /> : l.remarks}</Td>
                   <Td align="right" muted className="tabular-nums">{qty(l.invoiced_qty ?? 0)}</Td>
                   <Td align="right" strong className="tabular-nums">{money(Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100))}</Td>
                   <Td className="whitespace-nowrap">
@@ -246,7 +254,7 @@ export function OrderEditor() {
             </tbody>
             <tfoot>
               <tr>
-                <Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Order value before tax</Tf>
+                <Tf colSpan={10} align="right" className="font-normal text-text-sub-600">Order value before tax</Tf>
                 <Tf align="right" className="tabular-nums">{money(total)}</Tf>
                 <Tf />
                 {editable && <Tf />}

@@ -401,6 +401,8 @@ class PurchaseBillLine(LineAmounts):
     )
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     description = models.CharField(max_length=300, blank=True)
+    gstr2_ref = models.CharField("GSTR-2A/2B ref.", max_length=40, blank=True,
+                                 help_text="The supplier's invoice line in GSTR-2A/2B this line was matched with")
     account = models.ForeignKey("accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                                 help_text="Expense / asset / purchase ledger debited (legacy MBDATA.SAC_CODE); empty = the bill's")
     typed_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,

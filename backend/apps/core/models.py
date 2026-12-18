@@ -293,11 +293,29 @@ class NumberSeries(models.Model):
                                     help_text="Fixed cash / bank (or sales) ledger of this series")
     # Legacy SERIES.SD_YN: D = the voucher is entered journal-style with both sides (B2 bank vouchers).
     entry_mode = models.CharField(max_length=1, choices=EntryMode.choices, default=EntryMode.SINGLE)
+    default_location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                         help_text="Store filled in on new documents of this series")
+    default_rack = models.ForeignKey("masters.Rack", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                     help_text="Rack filled in on new documents of this series")
+    default_department = models.ForeignKey("masters.Department", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                           help_text="Department filled in on new documents of this series")
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                 help_text="Only this user may authorise documents of this series; empty = anyone with the right")
 
     class Meta:
         ordering = ["doc_type", "code"]
         unique_together = [("company", "financial_year", "doc_type", "code")]
         verbose_name_plural = "number series"
+
+    def may_authorise(self, user):
+        """CMC SERIES.USER_CODE_APR: a series can name the one user who authorises its documents."""
+        return not self.approver_id or user is None or user.pk == self.approver_id or user.is_superuser
+
+    def check_approver(self, user):
+        from django.core.exceptions import ValidationError
+        if not self.may_authorise(user):
+            who = self.approver.get_full_name() or self.approver.get_username()
+            raise ValidationError(f"Only {who} can authorise documents of series {self.code}.")
 
     def __str__(self):
         return f"{self.code} ({self.get_doc_type_display()}, {self.financial_year.name})"

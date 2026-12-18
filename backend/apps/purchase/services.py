@@ -499,6 +499,9 @@ def rate_differences(bill):
     rows = []
     for line in bill.lines.select_related("mrn_line__po_line", "item"):
         pl = line.mrn_line.po_line if line.mrn_line_id else None
+        # An open line with no rate leaves the price to the bill (High Tech PO 1): there is no order rate to exceed.
+        if pl is not None and pl.is_open_ended and pl.rate <= 0 and pl.line_type != pl.LineType.FREE:
+            continue
         if pl is not None and line.net_rate > pl.net_rate:
             rows.append({"line_no": line.line_no, "item_code": line.item.code, "bill_rate": str(line.net_rate), "po_rate": str(pl.net_rate)})
     return rows

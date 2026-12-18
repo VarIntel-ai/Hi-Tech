@@ -25,10 +25,11 @@ import { JobWorkBoardLink } from './JobWorkBoard'
 import { OwnerBoard } from './OwnerBoard'
 import { Info } from './info'
 
-/** Who gets the management dashboard: an administrator, or anyone who may see sales, accounts and production together. */
+/** Who gets the management dashboard: an administrator, or a role given its own right (core.view_management_dashboard),
+ *  so a user can work every screen of the ERP and still not see it. */
 export function isManagement(user: User | null, can: (perm: string) => boolean) {
   if (!user) return false
-  return user.is_superuser || (can('sales.view_salesinvoice') && can('accounts.view_voucher') && can('production.view_workorder'))
+  return user.is_superuser || can('core.view_management_dashboard')
 }
 
 interface ProfitPart { income: string; expense: string; net: string }

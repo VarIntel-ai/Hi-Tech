@@ -120,6 +120,8 @@ class Company(models.Model):
     class Meta:
         ordering = ["code"]
         verbose_name_plural = "companies"
+        # The management dashboard is its own right, so a user can work every screen and still not see it.
+        permissions = [("view_management_dashboard", "Can see the management dashboard")]
 
     def __str__(self):
         return f"{self.code} - {self.name}"

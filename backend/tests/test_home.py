@@ -641,12 +641,48 @@ class ManagementFeedTests(TestCase):
     def test_parts_follow_permissions(self):
         from apps.core.models import CompanyMembership
 
+        from django.contrib.auth.models import Permission
+
         user = get_user_model().objects.create_user("nobody", password="x")
         CompanyMembership.objects.create(user=user, company=self.company, is_default=True)
         res = self.client_for(user).get("/api/home/management/")
-        self.assertEqual(res.status_code, 200, res.data)  # access to the company but no rights: the call works, with no figures
+        self.assertEqual(res.status_code, 403, res.data)  # the dashboard is its own right
+        user.user_permissions.add(Permission.objects.get(codename="view_management_dashboard"))
+        user = get_user_model().objects.get(pk=user.pk)  # drop the cached permissions
+        res = self.client_for(user).get("/api/home/management/")
+        self.assertEqual(res.status_code, 200, res.data)  # the dashboard but no other rights: the call works, with no figures
         data = res.data
         self.assertNotIn("months", data)
         self.assertNotIn("top_customers", data)
         self.assertNotIn("ageing", data)
         self.assertNotIn("profit", data)
+
+
+class ManagementDashboardRight(TestCase):
+    """Every screen of the ERP is not enough: the management dashboard needs core.view_management_dashboard."""
+
+    def test_all_screens_but_no_dashboard(self):
+        from django.contrib.auth.models import Group, Permission
+
+        from apps.core.models import Company, CompanyMembership
+
+        call_command("seed_demo", stdout=StringIO())
+        company = Company.objects.get(code="HT1")
+        role = Group.objects.create(name="Everything but the dashboard")
+        role.permissions.set(Permission.objects.exclude(codename="view_management_dashboard"))
+        user = get_user_model().objects.create_user("worker", password="x")
+        user.groups.add(role)
+        CompanyMembership.objects.create(user=user, company=company, is_default=True)
+        client = APIClient()
+        client.force_authenticate(user)
+        client.credentials(HTTP_X_COMPANY=str(company.pk))
+        self.assertEqual(client.get("/api/home/management/").status_code, 403)
+        self.assertEqual(client.get("/api/home/management/job-work/").status_code, 403)
+        self.assertEqual(client.get("/api/sales/invoices/").status_code, 200)  # the screens themselves still open
+
+    def test_accounts_manager_keeps_dashboard(self):
+        call_command("seed_demo", stdout=StringIO())
+        from django.contrib.auth.models import Group
+
+        role = Group.objects.get(name="Accounts manager")
+        self.assertTrue(role.permissions.filter(codename="view_management_dashboard").exists())

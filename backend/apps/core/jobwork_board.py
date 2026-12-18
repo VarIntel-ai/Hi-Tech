@@ -346,6 +346,7 @@ def _customers(companies, as_on, start):
 
 @api_view(["GET"])
 def job_work_board(request):
+    require_perm(request, "core.view_management_dashboard")
     require_perm(request, "sales.view_salesinvoice")
     require_perm(request, "gate.view_jobworkreceipt")
     get_company(request)

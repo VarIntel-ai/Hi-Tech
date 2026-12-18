@@ -28,7 +28,10 @@ const TANKS = [
   { name: 'Plating', short: 'ZINC PLATE', liquid: '112 128 150' },
   { name: 'Final rinse', short: 'FINAL RINSE', liquid: '96 140 150' },
 ]
-const SHORT = [0, 0, 1, 0, 0, 2, 0, 0] // hangers missing on each row this round
+/** Hook positions (0 = left) left empty on each row this round: the gap shows where it is on the flight bar. */
+const GAPS: number[][] = [[], [], [3], [], [], [1, 4], [], []]
+/** The gaps that fit on a row of `perRow` hooks. */
+const gapsOf = (row: number, perRow: number) => GAPS[row]!.filter((k) => k < perRow)
 const STAY_OFF = [0, 2, -4, -52, 1, 55, -1, 3] // seconds over (+) or under (-) the dip time, each row this round
 const LOAD_TIME = [78, 92, 84, 131, 88, 102, 76, 95] // seconds to load each row this round
 
@@ -108,7 +111,7 @@ export function HangerPreview({ page = 0, go }: { app: App; page?: number; go?: 
 }
 
 function Today({ setup, onSetShifts }: { setup: HangerSetup; onSetShifts: () => void }) {
-  const tick = useTicker(1000)
+  useTicker(1000) // the clock and the running shift move on
   const { shifts, rules } = setup
   const d = new Date()
   const now = d.getHours() * 60 + d.getMinutes()
@@ -147,7 +150,7 @@ function Today({ setup, onSetShifts }: { setup: HangerSetup; onSetShifts: () => 
       </section>
 
       {/* 2. The line, live */}
-      <LineView tick={tick} rules={rules} loader={loader.name} shiftName={on?.shift.name} />
+      <LineView rules={rules} loader={loader.name} shiftName={on?.shift.name} />
 
       {/* 3. Shifts and alerts */}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -188,46 +191,112 @@ function Readout({ label, value, sub, warn }: { label: string; value: string; su
 
 type Station = {
   key: string; name: string; row: number; liquid?: string
-  hangers: number; placed: number; elapsed: number; limit: number; of: string
+  /** hangers: on the row when full; placed: hooks the loader has reached so far; gaps: hooks left empty. */
+  hangers: number; placed: number; gaps: number[]; elapsed: number; limit: number; of: string
+  /** The lot is up on the hoist, on its way to the next tank. */
+  empty?: boolean
   state: { word: string; tone: 'ok' | 'warn' | 'bad' | 'run' }
 }
 
-function stations(tick: number, rules: LineRules, ): Station[] {
-  // Loading bay: a row every 160 s of line time, shown 4× faster.
-  const bayClock = tick * 4
-  const bayRow = Math.floor(bayClock / 160) % ROWS
-  const t = bayClock % 160
-  const need = LOAD_TIME[bayRow]!
-  const bayHangers = rules.perRow - SHORT[bayRow]!
-  const done = t >= need
-  const elapsed = Math.min(t, need)
-  const bay: Station = {
-    key: 'bay', name: 'LOADING', row: bayRow, hangers: bayHangers,
-    placed: done ? bayHangers : Math.floor((t / need) * bayHangers), elapsed, limit: rules.loadTargetSec, of: mmss(rules.loadTargetSec),
-    state: !done ? (elapsed > rules.loadTargetSec ? { word: 'SLOW', tone: 'warn' } : { word: 'LOADING', tone: 'run' })
-      : bayHangers < rules.perRow ? { word: `${rules.perRow - bayHangers} SHORT`, tone: 'warn' }
-      : need > rules.loadTargetSec ? { word: `DONE ${mmss(need)}`, tone: 'warn' } : { word: `DONE ${mmss(need)}`, tone: 'ok' },
+/** The rods on a flight bar, with a divider down the middle where the hoist holds it (3 | 3 for six). */
+function rods(n: number, rod: (k: number) => ReactNode): ReactNode[] {
+  const out: ReactNode[] = []
+  for (let k = 0; k < n; k++) {
+    if (k === Math.ceil(n / 2) && n > 1) out.push(<span key="divide" className="hw-divide" />)
+    out.push(rod(k))
   }
-  const dip = rules.dipMin * 60
-  const tanks = TANKS.map((tank, i): Station => {
-    const c = tick * 12 + i * 90
-    const row = ((Math.floor(c / dip) + i * 2) % ROWS + ROWS) % ROWS
-    const stay = dip + STAY_OFF[row]! * (dip / 300)
-    const el = ((c % dip) / dip) * stay
-    const hangers = rules.perRow - SHORT[row]!
-    const over = el > dip + rules.graceSec
-    const early = stay < dip - rules.graceSec && el >= stay - 12
-    return {
-      key: tank.name, name: tank.short, row, liquid: tank.liquid, hangers, placed: hangers, elapsed: el, limit: dip, of: mmss(dip),
-      state: over ? { word: 'TOO LONG', tone: 'bad' } : early ? { word: 'OUT EARLY', tone: 'bad' }
-        : hangers < rules.perRow ? { word: `${rules.perRow - hangers} SHORT`, tone: 'warn' } : { word: 'OK', tone: 'ok' },
-    }
-  })
-  return [bay, ...tanks]
+  return out
 }
 
-function LineView({ tick, rules, loader, shiftName }: { tick: number; rules: LineRules; loader: string; shiftName?: string }) {
-  const list = stations(tick, rules)
+/** On screen, in seconds: loading a lot, one hoist move, one dip, unloading, and the empty bar going back. */
+const LOAD_S = 8, MOVE_S = 4, DIP_S = 12, UNLOAD_S = 3, RETURN_S = 5
+const LOT_S = LOAD_S + 4 * MOVE_S + 4 * DIP_S + UNLOAD_S + RETURN_S
+const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x))
+
+type Phase = { kind: 'load' } | { kind: 'move'; from: number } | { kind: 'dip'; at: number } | { kind: 'unload' } | { kind: 'return' }
+/** One lot's round, in order: the line has one flight bar, so it is in one place at a time. */
+const ROUND: { phase: Phase; dur: number }[] = [
+  { phase: { kind: 'load' }, dur: LOAD_S },
+  ...[1, 2, 3, 4].flatMap((k) => [{ phase: { kind: 'move', from: k - 1 } as Phase, dur: MOVE_S }, { phase: { kind: 'dip', at: k } as Phase, dur: DIP_S }]),
+  { phase: { kind: 'unload' }, dur: UNLOAD_S },
+  { phase: { kind: 'return' }, dur: RETURN_S },
+]
+
+type Hoist = {
+  pos: number; lift: number
+  /** What hangs from the hoist: the lot (hangers fading as they are unloaded), or the bare bar going back to loading. */
+  carrying: { row: number; gaps: number[]; bare: boolean; hangers: number } | null
+}
+
+/** Where the line is `t` seconds into the preview: what is in each station, and what the hoist is doing. */
+function lineAt(t: number, rules: LineRules): { list: Station[]; hoist: Hoist } {
+  // The line has one flight bar. A lot is loaded on it, the hoist dips it in each tank in turn, it is unloaded, and the
+  // bare bar goes back to loading for the next lot. So while the lot is in one tank every other station is empty, and
+  // the lot keeps its hangers, and its empty hooks, all the way: loaded 5 of 6, it is 5 of 6 in every tank.
+  const per = rules.perRow
+  const dip = rules.dipMin * 60
+  const row = Math.floor(t / LOT_S) % ROWS
+  let into = t % LOT_S
+  let i = 0
+  while (into >= ROUND[i]!.dur) into -= ROUND[i++]!.dur
+  const { phase, dur } = ROUND[i]!
+  const f = into / dur
+  const gaps = gapsOf(row, per)
+  const hangers = per - gaps.length
+
+  const stations = [{ name: 'LOADING', key: 'bay' }, ...TANKS.map((tk) => ({ name: tk.short, key: tk.name, liquid: tk.liquid }))]
+  const list = stations.map((st, k): Station => ({
+    key: st.key, name: st.name, row, liquid: 'liquid' in st ? st.liquid : undefined, hangers: 0, placed: 0, gaps: [], elapsed: 0,
+    limit: k === 0 ? rules.loadTargetSec : dip, of: mmss(k === 0 ? rules.loadTargetSec : dip), empty: true, state: { word: 'EMPTY', tone: 'run' },
+  }))
+  let hoist: Hoist = { pos: 0, lift: 0, carrying: null }
+  const lot = { row, gaps, bare: false, hangers: 1 }
+
+  if (phase.kind === 'load') {
+    const need = LOAD_TIME[row]!
+    const g = Math.min(1, f / 0.8) // loading takes the first 80 %, then it waits a moment for the hoist
+    const elapsed = g * need
+    const done = g >= 1
+    list[0] = {
+      ...list[0]!, empty: false, hangers, gaps, placed: Math.floor(g * per), elapsed,
+      state: !done ? (elapsed > rules.loadTargetSec ? { word: 'SLOW', tone: 'warn' } : { word: 'LOADING', tone: 'run' })
+        : hangers < per ? { word: `${per - hangers} SHORT`, tone: 'warn' }
+        : need > rules.loadTargetSec ? { word: `DONE ${mmss(need)}`, tone: 'warn' } : { word: `DONE ${mmss(need)}`, tone: 'ok' },
+    }
+  } else if (phase.kind === 'dip') {
+    const k = phase.at
+    // One tank a round is timed badly (rows 4 and 6 in the sample), so the warnings show up now and then.
+    const stay = k - 1 === row % 4 ? dip + STAY_OFF[row]! * (dip / 300) : dip
+    const el = f * stay
+    const over = el > dip + rules.graceSec
+    const early = stay < dip - rules.graceSec && f > 0.85
+    list[k] = {
+      ...list[k]!, empty: false, hangers, gaps, placed: per, elapsed: el,
+      state: over ? { word: 'TOO LONG', tone: 'bad' } : early ? { word: 'OUT EARLY', tone: 'bad' }
+        : hangers < per ? { word: `${per - hangers} SHORT`, tone: 'warn' } : { word: 'OK', tone: 'ok' },
+    }
+    hoist = { pos: k, lift: 0, carrying: null }
+  } else if (phase.kind === 'move') {
+    // Lift it out, carry it along the rail, lower it into the next tank.
+    const a = phase.from, b = a + 1
+    const pos = f < 0.25 ? a : f < 0.75 ? a + (b - a) * ease((f - 0.25) / 0.5) : b
+    const lift = f < 0.25 ? f / 0.25 : f < 0.75 ? 1 : 1 - (f - 0.75) / 0.25
+    hoist = { pos, lift, carrying: lot }
+  } else if (phase.kind === 'unload') {
+    // Up out of the final rinse; the parts come off the hooks.
+    hoist = { pos: 4, lift: Math.min(1, f / 0.35), carrying: { ...lot, hangers: f < 0.35 ? 1 : Math.max(0, 1 - (f - 0.35) / 0.5) } }
+  } else {
+    // The bare bar goes back along the rail and is lowered into the loading bay.
+    const pos = f < 0.8 ? 4 - 4 * ease(f / 0.8) : 0
+    hoist = { pos, lift: f < 0.8 ? 1 : 1 - (f - 0.8) / 0.2, carrying: { ...lot, bare: true, hangers: 0 } }
+  }
+  return { list, hoist }
+}
+
+function LineView({ rules, loader, shiftName }: { rules: LineRules; loader: string; shiftName?: string }) {
+  // 5 frames a second. A lot's round takes LOT_S seconds on screen: the dips are sped up, the hoist's moves are not.
+  const frame = useTicker(200)
+  const { list, hoist } = lineAt(frame * 0.2, rules)
   const d = new Date()
   const hhmmss = d.toLocaleTimeString('en-GB', { hour12: false })
   return (
@@ -239,7 +308,24 @@ function LineView({ tick, rules, loader, shiftName }: { tick: number; rules: Lin
       </header>
       <div className="hw-scroll">
         <div className="hw-line">
-          <div className="hw-rail" aria-hidden><span className="hw-hoist" /></div>
+          <div className="hw-rail" aria-hidden>
+            <span className="hw-hoist" style={{ '--pos': hoist.pos } as CSSProperties} />
+            <span className="hw-cable" style={{ '--pos': hoist.pos, '--lift': hoist.lift } as CSSProperties} />
+            {/* The lot on the hoist, full size: it rises out of the tank, travels, and is lowered into the next one. */}
+            {hoist.carrying && (
+              <span className="hw-carry" style={{ '--pos': hoist.pos, '--lift': hoist.lift } as CSSProperties}>
+                <span className="hw-carry-tag">
+                  {hoist.carrying.bare ? 'EMPTY BAR' : <>R{hoist.carrying.row + 1} · <b className={cn('hw-count', hoist.carrying.gaps.length > 0 && 'is-short')}>{rules.perRow - hoist.carrying.gaps.length}/{rules.perRow}</b></>}
+                </span>
+                <span className="hw-flight" />
+                {!hoist.carrying.bare && <span className="hw-hangers" style={{ opacity: hoist.carrying.hangers }}>
+                  {rods(rules.perRow, (k) => hoist.carrying!.gaps.includes(k)
+                    ? <span key={k} className="hw-gap is-missing" />
+                    : <span key={k} className="hw-hang is-on" />)}
+                </span>}
+              </span>
+            )}
+          </div>
           {list.map((s, i) => (
             <div key={s.key} className="contents">
               {i > 0 && <span className="hw-flow" aria-hidden><RiArrowRightSLine className="size-4" /></span>}
@@ -259,23 +345,32 @@ function LineView({ tick, rules, loader, shiftName }: { tick: number; rules: Lin
 
 function StationView({ s, perRow }: { s: Station; perRow: number }) {
   const pct = Math.min(100, (s.elapsed / s.limit) * 100)
+  // A hook the loader has passed without hanging anything is a gap; ahead of the loader it is just not loaded yet.
+  const slot = (k: number) => (k >= s.placed ? 'is-empty' : s.gaps.includes(k) ? 'is-missing' : 'is-on')
+  const seenGaps = s.gaps.filter((k) => k < s.placed).length
+  const count = Math.min(s.placed, perRow) - seenGaps
+  const short = seenGaps > 0
   const label = s.liquid
     ? `${s.name}: row ${s.row + 1}, ${s.hangers} of ${perRow} hangers, ${mmss(s.elapsed)} of ${s.of}, ${s.state.word.toLowerCase()}`
-    : `Loading bay: row ${s.row + 1}, ${s.placed} of ${perRow} hangers on, ${mmss(s.elapsed)}, ${s.state.word.toLowerCase()}`
+    : `Loading bay: row ${s.row + 1}, ${count} of ${perRow} hangers on, ${mmss(s.elapsed)}, ${s.state.word.toLowerCase()}`
   return (
     <div className={cn('hw-st', `is-${s.state.tone}`)} role="group" aria-label={label}>
       <div className="hw-st-head">
         <span>{s.name}</span>
-        <span className="hw-st-row">R{s.row + 1}</span>
+        <span className="hw-st-row">{s.empty ? '—' : <>R{s.row + 1} · <b className={cn('hw-count', short && 'is-short')}>{count}/{perRow}</b></>}</span>
       </div>
       <div className={cn('hw-tank', !s.liquid && 'is-bay')} style={s.liquid ? ({ '--liq': s.liquid } as CSSProperties) : undefined}>
-        <span className="hw-flight" />
-        <div className="hw-hangers">
-          {Array.from({ length: perRow }, (_, k) => (
-            <span key={k} className={cn('hw-hang', k >= s.hangers ? 'is-missing' : k >= s.placed ? 'is-empty' : 'is-on')} />
-          ))}
-        </div>
+        {!s.empty && <span className="hw-flight" />}
+        {!s.empty && <div key={`h${s.row}`} className="hw-hangers">
+          {rods(perRow, (k) => <span key={k} className={cn('hw-hang', slot(k))} />)}
+        </div>}
         {s.liquid && <span className="hw-liquid" />}
+        {/* The gaps are drawn again above the liquid so an empty hook stays visible in every tank. */}
+        {short && (
+          <div key={`g${s.row}`} className="hw-hangers hw-gaps" aria-hidden>
+            {rods(perRow, (k) => <span key={k} className={cn('hw-gap', slot(k) === 'is-missing' && 'is-missing')} />)}
+          </div>
+        )}
       </div>
       <div className="hw-st-time">
         <span className="hw-mono hw-big">{mmss(s.elapsed)}</span>

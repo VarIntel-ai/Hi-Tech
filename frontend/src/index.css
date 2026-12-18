@@ -1379,13 +1379,28 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 .hw-scada-live i { width: 7px; height: 7px; border-radius: 9999px; background: var(--sc-bad); animation: pv-blink 1.4s ease-in-out infinite; }
 .hw-scroll { overflow-x: auto; }
 .hw-line { position: relative; display: grid; grid-template-columns: repeat(4, minmax(132px, 1fr) 18px) minmax(132px, 1fr); align-items: stretch;
-  min-width: 760px; padding: 30px 16px 16px; }
+  min-width: 760px; padding: 84px 16px 16px; } /* the top 84 px is the hoist's lane: a lot it carries hangs there */
 .hw-rail { position: absolute; left: 16px; right: 16px; top: 14px; height: 4px; border-radius: 2px;
   background: repeating-linear-gradient(90deg, var(--rail-a) 0 10px, var(--rail-b) 10px 12px); }
-.hw-hoist { position: absolute; top: -4px; left: 0; width: 34px; height: 12px; border-radius: 3px; background: var(--hoist);
-  animation: hw-hoist 14s ease-in-out infinite; }
-.hw-hoist::after { content: ''; position: absolute; left: 16px; top: 12px; width: 2px; height: 10px; background: var(--hoist); }
-@keyframes hw-hoist { 0%, 8% { left: 0; } 22%, 30% { left: 21%; } 44%, 52% { left: 42%; } 66%, 74% { left: 63%; } 88%, 100% { left: calc(100% - 34px); } }
+.hw-rail { z-index: 5; }
+/* The hoist sits over station --pos (0 = loading bay, 4 = final rinse); the grid is 5 stations with 18 px arrows between. */
+.hw-hoist { position: absolute; top: -4px; width: 34px; height: 12px; border-radius: 3px; background: var(--hoist);
+  left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + (100% - 72px) / 10 - 17px); transition: left 200ms linear; }
+/* The hoist's cable: one line from under the hoist (8 px below the rail) down to the flight bar, wherever the bar is: up
+   under the hoist (--lift 1), down in a tank or the loading bay (--lift 0, 101 px), or anywhere between. It moves with
+   the same timing as the bar, so the two always meet. */
+.hw-cable { position: absolute; top: 8px; width: 2px; background: var(--hoist); pointer-events: none;
+  left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + (100% - 72px) / 10 - 1px); height: calc(2px + (1 - var(--lift, 1)) * 101px);
+  transition: left 200ms linear, height 200ms linear; }
+/* The lot on the hoist, the same size as in a tank, over station --pos. --lift: 0 = down in the tank (its flight bar where
+   the tank's is: 70 px to the card + 10 padding + 13 title + 8 gap + 8 = 109 px below the rail), 1 = right up under the hoist. */
+.hw-carry { position: absolute; height: 92px; width: calc((100% - 72px) / 5 - 20px); pointer-events: none;
+  left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + 10px); top: calc((1 - var(--lift, 1)) * 101px);
+  transition: left 200ms linear, top 200ms linear, opacity 200ms linear; }
+.hw-carry .hw-hang { box-shadow: 0 1px 3px rgb(0 0 0 / 0.2); }
+/* The tag rides beside the hoist on the rail, so it never covers a tank's name. */
+.hw-carry-tag { position: absolute; left: calc(50% + 22px); top: calc(-6px - (1 - var(--lift, 1)) * 101px); z-index: 3; transition: top 200ms linear; white-space: nowrap; padding: 1px 5px; border-radius: 4px; background: var(--bg-white-0);
+  box-shadow: inset 0 0 0 1px var(--sc-line); font: 500 10px/1.3 var(--font-geist-mono); letter-spacing: 0.04em; color: var(--sc-sub); }
 .hw-flow { display: flex; align-items: center; justify-content: center; color: var(--text-soft-400); padding-top: 40px; align-self: start; }
 .hw-st { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border-radius: 12px; background: var(--bg-weak-50);
   box-shadow: inset 0 0 0 1px var(--sc-line); transition: box-shadow 300ms ease, background 300ms ease; }
@@ -1400,10 +1415,24 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 .hw-hangers { position: absolute; left: 12px; right: 12px; top: 12px; bottom: 10px; display: flex; justify-content: space-around; gap: 3px; z-index: 1; }
 .hw-hang { position: relative; flex: 0 1 9px; min-width: 3px; height: 74%; border-radius: 1px 1px 3px 3px; transition: background 300ms ease, opacity 300ms ease; }
 .hw-hang::before { content: ''; position: absolute; left: 50%; top: -4px; width: 1px; height: 4px; background: var(--bar); }
+/* The divider down the middle of a flight bar, between its two halves (3 | 3). Hidden in the gap overlay, where it only keeps the spacing. */
+.hw-divide { flex: 0 0 2px; height: calc(74% + 4px); margin-top: -4px; border-radius: 1px; background: var(--bar); opacity: 0.85; }
+.hw-gaps .hw-divide { visibility: hidden; }
 .hw-hang.is-on { background: linear-gradient(180deg, var(--steel-a), var(--steel-b)); }
 .hw-hang.is-empty { background: transparent; box-shadow: inset 0 0 0 1px var(--tank-wall); }
-.hw-hang.is-missing { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc-warn) 85%, transparent); }
+.hw-hang.is-missing { background: transparent; }
 .hw-hang.is-missing::before { background: var(--sc-warn); }
+/* Empty hooks, drawn above the liquid: a dashed orange slot with a cross at the bottom, gently pulsing. */
+.hw-gaps { z-index: 3; pointer-events: none; }
+.hw-gap { position: relative; flex: 0 1 9px; min-width: 3px; height: 74%; visibility: hidden; }
+.hw-gap.is-missing { visibility: visible; border: 1.5px dashed var(--sc-warn); border-radius: 1px 1px 3px 3px;
+  background: color-mix(in srgb, var(--sc-warn) 22%, transparent); animation: hw-gap 1.6s ease-in-out infinite; }
+.hw-gap.is-missing::after { content: '×'; position: absolute; left: 50%; bottom: -15px; transform: translateX(-50%);
+  font: 700 13px/1 var(--font-geist-mono); color: var(--sc-warn); }
+@keyframes hw-gap { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .hw-gap.is-missing { animation: none; } }
+.hw-count { font-weight: 600; color: var(--sc-text); }
+.hw-count.is-short { color: var(--sc-warn); }
 .hw-liquid { position: absolute; left: 2px; right: 2px; bottom: 2px; height: 58%; z-index: 1; border-radius: 0 0 8px 8px;
   background: linear-gradient(180deg, rgb(var(--liq) / 0.5), rgb(var(--liq) / 0.8)); }
 .hw-liquid::before { content: ''; position: absolute; left: -50%; top: -3px; width: 200%; height: 6px; border-radius: 40%;

@@ -18,7 +18,7 @@ from django.db.backends.signals import connection_created
 from django.dispatch import receiver
 
 SHARED = "shared"
-CONTROL_MODELS = {"core.orgdatabase", "sessions.session"}  # kept only in the control (default) database
+CONTROL_MODELS = {"core.orgdatabase", "sessions.session", "console.platformaction"}  # kept only in the control (default) database
 
 
 def alias_for(org):

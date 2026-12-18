@@ -104,7 +104,7 @@ class TenantMiddleware:
 
                 logout(request)
                 return JsonResponse({"detail": "Only Varintel's platform admins work at this address."}, status=403)
-            if request.method in ("GET", "HEAD", "OPTIONS"):
+            if request.method in ("GET", "HEAD", "OPTIONS") or request.path.startswith("/api/platform/auth/"):
                 with platform():
                     return self.get_response(request)
             from . import fence

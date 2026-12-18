@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "django_filters",
     "corsheaders",
     "apps.core",
+    "apps.console",
     "apps.masters",
     "apps.accounts",
     "apps.inventory",

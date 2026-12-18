@@ -57,6 +57,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Varintel's platform console (platform/): its own server. Open it at a host name in PLATFORM_HOSTS.
+  platform:
+    build: ./platform
+    ports:
+      - "${PLATFORM_PORT:-8081}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:
   media:

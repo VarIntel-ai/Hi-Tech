@@ -126,7 +126,7 @@ def use_org(org, user=None, alias=None):
         _everyone.reset(tokens[2])
         _user.reset(tokens[3])  # also undoes a set_user() made inside (the request's signed-in user)
         _slug.reset(tokens[4])
-        set_connection_org(current_alias(), _org.get())
+        set_connection_org(current_alias(), ALL if _everyone.get() else _org.get())  # back to the outer work's
 
 
 @contextmanager
@@ -154,7 +154,7 @@ def platform(alias=None):
         _alias.reset(tokens[1])
         _everyone.reset(tokens[2])
         _user.reset(tokens[3])  # a sign-in checked inside must not stamp the next request's rows
-        set_connection_org(current_alias(), _org.get())
+        set_connection_org(current_alias(), ALL if _everyone.get() else _org.get())  # back to the outer work's
 
 
 def _org_row(org_id):

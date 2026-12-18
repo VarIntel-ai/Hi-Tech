@@ -1,0 +1,21 @@
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import './alignui/theme.css';
+
+@layer base {
+  :root {
+    --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-geist-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  html {
+    @apply antialiased;
+  }
+  body {
+    @apply m-0 bg-bg-weak-50 font-sans text-paragraph-sm text-text-strong-950;
+  }
+  td,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}

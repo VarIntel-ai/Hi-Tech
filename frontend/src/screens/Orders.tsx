@@ -210,7 +210,7 @@ export function OrderEditor() {
             <thead>
               <tr>
                 <Th className="w-8">#</Th><Th className="min-w-[240px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
-                <Th>Delivery date</Th><Th title="Line no. on the customer's PO">PO line</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th>Remarks</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th><Th>Line</Th>{editable && <Th />}
+                <Th>Delivery date</Th><Th title="Line no. on the customer's PO">PO line</Th><Th align="right" title="Quantity per packet for this customer; 0 = item standard">Per packet</Th><Th align="right">Invoiced</Th><Th align="right">Value</Th><Th>Line</Th>{editable && <Th />}
               </tr>
             </thead>
             <tbody>
@@ -224,6 +224,9 @@ export function OrderEditor() {
                     ) : (
                       <><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></>
                     )}
+                    {editable
+                      ? <TextInput size="xsmall" className="mt-1" placeholder="Line remarks" aria-label={`Remarks for line ${i + 1}`} maxLength={200} value={l.remarks ?? ''} onChange={(v) => setLine(i, { remarks: v })} />
+                      : l.remarks && <div className="text-paragraph-xs text-text-sub-600">{l.remarks}</div>}
                   </Td>
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-24" aria-label="Quantity" type="number" step="any" value={l.qty} onChange={(v) => setLine(i, { qty: v })} /> : Number(l.qty) ? qty(l.qty) : <span className="text-text-sub-600">Open</span>}</Td>
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-28" aria-label="Rate" type="number" step="any" value={l.rate} onChange={(v) => setLine(i, { rate: v })} /> : money(l.rate)}</Td>
@@ -231,7 +234,6 @@ export function OrderEditor() {
                   <Td className="whitespace-nowrap">{editable ? <TextInput size="xsmall" className="w-36" aria-label="Delivery date" type="date" value={l.delivery_date} onChange={(v) => setLine(i, { delivery_date: v || null })} /> : date(l.delivery_date)}</Td>
                   <Td>{editable ? <TextInput size="xsmall" className="w-16" aria-label={`Customer PO line for line ${i + 1}`} maxLength={10} value={l.customer_po_line ?? ''} onChange={(v) => setLine(i, { customer_po_line: v })} /> : l.customer_po_line}</Td>
                   <Td align="right" className="tabular-nums">{editable ? <TextInput size="xsmall" align="right" className="w-20" aria-label="Quantity per packet" type="number" step="any" value={l.pack_qty} onChange={(v) => setLine(i, { pack_qty: v })} /> : Number(l.pack_qty) ? qty(l.pack_qty) : ''}</Td>
-                  <Td>{editable ? <TextInput size="xsmall" className="w-36" aria-label={`Remarks for line ${i + 1}`} maxLength={200} value={l.remarks ?? ''} onChange={(v) => setLine(i, { remarks: v })} /> : l.remarks}</Td>
                   <Td align="right" muted className="tabular-nums">{qty(l.invoiced_qty ?? 0)}</Td>
                   <Td align="right" strong className="tabular-nums">{money(Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100))}</Td>
                   <Td className="whitespace-nowrap">
@@ -254,7 +256,7 @@ export function OrderEditor() {
             </tbody>
             <tfoot>
               <tr>
-                <Tf colSpan={10} align="right" className="font-normal text-text-sub-600">Order value before tax</Tf>
+                <Tf colSpan={9} align="right" className="font-normal text-text-sub-600">Order value before tax</Tf>
                 <Tf align="right" className="tabular-nums">{money(total)}</Tf>
                 <Tf />
                 {editable && <Tf />}

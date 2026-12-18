@@ -159,13 +159,18 @@ def gstin(state_code, pan):
     return first + gstin_check_char(first)
 
 
+# Rights a role gets only by naming them under "custom", never through a wildcard such as "view core.*": the management
+# dashboard is its own decision (see core migration 0034), not part of "may view the company's settings".
+ONLY_BY_NAME = ["view_management_dashboard"]
+
+
 def _perms(action, specs):
     qs = Permission.objects.none()
     for spec in specs:
         app, _, model = spec.partition(".") if spec != "*" else ("*", "", "*")
         base = Permission.objects.filter(content_type__app_label__in=APPS if app == "*" else [app])
         if action != "custom":
-            base = base.filter(codename__startswith=f"{action}_")
+            base = base.filter(codename__startswith=f"{action}_").exclude(codename__in=ONLY_BY_NAME)
             if model not in ("*", ""):
                 base = base.filter(content_type__model=model)
         else:

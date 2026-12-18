@@ -687,6 +687,13 @@ class ManagementDashboardRight(TestCase):
         role = Group.objects.get(name="Accounts manager")
         self.assertTrue(role.permissions.filter(codename="view_management_dashboard").exists())
 
+    def test_wildcard_roles_do_not_pick_up_the_dashboard(self):
+        call_command("seed_demo", stdout=StringIO())
+        from django.contrib.auth.models import Group
+
+        holders = set(Group.objects.filter(permissions__codename="view_management_dashboard").values_list("name", flat=True))
+        self.assertEqual(holders, {"Accounts manager"})  # "view core.*" (Administrator, Master data) does not include it
+
 
 class DashboardPermissionCarryOver(TestCase):
     """Migration core 0034: who keeps the dashboard on the day the new permission ships."""

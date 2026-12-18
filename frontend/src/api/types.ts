@@ -38,6 +38,7 @@ export interface Company {
   /** Reason a new NRGP challan starts with: BIN, RWK, REJ, ASIS or OTH. */
   nrgp_default_reason?: string
   receipt_store?: string
+  rejection_note_reopens_challans?: boolean
   round_off_invoice: boolean
   /** Job work receipts need the F57 no. typed in, digits only. */
   f57_mandatory: boolean

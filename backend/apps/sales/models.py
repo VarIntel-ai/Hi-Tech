@@ -410,6 +410,8 @@ class SalesNote(TaxDocument):
 
     note_type = models.CharField(max_length=2, choices=NoteType.choices)
     against_invoice = models.ForeignKey(SalesInvoice, null=True, blank=True, on_delete=models.PROTECT, related_name="notes")
+    # A rejection note on a job work bill puts its parts back on the challans: the company's setting when it was posted.
+    reopens_challans = models.BooleanField(default=True)
     reason = models.CharField(max_length=5, choices=Reason.choices, default=Reason.RATE)
     gst_reason = models.CharField(max_length=2, choices=GstReason.choices, blank=True)
     customer_ref_no = models.CharField(max_length=30, blank=True,
@@ -445,8 +447,11 @@ class SalesNote(TaxDocument):
     def puts_parts_back(self):
         """On a job work bill, the parts it credits count as still with us, on the challans the bill took them from.
         CMC does this for wrong-bill notes (D_TYPE S: 96 knock-off rows, 87,751 parts) without any stock entry; the
-        app also does it for rejection returns, whose parts come back into stock."""
-        return self.note_type == self.NoteType.CREDIT and self.reason in (self.Reason.REJECTION, self.Reason.WRONG)
+        app also does it for rejection returns, whose parts come back into stock, when the company's setting says so at
+        posting (reopens_challans)."""
+        if self.note_type != self.NoteType.CREDIT:
+            return False
+        return self.reason == self.Reason.WRONG or (self.reason == self.Reason.REJECTION and self.reopens_challans)
 
     def get_gst_reason(self):
         """The GST reason, or the usual one for the note's reason when none was picked."""

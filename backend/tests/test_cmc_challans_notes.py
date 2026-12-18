@@ -211,6 +211,25 @@ class CreditNoteTests(Fixtures, TestCase):
         self.assertEqual(self._balance(self.a, self.b), [0, D("208")])  # newest challan first
         self.assertEqual(SalesNote.objects.get(pk=res.data["id"]).gst_reason, "01")
 
+    def test_rejection_leaves_challans_when_the_company_says_so(self):
+        """Company setting off: the rejected parts only come into store, as CMC's J / L notes do. The note keeps the
+        choice it was posted under, so switching the setting on later does not reopen its challans."""
+        self.company.rejection_note_reopens_challans = False
+        self.company.save(update_fields=["rejection_note_reopens_challans"])
+        res = self._note("REJ", [{"item": self.plate.pk, "qty": "50", "rate": "4.29"}], self.bill)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertFalse(SalesNote.objects.get(pk=res.data["id"]).reopens_challans)
+        self.assertEqual(self._balance(self.a, self.b), [0, D("158")])
+        self.company.rejection_note_reopens_challans = True
+        self.company.save(update_fields=["rejection_note_reopens_challans"])
+        self.assertEqual(self._balance(self.a, self.b), [0, D("158")])
+        # A wrong-bill note still puts parts back whatever the setting, as CMC does.
+        self.company.rejection_note_reopens_challans = False
+        self.company.save(update_fields=["rejection_note_reopens_challans"])
+        res = self._note("WRONG", [{"item": self.plate.pk, "qty": "10", "rate": "4.29"}], self.bill)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(sum(self._balance(self.a, self.b)), D("168"))
+
 
 @override_settings(MEDIA_ROOT="/tmp/erp-test-media")
 class NrgpLineGstTests(Fixtures, TestCase):

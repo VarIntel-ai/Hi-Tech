@@ -3,7 +3,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.core import audit
@@ -252,9 +252,9 @@ def _less_credited(company, returned, *, party_ids, item_ids, as_on=None):
 
     notes = SalesNoteLine.objects.filter(
         note__company__in=units_of(company), note__status=DocStatus.POSTED, note__note_type=SalesNote.NoteType.CREDIT,
-        note__reason__in=[SalesNote.Reason.REJECTION, SalesNote.Reason.WRONG], note__party_id__in=party_ids,
-        item_id__in=item_ids, note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
+        note__party_id__in=party_ids, item_id__in=item_ids, note__against_invoice_id__in=JobWorkReturn.objects.values("invoice_id"),
     )
+    notes = notes.filter(Q(note__reason=SalesNote.Reason.WRONG) | Q(note__reason=SalesNote.Reason.REJECTION, note__reopens_challans=True))
     if as_on:
         notes = notes.filter(note__date__lte=as_on)
 

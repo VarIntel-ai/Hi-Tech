@@ -50,6 +50,16 @@ def local_username(username, org_slug=None):
     return rest if org_slug is None or prefix == org_slug else username
 
 
+# A platform admin's stand-in in a database they don't live in (see moving._carry_visitors): their id and name only,
+# so work they did there keeps their name. This unusable password is the lasting mark: such a row is never a person of
+# the organisation (never listed, never given a home, never copied as a user) and can never sign in.
+REFERENCE_PASSWORD = "!platform-admin-reference"
+
+
+def is_reference(user):
+    return getattr(user, "password", None) == REFERENCE_PASSWORD
+
+
 def platform_admins():
     """Usernames (as stored) of Varintel's platform admins: PLATFORM_ADMINS, comma separated."""
     import os

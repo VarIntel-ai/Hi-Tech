@@ -27,6 +27,7 @@ from .context import get_company, user_companies
 from .grid import BOOL, DATETIME, Col
 from .models import Company, CompanyMembership, DocType, NumberSeries, UserSecurity
 from .permissions import require_perm
+from .usernames import REFERENCE_PASSWORD
 
 User = get_user_model()
 
@@ -365,6 +366,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
 
         # Varintel's platform admins are listed only in their own organisation, not in every client's list.
         qs = (User.objects.filter(Q(memberships__company=company) | Q(is_superuser=True, security__organisation_id=explicit_org_id())).distinct()
+              .exclude(password=REFERENCE_PASSWORD)  # platform admins' stand-ins (moving._carry_visitors)
               .select_related("security").prefetch_related("groups", "memberships__account_groups", "user_permissions__content_type").order_by("-is_active", "username"))
         role = self.request.query_params.get("role")
         if str(role or "").isdigit():

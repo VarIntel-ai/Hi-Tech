@@ -383,3 +383,39 @@ class ConsoleLicenceTests(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         # the client itself is still held to its subscription (now renewed: open again)
         self.assertEqual(r.json()["valid_until"], "2030-01-01")
+
+
+class ReferenceRowTests(TestCase):
+    """A platform admin's stand-in in a client's database (moving._carry_visitors) is never a person of the client."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+
+    def test_a_reference_row_gets_no_home_is_never_listed_and_cannot_sign_in(self):
+        from apps.core.models import CompanyMembership, UserSecurity
+        from apps.core.usernames import REFERENCE_PASSWORD
+
+        User = get_user_model()
+        org = Organisation.objects.order_by("pk").first()
+        with use_org(org):
+            ref = User.objects.create(username="ref_admin", password=REFERENCE_PASSWORD, is_active=False)
+            self.assertFalse(UserSecurity._base_manager.filter(user=ref).exists())  # made with no home
+            with self.assertRaises(ValueError):
+                UserSecurity.of(ref)
+            company = Company.objects.first()
+            CompanyMembership.objects.create(user=ref, company=company)
+            admin = User.objects.get(username="admin")
+            admin.set_password(PW)
+            admin.save()
+        token = self.client.post("/api/auth/login/", {"username": "admin", "password": PW},
+                                 content_type="application/json").json()["token"]
+        h = {"HTTP_AUTHORIZATION": f"Token {token}", "HTTP_X_COMPANY": str(company.pk)}
+        r = self.client.get("/api/users/", **h)
+        rows = r.json().get("results", r.json()) if isinstance(r.json(), dict) else r.json()
+        self.assertNotIn("ref_admin", [u["username"] for u in rows])
+        self.assertEqual(self.client.get(f"/api/users/{ref.pk}/", **h).status_code, 404)
+        self.assertFalse(ref.has_usable_password())
+        r = self.client.post("/api/auth/login/", {"username": "ref_admin", "password": REFERENCE_PASSWORD},
+                             content_type="application/json")
+        self.assertEqual(r.status_code, 400)

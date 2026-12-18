@@ -20,6 +20,8 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
 
+from .usernames import REFERENCE_PASSWORD
+
 INT_STEP = 10**7
 BIG_STEP = 10**12
 REFERENCE = {"core.state", "core.pincode", "masters.hsncatalog"}  # the same lists in every database
@@ -49,8 +51,8 @@ def plan(src_alias, org_id, superusers=True):
 
     with connections[src_alias].cursor() as c:
         c.execute(f"SELECT user_id FROM {_q(UserSecurity._meta.db_table)} s JOIN {_q(User._meta.db_table)} u "
-                  "ON u.id = s.user_id WHERE s.organisation_id = %s AND (%s OR NOT u.is_superuser)",
-                  [org_id, superusers])
+                  "ON u.id = s.user_id WHERE s.organisation_id = %s AND (%s OR NOT u.is_superuser) AND u.password <> %s",
+                  [org_id, superusers, REFERENCE_PASSWORD])
         users = [r[0] for r in c.fetchall()]
         c.execute(f"SELECT group_id FROM {_q(OrgRole._meta.db_table)} WHERE organisation_id = %s", [org_id])
         groups = [r[0] for r in c.fetchall()]
@@ -145,11 +147,12 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
     # kept; their links are added only where missing.
     shared_people = {User._meta.db_table, User.groups.through._meta.db_table,
                      User.user_permissions.through._meta.db_table, Token._meta.db_table}
+    security_table = "core_usersecurity"
     counts = {}
     outsiders = {}  # user id -> columns naming them, of people who would not move with the organisation
     # Platform admins may be named without moving (see _carry_visitors). Known from the shared database, where they
     # live: an own database only holds reference rows for them (not superusers).
-    visitors = _platform_admin_ids(DEFAULT_DB_ALIAS)
+    visitors = _platform_admin_ids(DEFAULT_DB_ALIAS) | _reference_ids(src_alias)
     src = connections[src_alias]
     dst = connections[dst_alias]
     # Every table read from one snapshot of the source, so the copy is consistent even if something writes there.
@@ -196,6 +199,8 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
                     rows = []
                     for row in batch:
                         row = [_adapt(v) for v in row]
+                        if table == security_table and row[index["user_id"]] in visitors:
+                            continue  # a platform admin's home is never here (see _carry_visitors)
                         for column, (kind, nullable) in fix.items():
                             i = index[column]
                             if row[i] is None:
@@ -246,6 +251,13 @@ def _platform_admin_ids(alias):
         return {r[0] for r in c.fetchall()}
 
 
+def _reference_ids(alias):
+    """Ids of platform admins' reference rows in `alias`: whoever they were, whatever PLATFORM_ADMINS says now."""
+    with connections[alias].cursor() as c:
+        c.execute(f"SELECT id FROM {_q(get_user_model()._meta.db_table)} WHERE password = %s", [REFERENCE_PASSWORD])
+        return {r[0] for r in c.fetchall()}
+
+
 def _carry_visitors(s, d, dst_alias, visitors, special, steps, users):
     """Platform admins who worked in the organisation (named as who did something) don't move with it: they belong to
     Varintel and live in the shared database. So that their names stay on that work, the target gets a reference row
@@ -275,8 +287,8 @@ def _carry_visitors(s, d, dst_alias, visitors, special, steps, users):
         if dst_alias == DEFAULT_DB_ALIAS:
             raise MoveError(f"Platform admin '{username}' (id {pk}) is named here but missing in the shared database.")
         d.execute(f"INSERT INTO {table} (id, password, last_login, is_superuser, username, first_name, last_name, "
-                  "email, is_staff, is_active, date_joined) VALUES (%s, '!', NULL, false, %s, %s, %s, '', false, false, %s)",
-                  [pk, username, first, last, joined])
+                  "email, is_staff, is_active, date_joined) VALUES (%s, %s, NULL, false, %s, %s, %s, '', false, false, %s)",
+                  [pk, REFERENCE_PASSWORD, username, first, last, joined])
 
 
 def changed_since(org_id, alias, then):

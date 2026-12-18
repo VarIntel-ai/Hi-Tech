@@ -254,6 +254,10 @@ class UserSecurity(OrgStamped):
     @classmethod
     def of(cls, user):
         # A platform admin's row sits in their own organisation, so look across organisations.
+        from .usernames import is_reference
+
+        if is_reference(user):  # a stand-in has no home here; giving it one would make it a person of the client
+            raise ValueError(f"{user.username} is a platform admin's reference row, not a user of this organisation.")
         return cls._base_manager.get_or_create(user=user)[0]
 
     def save(self, *args, **kwargs):
@@ -780,7 +784,9 @@ models.signals.post_delete.connect(_organisations_changed, sender=Organisation, 
 
 def _user_saved(sender, instance, created, raw=False, **kwargs):
     """Every login belongs to an organisation (its UserSecurity row): the one it was made in."""
-    if created and not raw:
+    from .usernames import is_reference
+
+    if created and not raw and not is_reference(instance):
         UserSecurity._base_manager.get_or_create(user=instance)
 
 

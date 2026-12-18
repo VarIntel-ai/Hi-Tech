@@ -152,7 +152,9 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
     outsiders = {}  # user id -> columns naming them, of people who would not move with the organisation
     # Platform admins may be named without moving (see _carry_visitors). Known from the shared database, where they
     # live: an own database only holds reference rows for them (not superusers).
-    visitors = _platform_admin_ids(DEFAULT_DB_ALIAS) | _reference_ids(src_alias)
+    # People who move with the organisation (a platform admin whose home it is) are never visitors: their home and
+    # settings move with them.
+    visitors = (_platform_admin_ids(DEFAULT_DB_ALIAS) | _reference_ids(src_alias)) - set(users)
     src = connections[src_alias]
     dst = connections[dst_alias]
     # Every table read from one snapshot of the source, so the copy is consistent even if something writes there.

@@ -10,7 +10,8 @@ import Login from './pages/Login'
 import NewOrganisation from './pages/NewOrganisation'
 import Organisation from './pages/Organisation'
 import Organisations from './pages/Organisations'
-import { Spinner } from './ui'
+import * as Button from '@/alignui/button'
+import { Problem, Spinner } from './ui'
 
 export default function App() {
   const [signedIn, setSignedIn] = useState(() => !!token.get())
@@ -27,13 +28,6 @@ export default function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('me/'), enabled: signedIn })
 
   if (!signedIn) return <Login onSignedIn={() => setSignedIn(true)} />
-  if (me.isPending)
-    return (
-      <div className="grid min-h-screen place-items-center">
-        <Spinner />
-      </div>
-    )
-
   const signOut = async () => {
     try {
       await api('auth/logout/', { method: 'POST' })
@@ -44,6 +38,25 @@ export default function App() {
     qc.clear()
     setSignedIn(false)
   }
+
+  if (me.isPending)
+    return (
+      <div className="grid min-h-screen place-items-center">
+        <Spinner />
+      </div>
+    )
+  if (!me.data)
+    return (
+      <div className="grid min-h-screen place-items-center px-4">
+        <div className="flex max-w-sm flex-col gap-3">
+          <Problem>The console can't reach the server: {me.error?.message ?? 'no answer'}.</Problem>
+          <div className="flex gap-2">
+            <Button.Root size="small" onClick={() => void me.refetch()}>Try again</Button.Root>
+            <Button.Root size="small" mode="stroke" variant="neutral" onClick={() => void signOut()}>Sign out</Button.Root>
+          </div>
+        </div>
+      </div>
+    )
 
   return (
     <div className="flex min-h-screen">
@@ -75,9 +88,9 @@ export default function App() {
         <div className="mx-auto max-w-6xl">
           <Routes>
             <Route path="/" element={<Navigate to="/organisations" replace />} />
-            <Route path="/organisations" element={<Organisations me={me.data!} />} />
-            <Route path="/organisations/new" element={<NewOrganisation me={me.data!} />} />
-            <Route path="/organisations/:id" element={<Organisation me={me.data!} />} />
+            <Route path="/organisations" element={<Organisations me={me.data} />} />
+            <Route path="/organisations/new" element={<NewOrganisation me={me.data} />} />
+            <Route path="/organisations/:id" element={<Organisation me={me.data} />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="/admins" element={<Admins />} />
             <Route path="*" element={<Navigate to="/organisations" replace />} />

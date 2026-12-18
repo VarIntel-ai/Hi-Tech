@@ -166,13 +166,16 @@ ONLY_BY_NAME = ["view_management_dashboard"]
 
 
 def _seed_org():
-    """The organisation the demo seed belongs to: ERP_ORG or DEFAULT_ORG_SLUG when that one exists, else the first one
-    (made now on an empty database, as at a first start)."""
-    slug = os.environ.get("ERP_ORG", "").strip() or os.environ.get("DEFAULT_ORG_SLUG", "").strip()
-    org = Organisation.objects.filter(slug=slug).first() if slug else None
-    if org is None:
-        org = Organisation.objects.order_by("pk").first()
-    return org if org is not None else Organisation.objects.get(pk=current_org_id())
+    """The organisation the demo seed belongs to: always the first one (High Tech's on its server; made now on an empty
+    database, as at a first start). Its roles and logins (admin, billing) keep plain names, which only the first
+    organisation has, so seeding any other one would reset the first one's roles instead: that is refused."""
+    first = Organisation.objects.order_by("pk").first()
+    if first is None:
+        first = Organisation.objects.get(pk=current_org_id())
+    slug = os.environ.get("ERP_ORG", "").strip()
+    if slug and slug != first.slug:
+        raise CommandError(f"seed_demo only seeds the first organisation ({first.slug}), not {slug}.")
+    return first
 
 
 def _perms(action, specs):

@@ -65,6 +65,22 @@ class OrganisationTests(TestCase):
             self.assertEqual(Company.objects.filter(code="HT1").count(), 1)
             self.assertFalse(Company.objects.filter(code="HT2").exists())  # the seed added nothing to the other client
 
+    def test_start_up_seed_refuses_another_organisation(self):
+        """The seed's roles and logins are the first organisation's: naming another one must not touch them."""
+        from unittest import mock
+
+        from django.core.management.base import CommandError
+
+        role = Group.objects.get(name="Billing clerk")
+        before = set(role.permissions.values_list("pk", flat=True))
+        role.permissions.clear()
+        with mock.patch.dict("os.environ", {"ERP_ORG": "other"}), self.assertRaises(CommandError):
+            call_command("seed_demo", stdout=StringIO())
+        self.assertFalse(role.permissions.exists())  # nothing reset in the first organisation
+        with use_org(self.other):
+            self.assertFalse(Company.objects.filter(code__in=["HT1", "HT2"]).exists())
+        role.permissions.set(before)
+
     def test_every_row_is_stamped_with_its_organisation(self):
         self.assertEqual(self.ht1.organisation_id, self.first.pk)
         self.assertEqual(self.oc1.organisation_id, self.other.pk)

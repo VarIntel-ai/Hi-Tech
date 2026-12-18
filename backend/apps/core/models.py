@@ -12,10 +12,74 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from .tenancy import OrgQuerySet, OrgStamped, org_manager
 from .validators import validate_gstin, validate_pan, validate_pincode
+
+
+class Organisation(models.Model):
+    """A client organisation of Varintel's (High Tech, Motorblast, ...): the group above its units.
+
+    One app serves them all. Requests reach an organisation by its address: <slug>.varintel.ai, or one of `domains`.
+    Its data sits in the shared database or, by its choice, in a database of its own with the same structure
+    (`database`; the connection details are an OrgDatabase row)."""
+
+    class Storage(models.TextChoices):
+        SHARED = "shared", "Shared database"
+        OWN = "own", "Own database"
+
+    slug = models.SlugField(max_length=30, unique=True,
+                            help_text="Short name, also its address: <slug>.varintel.ai")
+    name = models.CharField(max_length=200)
+    domains = models.JSONField(default=list, blank=True, help_text="Other host names that open this organisation")
+    database = models.CharField(max_length=10, choices=Storage.choices, default=Storage.SHARED)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    left_behind = models.JSONField(null=True, blank=True, editable=False,
+                                   help_text="After a move: where the old rows are and their fingerprint at the copy, "
+                                             "so they are deleted only if nothing changed them since")
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class OrgDatabase(models.Model):
+    """How to reach an organisation's own database (kept only in the control database). Hosted by Varintel, or on
+    the client's own server; the same structure either way. The password is kept encrypted."""
+
+    class Host(models.TextChoices):
+        VARINTEL = "varintel", "Hosted by Varintel"
+        CLIENT = "client", "Client's own server"
+
+    organisation = models.OneToOneField(Organisation, on_delete=models.CASCADE, related_name="own_database")
+    hosted_by = models.CharField(max_length=10, choices=Host.choices, default=Host.VARINTEL)
+    host = models.CharField(max_length=200)
+    port = models.PositiveIntegerField(default=5432)
+    name = models.CharField(max_length=63, help_text="Database name")
+    user = models.CharField(max_length=63)
+    password_encrypted = models.TextField(blank=True)
+    sslmode = models.CharField(max_length=20, blank=True, help_text="e.g. require, for a client's server")
+    note = models.CharField(max_length=200, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.organisation}: {self.user}@{self.host}:{self.port}/{self.name}"
+
+    def set_password(self, raw):
+        from .crypto import encrypt
+
+        self.password_encrypted = encrypt(raw)
+
+    def get_password(self):
+        from .crypto import decrypt
+
+        return decrypt(self.password_encrypted)
 
 
 class State(models.Model):
@@ -48,10 +112,10 @@ class Pincode(models.Model):
         return f"{self.code} ({self.state.name})"
 
 
-class Company(models.Model):
+class Company(OrgStamped):
     """A legal entity or registered unit that issues its own invoices."""
 
-    code = models.CharField(max_length=10, unique=True)
+    code = models.CharField(max_length=10)
     name = models.CharField(max_length=200)
     legal_name = models.CharField(max_length=200, blank=True)
     gstin = models.CharField(max_length=15, blank=True, validators=[validate_gstin])
@@ -120,6 +184,7 @@ class Company(models.Model):
     class Meta:
         ordering = ["code"]
         verbose_name_plural = "companies"
+        constraints = [models.UniqueConstraint(fields=["organisation", "code"], name="company_code_per_org")]
         # The management dashboard is its own right, so a user can work every screen and still not see it.
         permissions = [("view_management_dashboard", "Can see the management dashboard")]
 
@@ -131,7 +196,7 @@ class Company(models.Model):
             raise ValidationError({"gstin": "GSTIN state code does not match the company's state."})
 
 
-class CompanyMembership(models.Model):
+class CompanyMembership(OrgStamped):
     """Which companies a user may work in (legacy: per-company logins)."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships")
@@ -152,8 +217,13 @@ class CompanyMembership(models.Model):
         return f"{self.user} @ {self.company.code}"
 
 
-class UserSecurity(models.Model):
-    """Password state of a login: a password set by an administrator must be changed at the next sign-in."""
+class UserSecurity(OrgStamped):
+    """Password state of a login: a password set by an administrator must be changed at the next sign-in.
+
+    One row per login, read by user wherever that login works, so not filtered by organisation (nor locked by it,
+    rls.UNLOCKED); `organisation` is the login's home organisation (usernames.belongs_to)."""
+
+    objects = models.Manager.from_queryset(OrgQuerySet)()
 
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="security")
     must_change_password = models.BooleanField(default=False)
@@ -185,10 +255,52 @@ class UserSecurity(models.Model):
 
     @classmethod
     def of(cls, user):
-        return cls.objects.get_or_create(user=user)[0]
+        # A platform admin's row sits in their own organisation, so look across organisations.
+        from .usernames import is_reference
+
+        if is_reference(user):  # a stand-in has no home here; giving it one would make it a person of the client
+            raise ValueError(f"{user.username} is a platform admin's reference row, not a user of this organisation.")
+        return cls._base_manager.get_or_create(user=user)[0]
+
+    def save(self, *args, **kwargs):
+        # Every login gets its row the moment it is made (the user post_save below). Code that then makes the row
+        # again, as it always did, fills in that row instead of failing on "one per user".
+        if self._state.adding and self.pk is None and self.user_id:
+            mine = type(self)._base_manager.filter(user_id=self.user_id).values(
+                "pk", "organisation_id", "created_at", "created_by_id").first()
+            if mine is not None:
+                self.pk, self.organisation_id = mine["pk"], mine["organisation_id"]
+                self.created_at, self.created_by_id = mine["created_at"], mine["created_by_id"]
+                self._state.adding = False
+                kwargs.pop("force_insert", None)
+        super().save(*args, **kwargs)
 
 
-class FinancialYear(models.Model):
+class OrgRole(OrgStamped):
+    """Which organisation a role (Django group) belongs to. Each organisation has its own roles; Django keeps one
+    list of group names, so a role made for an organisation is stored as '<slug>+<name>' and shown as <name>
+    (High Tech's roles, made before organisations, keep their plain names)."""
+
+    group = models.OneToOneField("auth.Group", on_delete=models.CASCADE, related_name="org_role")
+
+    def __str__(self):
+        return self.group.name
+
+
+def org_roles():
+    """The current organisation's roles (Django groups)."""
+    from django.contrib.auth.models import Group
+
+    from .tenancy import explicit_org_id
+
+    org = explicit_org_id()
+    qs = Group.objects.all()
+    if org is not None:
+        qs = qs.filter(org_role__organisation_id=org)
+    return qs
+
+
+class FinancialYear(OrgStamped):
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name="financial_years")
     name = models.CharField(max_length=9, help_text="e.g. 2026-27")
     start_date = models.DateField()
@@ -253,7 +365,7 @@ class DocType(models.TextChoices):
 _SERIES_CHARS = re.compile(r"^[A-Za-z0-9/\-]*$")
 
 
-class NumberSeries(models.Model):
+class NumberSeries(OrgStamped):
     """Document number series (legacy SERIES / SR_CODE).
 
     GST requires invoice numbers to be unique per financial year, at most 16
@@ -405,7 +517,7 @@ class NumberSeries(models.Model):
         return number
 
 
-class NumberSeriesCounter(models.Model):
+class NumberSeriesCounter(OrgStamped):
     """Next number of a monthly / daily series in one month or day (legacy SERIES.YMD = M / D)."""
 
     series = models.ForeignKey(NumberSeries, on_delete=models.CASCADE, related_name="counters")
@@ -420,7 +532,7 @@ class NumberSeriesCounter(models.Model):
         return f"{self.series.code} {self.period_start}: next {self.next_number}"
 
 
-class AuditLog(models.Model):
+class AuditLog(OrgStamped):
     """Who did what, when, from where (legacy LOG table)."""
 
     class Action(models.TextChoices):
@@ -461,7 +573,7 @@ class AuditLog(models.Model):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.user} {self.action} {self.model} {self.object_repr}"
 
 
-class _AppendOnlyQuerySet(models.QuerySet):
+class _AppendOnlyQuerySet(OrgQuerySet):
     def update(self, **kwargs):
         raise PermissionError("Document history can't be changed.")
 
@@ -469,7 +581,7 @@ class _AppendOnlyQuerySet(models.QuerySet):
         raise PermissionError("Document history can't be deleted.")
 
 
-class DocumentRevision(models.Model):
+class DocumentRevision(OrgStamped):
     """A full copy of a document, header and lines, after each add / edit / post / authorise / cancel, and as it
     was when deleted (legacy VMAS_LOG + VDATA_LOG). Revision 1, 2, 3... per document; the screen compares one
     revision with the one before it. Written by audit.record() for every document in audit.DOCUMENTS, so it can't
@@ -492,7 +604,7 @@ class DocumentRevision(models.Model):
     # True when this is the first copy kept of a document that was made before history was kept.
     baseline = models.BooleanField(default=False)
 
-    objects = _AppendOnlyQuerySet.as_manager()
+    objects = org_manager(_AppendOnlyQuerySet)
 
     class Meta:
         ordering = ["model", "object_id", "revision"]
@@ -511,11 +623,10 @@ class DocumentRevision(models.Model):
         raise PermissionError("Document history can't be deleted.")
 
 
-class PlatformLimits(models.Model):
+class PlatformLimits(OrgStamped):
     """What Varintel allows this customer: how many companies, plants and users (0 = no limit).
 
-    Each customer runs its own copy of the app, so these limits are the customer's account: one row for the whole
-    copy, set by Varintel (superusers) only. Lowering a limit never removes anything; it only stops new additions.
+    One row per client organisation (its account), set by Varintel (platform admins) only. Lowering a limit never removes anything; it only stops new additions.
     """
 
     max_companies = models.PositiveIntegerField(default=0, help_text="Active companies (one per PAN); 0 = no limit")
@@ -531,6 +642,7 @@ class PlatformLimits(models.Model):
     class Meta:
         verbose_name = "platform limits"
         verbose_name_plural = "platform limits"
+        constraints = [models.UniqueConstraint(fields=["organisation"], name="platform_limits_one_per_org")]
 
     def __str__(self):
         return "Platform limits"
@@ -539,13 +651,20 @@ class PlatformLimits(models.Model):
     def get(cls):
         return cls.objects.order_by("pk").first() or cls()
 
+    @classmethod
+    def for_update(cls):
+        from .tenancy import current_org_id
+
+        cls.objects.get_or_create(organisation_id=current_org_id())
+        return cls.objects.select_for_update().get(organisation_id=current_org_id())
+
 
 def _branding_path(instance, filename):
     # A new name for every picture: the logo's address (and so the browser's cached copy) changes with each upload.
-    return f"branding/logo-{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+    return f"org-{instance.organisation_id}/branding/logo-{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
 
 
-class Branding(models.Model):
+class Branding(OrgStamped):
     """The group's own name and logo, shown at the top left of every screen. One row for the whole app copy: a
     customer's group sits above all its units (companies)."""
 
@@ -557,7 +676,8 @@ class Branding(models.Model):
         verbose_name = "branding"
         verbose_name_plural = "branding"
         # Only ever one row, number 1: the database refuses a second.
-        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="branding_single_row")]
+        # One row per organisation.
+        constraints = [models.UniqueConstraint(fields=["organisation"], name="branding_one_per_org")]
 
     def __str__(self):
         return self.name or "Branding"
@@ -565,16 +685,18 @@ class Branding(models.Model):
     @classmethod
     def get(cls):
         """For reading: the row, or an unsaved empty one."""
-        return cls.objects.filter(pk=1).first() or cls(pk=1)
+        return cls.objects.order_by("pk").first() or cls()
 
     @classmethod
     def for_update(cls):
         """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
-        cls.objects.get_or_create(pk=1)
-        return cls.objects.select_for_update().get(pk=1)
+        from .tenancy import current_org_id
+
+        cls.objects.get_or_create(organisation_id=current_org_id())
+        return cls.objects.select_for_update().get(organisation_id=current_org_id())
 
 
-class LoginNetwork(models.Model):
+class LoginNetwork(OrgStamped):
     """Sign in only from the office network (SYS-10; legacy CMC let only registered PCs connect, CONN_MACS).
 
     One row for the whole app copy (each customer organisation runs its own copy, as Branding). When on, a login or
@@ -590,22 +712,25 @@ class LoginNetwork(models.Model):
     class Meta:
         verbose_name = "login network"
         verbose_name_plural = "login network"
-        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="login_network_single_row")]
+        # One row per organisation.
+        constraints = [models.UniqueConstraint(fields=["organisation"], name="login_network_one_per_org")]
 
     def __str__(self):
         return "Login network: " + ("on" if self.enabled else "off")
 
     @classmethod
     def get(cls):
-        return cls.objects.filter(pk=1).first() or cls(pk=1)
+        return cls.objects.order_by("pk").first() or cls()
 
     @classmethod
     def for_update(cls):
-        cls.objects.get_or_create(pk=1)
-        return cls.objects.select_for_update().get(pk=1)
+        from .tenancy import current_org_id
+
+        cls.objects.get_or_create(organisation_id=current_org_id())
+        return cls.objects.select_for_update().get(organisation_id=current_org_id())
 
 
-class GroupSettings(models.Model):
+class GroupSettings(OrgStamped):
     """Settings of the whole organisation (the group above its units). One row for the app copy, like Branding:
     each client organisation runs its own copy, so this is that organisation's choice."""
 
@@ -619,7 +744,8 @@ class GroupSettings(models.Model):
     class Meta:
         verbose_name = "group settings"
         verbose_name_plural = "group settings"
-        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="group_settings_single_row")]
+        # One row per organisation.
+        constraints = [models.UniqueConstraint(fields=["organisation"], name="group_settings_one_per_org")]
 
     def __str__(self):
         return "Group settings"
@@ -627,10 +753,61 @@ class GroupSettings(models.Model):
     @classmethod
     def get(cls):
         """For reading: the row, or an unsaved one with the defaults."""
-        return cls.objects.filter(pk=1).first() or cls(pk=1)
+        return cls.objects.order_by("pk").first() or cls()
 
     @classmethod
     def for_update(cls):
         """For changing, inside a transaction: the row (made if missing), locked until the transaction ends."""
-        cls.objects.get_or_create(pk=1)
-        return cls.objects.select_for_update().get(pk=1)
+        from .tenancy import current_org_id
+
+        cls.objects.get_or_create(organisation_id=current_org_id())
+        return cls.objects.select_for_update().get(organisation_id=current_org_id())
+
+
+def _display_groupname(group):
+    from .usernames import local_username
+
+    return local_username(group.name)
+
+
+def _display_username(user):
+    from .usernames import local_username
+
+    return local_username(user.username)
+
+
+# The name screens and prints show: without the organisation's prefix (apps/core/usernames.py).
+User.add_to_class("display_username", property(_display_username))
+Group.add_to_class("display_name", property(_display_groupname))
+
+
+def _role_joins_organisation(sender, instance, created, raw=False, **kwargs):
+    """A role made anywhere (Users & roles, the admin site, a loader) belongs to the organisation it was made in."""
+    from .tenancy import current_org_id
+
+    if created and not raw and current_org_id() is not None:
+        OrgRole.objects.get_or_create(group=instance)
+
+
+models.signals.post_save.connect(_role_joins_organisation, sender=Group, dispatch_uid="core_group_organisation")
+
+
+def _organisations_changed(sender, **kwargs):
+    from .tenant import forget_cache
+
+    forget_cache()  # this process reads the list again at once (others within tenant.TTL seconds)
+
+
+models.signals.post_save.connect(_organisations_changed, sender=Organisation, dispatch_uid="core_org_saved")
+models.signals.post_delete.connect(_organisations_changed, sender=Organisation, dispatch_uid="core_org_deleted")
+
+
+def _user_saved(sender, instance, created, raw=False, **kwargs):
+    """Every login belongs to an organisation (its UserSecurity row): the one it was made in."""
+    from .usernames import is_reference
+
+    if created and not raw and not is_reference(instance):
+        UserSecurity._base_manager.get_or_create(user=instance)
+
+
+models.signals.post_save.connect(_user_saved, sender=User, dispatch_uid="core_user_organisation")

@@ -60,7 +60,13 @@ def login(request):
         token.delete()
         token = None
     if token is None:
-        token = Token.objects.create(user=user)
+        from django.db import IntegrityError, transaction
+
+        try:
+            with transaction.atomic():
+                token = Token.objects.create(user=user)
+        except IntegrityError:  # another sign-in of the same user made it a moment ago: share it
+            token = Token.objects.get(user=user)
     audit.record("LOGIN", user=user, request=request)
     return Response(_session_payload(user, token))
 
@@ -148,7 +154,9 @@ class CompanyViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.
         from .models import PlatformLimits
 
         if request.method == "PUT":
-            if not request.user.is_superuser:
+            from .usernames import is_platform_admin
+
+            if not is_platform_admin(request.user):
                 raise PermissionDenied("Only Varintel can change the plan's limits.")
             limits = PlatformLimits.get()
             before = audit.snapshot(limits) if limits.pk else {}

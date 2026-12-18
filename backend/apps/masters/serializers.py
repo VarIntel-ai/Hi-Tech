@@ -379,7 +379,7 @@ class PartyCategorySerializer(CompanyScopedSerializer):
 
 class PartyDocumentSerializer(serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
-    uploaded_by_name = serializers.CharField(source="uploaded_by.username", read_only=True, default="")
+    uploaded_by_name = serializers.CharField(source="uploaded_by.display_username", read_only=True, default="")
 
     class Meta:
         model = PartyDocument
@@ -407,7 +407,7 @@ class PartySerializer(CompanyScopedSerializer):
     supplier_group_name = serializers.CharField(source="supplier_group.name", read_only=True, default="")
     category_name = serializers.CharField(source="category.name", read_only=True, default="")
     approval_status_display = serializers.CharField(source="get_approval_status_display", read_only=True)
-    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default="")
+    approved_by_name = serializers.CharField(source="approved_by.display_username", read_only=True, default="")
     documents = PartyDocumentSerializer(many=True, read_only=True)
     tds_section_code = serializers.CharField(source="tds_section.code", read_only=True, default="")
     tds_default_rate = serializers.SerializerMethodField()

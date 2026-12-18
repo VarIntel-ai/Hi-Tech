@@ -40,7 +40,7 @@ def _row(c):
     return {
         "id": c.pk, "name": c.name, "size": c.size, "is_image": _ext(c.file.name) in IMAGE,
         "entry": c.entry_id, "entry_number": c.entry.number if c.entry_id else None,
-        "uploaded_at": c.uploaded_at, "uploaded_by": c.uploaded_by.get_full_name() or c.uploaded_by.username if c.uploaded_by else "",
+        "uploaded_at": c.uploaded_at, "uploaded_by": c.uploaded_by.get_full_name() or c.uploaded_by.display_username if c.uploaded_by else "",
         "url": f"/gate/copies/{c.pk}/file/",
     }
 

@@ -7,6 +7,7 @@
    without its own e-invoice login.
 """
 from io import StringIO
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -98,6 +99,7 @@ class GateNewItemTests(Base):
 
 
 @override_settings(EINVOICE_PROVIDER="mock")
+@mock.patch.dict("os.environ", {"PLATFORM_ADMINS": "admin"})  # the seeded superuser stands for Varintel here
 class PlanLimitTests(Base):
     def _company(self, user=None, **extra):
         pan = extra.pop("pan", "ABCDE1234F")

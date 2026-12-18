@@ -447,7 +447,7 @@ class InspectionSerializer(serializers.ModelSerializer):
                   "dev_reject_qty", "dev_rework_qty", "readings"]
 
     def _name(self, user):
-        return (user.get_full_name() or user.username) if user else ""
+        return (user.get_full_name() or user.display_username) if user else ""
 
     def get_inspected_by_name(self, obj):
         return self._name(obj.inspected_by)

@@ -25,11 +25,12 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgStamped
 
 ZERO = Decimal(0)
 
 
-class Amounts(models.Model):
+class Amounts(OrgStamped):
     """GST totals shared by orders and bills."""
 
     taxable_value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
@@ -47,7 +48,7 @@ class Amounts(models.Model):
         return self.cgst_amount + self.sgst_amount + self.igst_amount + self.cess_amount
 
 
-class LineAmounts(models.Model):
+class LineAmounts(OrgStamped):
     hsn_code = models.CharField(max_length=8, blank=True)
     uqc = models.CharField(max_length=3, blank=True)
     qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
@@ -179,7 +180,7 @@ class PurchaseOrderLine(LineAmounts):
 # ---------------------------------------------------------------- material receipt
 
 
-class MaterialReceipt(models.Model):
+class MaterialReceipt(OrgStamped):
     class Status(models.TextChoices):
         DRAFT = "D", "Awaiting authorisation"
         AUTHORISED = "A", "Authorised"
@@ -228,7 +229,7 @@ class MaterialReceipt(models.Model):
         return f"MRN {self.number}"
 
 
-class MaterialReceiptLine(models.Model):
+class MaterialReceiptLine(OrgStamped):
     receipt = models.ForeignKey(MaterialReceipt, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     po_line = models.ForeignKey(
@@ -415,7 +416,7 @@ class PurchaseBillLine(LineAmounts):
 # ---------------------------------------------------------------- indent
 
 
-class Indent(models.Model):
+class Indent(OrgStamped):
     """A department's request for material. Purpose PURCHASE (purchase requisition): purchase orders are made from
     approved indents. Purpose ISSUE (legacy REQMAS / REQMASRI, series RQ): material to be sent out from the store on a
     returnable issue (sandblasting, repair); approved ones are picked into a returnable issue."""
@@ -465,7 +466,7 @@ class Indent(models.Model):
         return f"Indent {self.number}"
 
 
-class IndentLine(models.Model):
+class IndentLine(OrgStamped):
     indent = models.ForeignKey(Indent, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -500,7 +501,7 @@ class IndentLine(models.Model):
 # ---------------------------------------------------------------- incoming inspection
 
 
-class IncomingInspection(models.Model):
+class IncomingInspection(OrgStamped):
     """Quality check of purchased material held in the QC store: accepted goes to its store, rejected to the rejection store."""
 
     class Status(models.TextChoices):

@@ -27,6 +27,7 @@ from .context import get_company, user_companies
 from .grid import BOOL, DATETIME, Col
 from .models import Company, CompanyMembership, DocType, NumberSeries, UserSecurity
 from .permissions import require_perm
+from .usernames import REFERENCE_PASSWORD
 
 User = get_user_model()
 
@@ -68,7 +69,12 @@ class RoleSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "users", "permissions", "note"]
 
     def get_note(self, obj):
-        return ROLE_NOTES.get(obj.name, "")
+        return ROLE_NOTES.get(obj.display_name, "")
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        data["name"] = obj.display_name
+        return data
 
 
 SECURITY_FIELDS = ("phone", "designation", "role_tag", "manager_right", "order_value_limit", "login_from_anywhere")
@@ -121,6 +127,13 @@ def _rights_snapshot(user, company):
 
 class ManagedUserSerializer(serializers.ModelSerializer):
     roles = serializers.PrimaryKeyRelatedField(source="groups", many=True, queryset=Group.objects.all(), required=False)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        from .models import org_roles
+
+        fields["roles"].child_relation.queryset = org_roles()  # only this organisation's roles can be given
+        return fields
     role_names = serializers.SerializerMethodField()
     companies = serializers.PrimaryKeyRelatedField(many=True, queryset=Company.objects.all(), required=False, write_only=True)
     company_ids = serializers.SerializerMethodField()
@@ -151,7 +164,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         return getattr(obj, "security", None)
 
     def get_role_names(self, obj):
-        return [g.name for g in obj.groups.all()]
+        return [g.display_name for g in obj.groups.all()]
 
     def get_company_ids(self, obj):
         return [m.company_id for m in obj.memberships.all()]
@@ -166,6 +179,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
 
     def to_representation(self, obj):
         data = super().to_representation(obj)
+        data["username"] = obj.display_username
         sec = self._sec(obj)
         data["phone"], data["designation"] = (sec.phone, sec.designation) if sec else ("", "")
         data["role_tag"] = sec.role_tag if sec else ""
@@ -191,10 +205,9 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         value = value.strip().lower()
         if not value or not all(ch.isalnum() or ch in "._-" for ch in value):
             raise ValidationError("Use letters, digits, '.', '_' or '-' only, without spaces.")
-        clash = User.objects.filter(username__iexact=value)
-        if self.instance is not None:
-            clash = clash.exclude(pk=self.instance.pk)
-        if clash.exists():
+        from .usernames import current_org, taken
+
+        if taken(value, current_org(), exclude_pk=self.instance.pk if self.instance is not None else None):
             raise ValidationError("This username is already taken.")
         return value
 
@@ -222,6 +235,10 @@ class ManagedUserSerializer(serializers.ModelSerializer):
                 raise ValidationError({"password": "Use 'Reset password' to change a password."})
             if target.is_superuser and not request.user.is_superuser:
                 raise PermissionDenied("Only a super administrator can change a super administrator.")
+            from .usernames import is_platform_account, is_platform_admin
+
+            if is_platform_account(target) and not is_platform_admin(request.user):
+                raise PermissionDenied("Only Varintel can change a Varintel platform admin's login.")
             if target.pk == request.user.pk and (attrs.get("is_active") is False or
                                                  any(k in attrs for k in ("groups", "companies", "manager_right", "order_value_limit", "limits",
                                                                           "extra_rights", "login_from_anywhere"))):
@@ -251,6 +268,9 @@ class ManagedUserSerializer(serializers.ModelSerializer):
         extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
         limits = validated.pop("limits", None)
         extra_rights = validated.pop("extra_rights", None)
+        from .usernames import current_org, internal_username
+
+        validated["username"] = internal_username(validated["username"], current_org())
         user = User(**validated)
         user.set_password(password)
         user.save()
@@ -259,11 +279,11 @@ class ManagedUserSerializer(serializers.ModelSerializer):
             user.user_permissions.set(extra_rights)
         for n, c in enumerate(companies):
             CompanyMembership.objects.create(user=user, company=c, is_default=n == 0)
-        UserSecurity.objects.create(user=user, must_change_password=True, **extra)
+        UserSecurity.objects.update_or_create(user=user, defaults={"must_change_password": True, **extra})
         if limits is not None:
             _save_limits(user, get_company(request), limits)
         audit.record("CREATE", user, request=request,
-                     changes={"username": user.username, "roles": [g.name for g in groups], "companies": [c.code for c in companies],
+                     changes={"username": user.display_username, "roles": [g.display_name for g in groups], "companies": [c.code for c in companies],
                               **_rights_snapshot(user, get_company(request))})
         return user
 
@@ -271,13 +291,20 @@ class ManagedUserSerializer(serializers.ModelSerializer):
     def update(self, user, validated):
         request = self.context["request"]
         company = get_company(request)
-        before = {"active": user.is_active, "roles": sorted(user.groups.values_list("name", flat=True)),
+        before = {"active": user.is_active, "roles": sorted(g.display_name for g in user.groups.all()),
                   "companies": sorted(user.memberships.values_list("company__code", flat=True)), **_rights_snapshot(user, company)}
         groups = validated.pop("groups", None)
         companies = validated.pop("companies", None)
         limits = validated.pop("limits", None)
         extra_rights = validated.pop("extra_rights", None)
         extra = {k: validated.pop(k) for k in SECURITY_FIELDS if k in validated}
+        if "username" in validated:
+            from .usernames import current_org, internal_username, local_username
+
+            if validated["username"].lower() == local_username(user.username).lower():
+                validated.pop("username")  # unchanged: keep it as stored (a plain name stays plain)
+            else:
+                validated["username"] = internal_username(validated["username"], current_org())
         for key, value in validated.items():
             setattr(user, key, value)
         user.save()
@@ -303,7 +330,7 @@ class ManagedUserSerializer(serializers.ModelSerializer):
             _save_limits(user, company, limits)
         if not user.is_active:
             _end_sessions(user)
-        after = {"active": user.is_active, "roles": sorted(user.groups.values_list("name", flat=True)),
+        after = {"active": user.is_active, "roles": sorted(g.display_name for g in user.groups.all()),
                  "companies": sorted(user.memberships.values_list("company__code", flat=True)), **_rights_snapshot(user, company)}
         audit.record("UPDATE", user, request=request, changes={k: [before[k], after[k]] for k in after if before[k] != after[k]})
         return user
@@ -335,7 +362,11 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
 
     def get_queryset(self):
         company = get_company(self.request)
-        qs = (User.objects.filter(Q(memberships__company=company) | Q(is_superuser=True)).distinct()
+        from .tenancy import explicit_org_id
+
+        # Varintel's platform admins are listed only in their own organisation, not in every client's list.
+        qs = (User.objects.filter(Q(memberships__company=company) | Q(is_superuser=True, security__organisation_id=explicit_org_id())).distinct()
+              .exclude(password=REFERENCE_PASSWORD)  # platform admins' stand-ins (moving._carry_visitors)
               .select_related("security").prefetch_related("groups", "memberships__account_groups", "user_permissions__content_type").order_by("-is_active", "username"))
         role = self.request.query_params.get("role")
         if str(role or "").isdigit():
@@ -383,6 +414,10 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
         user = self.get_object()
         if user.is_superuser and not request.user.is_superuser:
             raise PermissionDenied("Only a super administrator can reset a super administrator's password.")
+        from .usernames import is_platform_account, is_platform_admin
+
+        if is_platform_account(user) and not is_platform_admin(request.user):
+            raise PermissionDenied("Only Varintel can reset a Varintel platform admin's password.")
         if user.pk == request.user.pk:
             raise ValidationError("Change your own password from your name at the bottom left.")
         password = str(request.data.get("password") or "")
@@ -398,7 +433,9 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     def roles(self, request):
         self._guard(request, "auth.view_user")
         company = get_company(request)
-        groups = Group.objects.annotate(
+        from .models import org_roles
+
+        groups = org_roles().annotate(
             users=Count("user", filter=Q(user__memberships__company=company, user__is_active=True), distinct=True),
             perm_count=Count("permissions", distinct=True),
         ).order_by("name")

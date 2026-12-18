@@ -279,7 +279,7 @@ def expired_lines(request):
         **({"_unit": l.packing_list.company_id, "_unit_code": codes[l.packing_list.company_id]} if codes else {}),
         "id": l.pk, "packing_number": l.packing_list.number, "packing_date": l.packing_list.date.isoformat(),
         "party_name": l.packing_list.party.name, "item_code": l.item.code, "item_name": l.item.name, "qty": str(l.qty),
-        "expired_at": l.expired_at.isoformat(), "expired_by": l.expired_by.username if l.expired_by else "",
+        "expired_at": l.expired_at.isoformat(), "expired_by": l.expired_by.display_username if l.expired_by else "",
     } for l in qs])
 
 

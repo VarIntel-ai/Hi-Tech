@@ -9,7 +9,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from apps.core.models import Company
 from apps.gst.providers import ProviderError
-from apps.gst.sandbox import API_TOKEN_KEY, TAXPAYER_TOKEN_KEY, SandboxProvider
+from apps.gst.sandbox import API_TOKEN_KEY, SandboxProvider, taxpayer_token_key
 
 
 class Command(BaseCommand):
@@ -37,7 +37,7 @@ class Command(BaseCommand):
         company = qs.filter(pk=opts["company"]).first() if opts["company"] else qs.order_by("pk").first()
         if company is None:
             raise CommandError("No company with a GSTIN.")
-        cache.delete(TAXPAYER_TOKEN_KEY.format(gstin=company.gstin))
+        cache.delete(taxpayer_token_key(company.gstin))
         try:
             provider.taxpayer_token(company.gstin, force=True)
         except ProviderError as exc:

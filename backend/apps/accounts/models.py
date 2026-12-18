@@ -13,9 +13,10 @@ from django.db import models
 from django.db.models import Q, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgQuerySet, OrgStamped, org_manager
 
 
-class AccountGroup(models.Model):
+class AccountGroup(OrgStamped):
     class Nature(models.TextChoices):
         ASSET = "A", "Asset"
         LIABILITY = "L", "Liability"
@@ -66,7 +67,7 @@ class AccountGroup(models.Model):
         return self.name
 
 
-class LedgerAccount(models.Model):
+class LedgerAccount(OrgStamped):
     class SystemKey(models.TextChoices):
         SALES = "SALES", "Sales"
         SALES_RETURN = "SALES_RETURN", "Sales returns"
@@ -134,7 +135,7 @@ class LedgerAccount(models.Model):
         return self.opening_balance + (totals["dr"] or Decimal(0)) - (totals["cr"] or Decimal(0))
 
 
-class TdsSection(models.Model):
+class TdsSection(OrgStamped):
     """Income-tax section TDS is deducted under (legacy: one TDS ledger per section, e.g. DT01T001 'TDS PAYABLE 94C',
     and the rates of MASTER_TAXRATE). The deduction is credited to the section's own ledger."""
 
@@ -163,7 +164,7 @@ class TdsSection(models.Model):
         return self.rate_company if deductee == self.Deductee.COMPANY else self.rate_other
 
 
-class Voucher(models.Model):
+class Voucher(OrgStamped):
     class VoucherType(models.TextChoices):
         SALES = "SAL", "Sales"
         PURCHASE = "PUR", "Purchase"
@@ -193,7 +194,7 @@ class Voucher(models.Model):
         return f"{self.get_voucher_type_display()} {self.number}"
 
 
-class VoucherLine(models.Model):
+class VoucherLine(OrgStamped):
     voucher = models.ForeignKey(Voucher, on_delete=models.CASCADE, related_name="lines")
     account = models.ForeignKey(LedgerAccount, on_delete=models.PROTECT, related_name="voucher_lines")
     debit = models.DecimalField(max_digits=16, decimal_places=2, default=0)
@@ -204,13 +205,13 @@ class VoucherLine(models.Model):
         ordering = ["id"]
 
 
-class OpenItemQuerySet(models.QuerySet):
+class OpenItemQuerySet(OrgQuerySet):
     def billwise(self):
         """Leave out parties whose ledger is not kept bill by bill (legacy ACMAS.DREF_YN): outstanding and ageing skip them."""
         return self.exclude(party__ledger__billwise=False)
 
 
-class OpenItem(models.Model):
+class OpenItem(OrgStamped):
     """A bill awaiting settlement.
 
     side R: a customer owes us (amount > 0; credit notes are negative).
@@ -234,7 +235,7 @@ class OpenItem(models.Model):
     source_id = models.PositiveBigIntegerField(null=True, blank=True)
     is_cancelled = models.BooleanField(default=False)
 
-    objects = OpenItemQuerySet.as_manager()
+    objects = org_manager(OpenItemQuerySet)
 
     class Meta:
         ordering = ["due_date", "id"]
@@ -247,7 +248,7 @@ class OpenItem(models.Model):
         return self.amount - self.settled
 
 
-class AccountVoucher(models.Model):
+class AccountVoucher(OrgStamped):
     """Cash voucher (legacy S7003), bank voucher (S7004) and journal voucher (S7002).
 
     Cash and bank vouchers name a book (the cash or bank ledger); its line is added on posting as the
@@ -311,7 +312,7 @@ class AccountVoucher(models.Model):
         return f"{self.get_kind_display()} {self.number or '(draft #%s)' % self.pk}"
 
 
-class AccountVoucherLine(models.Model):
+class AccountVoucherLine(OrgStamped):
     class BillSide(models.TextChoices):
         RECEIVABLE = "R", "Customer bills"
         PAYABLE = "P", "Supplier bills"
@@ -335,7 +336,7 @@ class AccountVoucherLine(models.Model):
         ordering = ["line_no"]
 
 
-class Allocation(models.Model):
+class Allocation(OrgStamped):
     """Part of a voucher line adjusted against one bill (legacy NPDATA)."""
 
     line = models.ForeignKey(AccountVoucherLine, on_delete=models.CASCADE, related_name="allocations")
@@ -346,7 +347,7 @@ class Allocation(models.Model):
         ordering = ["id"]
 
 
-class Adjustment(models.Model):
+class Adjustment(OrgStamped):
     """Payment allocation (legacy S7061): set advances and credit notes against bills, without money moving."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -362,7 +363,7 @@ class Adjustment(models.Model):
         ordering = ["-date", "-id"]
 
 
-class AdjustmentLine(models.Model):
+class AdjustmentLine(OrgStamped):
     adjustment = models.ForeignKey(Adjustment, on_delete=models.CASCADE, related_name="lines")
     open_item = models.ForeignKey(OpenItem, on_delete=models.PROTECT, related_name="adjustments")
     amount = models.DecimalField(max_digits=16, decimal_places=2)

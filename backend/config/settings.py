@@ -32,8 +32,9 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,backend")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS", "http://localhost:8080,http://localhost:5173")
 
 # Roles (groups) give rights; Manager Right adds every approve / authorise permission on top.
+# Sign-in by the name used inside the request's organisation (apps/core/usernames.py); rights as Django's.
 AUTHENTICATION_BACKENDS = [
-    "django.contrib.auth.backends.ModelBackend",
+    "apps.core.usernames.OrgModelBackend",
     "apps.core.auth_backends.ManagerRightBackend",
 ]
 
@@ -49,6 +50,7 @@ INSTALLED_APPS = [
     "django_filters",
     "corsheaders",
     "apps.core",
+    "apps.console",
     "apps.masters",
     "apps.accounts",
     "apps.inventory",
@@ -68,6 +70,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Which organisation the request is for, from its address; its database and rows only (apps/core/tenant.py).
+    "apps.core.tenant.TenantMiddleware",
     # After the subscription's grace period the API is read-only (apps/core/licence.py).
     "apps.core.licence.LicenceMiddleware",
     # Office-network rule: signed-in requests from outside the organisation's allowed addresses are refused (network.py).
@@ -97,19 +101,25 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 # PostgreSQL when POSTGRES_HOST is set (Docker), SQLite otherwise (local tests).
 if env("POSTGRES_HOST"):
+    _DB_OWNER = env("ERP_DB_OWNER", "0") == "1" or not env("POSTGRES_APP_USER", "")
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
             "HOST": env("POSTGRES_HOST"),
             "PORT": env("POSTGRES_PORT", "5432"),
             "NAME": env("POSTGRES_DB", "erp"),
-            "USER": env("POSTGRES_USER", "erp"),
-            "PASSWORD": env("POSTGRES_PASSWORD", ""),
+            # The app works through its own login, not a superuser, so the database's row-level security applies
+            # (apps/core/rls.py). Migrations and setup run as the owner (ERP_DB_OWNER=1).
+            "USER": env("POSTGRES_USER", "erp") if _DB_OWNER else env("POSTGRES_APP_USER"),
+            "PASSWORD": env("POSTGRES_PASSWORD", "") if _DB_OWNER else env("POSTGRES_APP_PASSWORD", ""),
             "CONN_MAX_AGE": 60,
         }
     }
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+
+# One app, many organisations: each query goes to its organisation's database (apps/core/routing.py).
+DATABASE_ROUTERS = ["apps.core.routing.DatabaseRouter"]
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -141,7 +151,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apps.core.authentication.ExpiringTokenAuthentication",
-        "rest_framework.authentication.SessionAuthentication",
+        "apps.core.authentication.OrgSessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["apps.core.permissions.ModelPermissions"],
     "DEFAULT_FILTER_BACKENDS": [

@@ -17,7 +17,8 @@ from django.contrib.auth.models import Group, Permission
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from apps.core.models import Company, CompanyMembership, DocType, FinancialYear, NumberSeries, State
+from apps.core.models import Company, CompanyMembership, DocType, FinancialYear, NumberSeries, Organisation, State
+from apps.core.tenancy import current_org_id, use_org
 from apps.core.validators import gstin_check_char
 from apps.inventory.models import StockMovement
 from apps.masters.models import Hsn, HsnRate, Item, Location, Party, PartyAddress, PartyCategory, PartyItem, SupplierGroup, Uom
@@ -164,6 +165,19 @@ def gstin(state_code, pan):
 ONLY_BY_NAME = ["view_management_dashboard"]
 
 
+def _seed_org():
+    """The organisation the demo seed belongs to: always the first one (High Tech's on its server; made now on an empty
+    database, as at a first start). Its roles and logins (admin, billing) keep plain names, which only the first
+    organisation has, so seeding any other one would reset the first one's roles instead: that is refused."""
+    first = Organisation.objects.order_by("pk").first()
+    if first is None:
+        first = Organisation.objects.get(pk=current_org_id())
+    slug = os.environ.get("ERP_ORG", "").strip()
+    if slug and slug != first.slug:
+        raise CommandError(f"seed_demo only seeds the first organisation ({first.slug}), not {slug}.")
+    return first
+
+
 def _perms(action, specs):
     qs = Permission.objects.none()
     for spec in specs:
@@ -194,6 +208,13 @@ class Command(BaseCommand):
         if not (demo or options.get("force")):
             raise CommandError("seed_demo adds demo data and resets role permissions. It only runs with SEED_DEMO=1 "
                                "(or --force). Do not run it on a live company database.")
+        # Live runs this at every start (SEED_DEMO=1). Unit codes are unique only within an organisation, so the whole
+        # seed works inside one: otherwise a second client with a unit HT1 makes get_or_create find two and the start
+        # fails for every client.
+        with use_org(_seed_org()):
+            self._seed()
+
+    def _seed(self):
         for name, spec in ROLES.items():
             group, _ = Group.objects.get_or_create(name=name)
             perms = Permission.objects.none()

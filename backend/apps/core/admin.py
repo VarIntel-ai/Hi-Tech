@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import AuditLog, Company, CompanyMembership, DocumentRevision, FinancialYear, NumberSeries, PlatformLimits, State
+from .usernames import is_platform_admin
 
 
 class MembershipInline(admin.TabularInline):
@@ -46,21 +47,30 @@ admin.site.register(State)
 admin.site.site_header = "ERP administration"
 
 
+def _platform_admins_only(request):
+    """Django admin shows raw tables (users and roles of every organisation among them): Varintel's named platform
+    admins only (PLATFORM_ADMINS), wherever it is served (tenant.admin_served_at)."""
+    return is_platform_admin(request.user)
+
+
+admin.site.has_permission = _platform_admins_only
+
+
 @admin.register(PlatformLimits)
 class PlatformLimitsAdmin(admin.ModelAdmin):
     list_display = ["max_companies", "max_plants", "max_users", "note", "updated_at"]
 
     def has_module_permission(self, request):
-        return request.user.is_superuser
+        return is_platform_admin(request.user)
 
     def has_add_permission(self, request):
-        return request.user.is_superuser and not PlatformLimits.objects.exists()
+        return is_platform_admin(request.user) and not PlatformLimits.objects.exists()
 
     def has_view_permission(self, request, obj=None):
-        return request.user.is_superuser
+        return is_platform_admin(request.user)
 
     def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser
+        return is_platform_admin(request.user)
 
     def has_delete_permission(self, request, obj=None):
         return False

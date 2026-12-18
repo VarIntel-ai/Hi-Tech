@@ -103,7 +103,7 @@ def exempt(user):
 
 def active_policy():
     """The setting when it is on, else None (one small query)."""
-    return LoginNetwork.objects.filter(pk=1, enabled=True).first()
+    return LoginNetwork.objects.filter(enabled=True).first()
 
 
 def refusal(user, request, policy=None):

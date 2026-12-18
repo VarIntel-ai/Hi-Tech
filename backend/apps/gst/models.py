@@ -10,9 +10,10 @@ from django.db import models
 from django.utils import timezone
 
 from apps.core.models import Company
+from apps.core.tenancy import OrgStamped
 
 
-class EInvoice(models.Model):
+class EInvoice(OrgStamped):
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
         GENERATED = "GENERATED", "Generated"
@@ -69,7 +70,7 @@ class EInvoice(models.Model):
         return bool(self.ewb_no) and self.ewb_cancelled_at is None
 
 
-class EwayBill(models.Model):
+class EwayBill(OrgStamped):
     """An e-way bill made directly on the e-way bill system, without an IRN: job work invoices
     (all lines are services), delivery challans, goods sent for job work and so on."""
 
@@ -161,7 +162,7 @@ class EwayBill(models.Model):
         return self.ewb_no or f"Draft #{self.pk}"
 
 
-class EwayBillLine(models.Model):
+class EwayBillLine(OrgStamped):
     ewb = models.ForeignKey(EwayBill, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField(default=1)
     item = models.ForeignKey("masters.Item", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
@@ -178,3 +179,28 @@ class EwayBillLine(models.Model):
 
     class Meta:
         ordering = ["line_no", "id"]
+
+
+class PortalLogin(OrgStamped):
+    """An organisation's e-invoice / e-way bill portal API user for one of its GSTINs (made on the portal with
+    Quicko/Sandbox as GSP). The password is kept encrypted (apps/core/crypto.py)."""
+
+    gstin = models.CharField(max_length=15)
+    username = models.CharField(max_length=100)
+    password_encrypted = models.TextField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organisation", "gstin"], name="portal_login_one_per_gstin")]
+
+    def __str__(self):
+        return f"{self.gstin}: {self.username}"
+
+    def set_password(self, raw):
+        from apps.core.crypto import encrypt
+
+        self.password_encrypted = encrypt(raw)
+
+    def get_password(self):
+        from apps.core.crypto import decrypt
+
+        return decrypt(self.password_encrypted)

@@ -32,11 +32,19 @@ class LicenceMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.method not in SAFE and request.path.startswith("/api/") and request.path not in ALWAYS_ALLOWED:
+        from .tenancy import everyone
+
+        # A subscription belongs to one organisation. At a platform address no organisation is open (every one is
+        # visible), so there is no subscription to enforce: only platform admins work there anyway, and they must
+        # always be able to sign in and renew a client's plan.
+        if (request.method not in SAFE and request.path.startswith("/api/") and request.path not in ALWAYS_ALLOWED
+                and not everyone()):
             from .platform import licence
 
             if licence()["state"] == "read_only":
                 user = _user(request)
-                if user is None or not user.is_superuser:
+                from .usernames import is_platform_admin
+
+                if not is_platform_admin(user):
                     return JsonResponse({"detail": MESSAGE, "code": "licence_read_only"}, status=403)
         return self.get_response(request)

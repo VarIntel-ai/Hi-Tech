@@ -247,7 +247,7 @@ def history(label, object_id):
         entry = {
             "revision": r.revision, "baseline": r.baseline, "doc_no": r.doc_no, "doc_date": r.doc_date,
             "action": r.log.action if r.log else "", "at": r.log.created_at if r.log else None,
-            "user_name": (r.log.user.username if r.log and r.log.user else ""),
+            "user_name": (r.log.user.display_username if r.log and r.log.user else ""),
             "header": [{"field": _label(k), "value": _show(header_names, k, v)} for k, v in sorted(snap.get("header", {}).items())],
             "lines": {name: [{_label(k): _show(line_names[name], k, v) for k, v in row.items() if k != "id"} for row in rows]
                       for name, rows in snap.get("lines", {}).items()},

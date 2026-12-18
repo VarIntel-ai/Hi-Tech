@@ -29,7 +29,11 @@ def used(kind):
 
         return Plant.objects.filter(is_active=True, company__is_active=True).count()
     if kind == "users":
-        return get_user_model().objects.filter(is_active=True, is_superuser=False).count()
+        from .tenancy import current_org_id
+
+        # This organisation's logins only (each login belongs to one, apps/core/usernames.py).
+        return get_user_model().objects.filter(is_active=True, is_superuser=False,
+                                               security__organisation_id=current_org_id()).count()
     raise ValueError(kind)
 
 

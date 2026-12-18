@@ -17,6 +17,7 @@ from django.db.models import Q, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries
 from apps.sales.models import DocStatus
+from apps.core.tenancy import OrgStamped
 
 ZERO = Decimal(0)
 
@@ -26,7 +27,7 @@ def _active_packing(qs):
     return qs.filter(packing_list__status=PackingList.Status.ACTIVE, expired_at__isnull=True)
 
 
-class MonthlySchedule(models.Model):
+class MonthlySchedule(OrgStamped):
     """A customer's monthly schedule: quantity per item per day, plus two months tentative."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -47,7 +48,7 @@ class MonthlySchedule(models.Model):
         return f"Schedule {self.month:02d}/{self.year} {self.party.code}"
 
 
-class MonthlyScheduleLine(models.Model):
+class MonthlyScheduleLine(OrgStamped):
     schedule = models.ForeignKey(MonthlySchedule, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -65,7 +66,7 @@ class MonthlyScheduleLine(models.Model):
         return sum((Decimal(str(v)) for v in self.days.values()), ZERO)
 
 
-class DeliveryInstruction(models.Model):
+class DeliveryInstruction(OrgStamped):
     """The customer's delivery instructions (DI) for one day. Keyed by party and date, as in the old screen."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -84,7 +85,7 @@ class DeliveryInstruction(models.Model):
         return f"DI {self.party.code} {self.date}"
 
 
-class DeliveryInstructionLine(models.Model):
+class DeliveryInstructionLine(OrgStamped):
     di = models.ForeignKey(DeliveryInstruction, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -112,7 +113,7 @@ class DeliveryInstructionLine(models.Model):
         return self.packing_lines.filter(invoice__status=DocStatus.POSTED).aggregate(q=Sum("qty"))["q"] or ZERO
 
 
-class PackingList(models.Model):
+class PackingList(OrgStamped):
     class Status(models.TextChoices):
         ACTIVE = "A", "Active"
         CANCELLED = "X", "Cancelled"
@@ -163,7 +164,7 @@ class PackingList(models.Model):
         return self.lines.filter(invoice__isnull=False).exclude(invoice__status=DocStatus.CANCELLED).exists()
 
 
-class PackingLine(models.Model):
+class PackingLine(OrgStamped):
     packing_list = models.ForeignKey(PackingList, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     order_line = models.ForeignKey("sales.CustomerOrderLine", on_delete=models.PROTECT, related_name="packing_lines")

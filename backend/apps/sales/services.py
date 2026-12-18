@@ -424,8 +424,9 @@ def irn_readiness(invoice):
                    "detail": "E-way bill made with the IRN" if transport else "Only the IRN; e-way bill after"})
     provider = getattr(settings, "EINVOICE_PROVIDER", "mock")
     if provider == "sandbox":
-        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(seller.gstin) or {}
-        login = bool((own.get("username") or settings.SANDBOX_IRP_USERNAME) and (own.get("password") or settings.SANDBOX_IRP_PASSWORD))
+        from apps.gst.logins import irp_login
+
+        login = irp_login(seller.gstin) is not None
         checks.append({"key": "login", "label": "E-invoice portal login for this GSTIN", "fix": None, "ok": login,
                        "detail": "Set up" if login else "Not set up"})
     cancel_until = None

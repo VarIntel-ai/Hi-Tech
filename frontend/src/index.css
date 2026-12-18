@@ -1386,14 +1386,17 @@ button.lx-task:hover { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.5); }
 /* The hoist sits over station --pos (0 = loading bay, 4 = final rinse); the grid is 5 stations with 18 px arrows between. */
 .hw-hoist { position: absolute; top: -4px; width: 34px; height: 12px; border-radius: 3px; background: var(--hoist);
   left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + (100% - 72px) / 10 - 17px); transition: left 200ms linear; }
-.hw-hoist::after { content: ''; position: absolute; left: 16px; top: 12px; width: 2px; height: 10px; background: var(--hoist); }
+/* The hoist's cable: one line from under the hoist (8 px below the rail) down to the flight bar, wherever the bar is: up
+   under the hoist (--lift 1), down in a tank or the loading bay (--lift 0, 101 px), or anywhere between. It moves with
+   the same timing as the bar, so the two always meet. */
+.hw-cable { position: absolute; top: 8px; width: 2px; background: var(--hoist); pointer-events: none;
+  left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + (100% - 72px) / 10 - 1px); height: calc(2px + (1 - var(--lift, 1)) * 101px);
+  transition: left 200ms linear, height 200ms linear; }
 /* The lot on the hoist, the same size as in a tank, over station --pos. --lift: 0 = down in the tank (its flight bar where
    the tank's is: 70 px to the card + 10 padding + 13 title + 8 gap + 8 = 109 px below the rail), 1 = right up under the hoist. */
 .hw-carry { position: absolute; height: 92px; width: calc((100% - 72px) / 5 - 20px); pointer-events: none;
   left: calc(var(--pos, 1) * ((100% - 72px) / 5 + 18px) + 10px); top: calc((1 - var(--lift, 1)) * 101px);
   transition: left 200ms linear, top 200ms linear, opacity 200ms linear; }
-.hw-carry::before { content: ''; position: absolute; left: 50%; bottom: 100%; width: 2px; height: calc((1 - var(--lift, 1)) * 101px);
-  transform: translateX(-50%) translateY(8px); background: var(--hoist); }
 .hw-carry .hw-hang { box-shadow: 0 1px 3px rgb(0 0 0 / 0.2); }
 /* The tag rides beside the hoist on the rail, so it never covers a tank's name. */
 .hw-carry-tag { position: absolute; left: calc(50% + 22px); top: calc(-6px - (1 - var(--lift, 1)) * 101px); z-index: 3; transition: top 200ms linear; white-space: nowrap; padding: 1px 5px; border-radius: 4px; background: var(--bg-white-0);

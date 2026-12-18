@@ -10,6 +10,7 @@ import sys
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import transaction
 from django.utils import timezone
 
 from apps.core.crypto import decrypt, encrypt
@@ -27,16 +28,22 @@ def queue(kind, *, target=None, slug="", args=None, secrets=None, user=None):
     if getattr(settings, "PLATFORM_ACTIONS_INLINE", False):  # tests: run it here and now
         run(action.pk)
     else:
-        env = {**os.environ, "ERP_DB_OWNER": "1"}  # moving and making databases needs the owner login
-        try:
-            proc = subprocess.Popen([sys.executable, str(settings.BASE_DIR / "manage.py"), "run_platform_action",
-                                     str(action.pk)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True, cwd=str(settings.BASE_DIR))
-        except OSError as exc:
-            _fail(action, f"Could not be started: {exc}")
-        else:
-            A.filter(pk=action.pk).update(pid=proc.pid)
+        # Started once the action is saved (the caller may hold it in a transaction, reserving its addresses).
+        transaction.on_commit(lambda: _start(action), using="default")
     return A.get(pk=action.pk)
+
+
+def _start(action):
+    env = {**os.environ, "ERP_DB_OWNER": "1"}  # moving and making databases needs the owner login
+    try:
+        proc = subprocess.Popen([sys.executable, str(settings.BASE_DIR / "manage.py"), "run_platform_action",
+                                 str(action.pk)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, cwd=str(settings.BASE_DIR))
+    except OSError as exc:
+        _fail(action, f"Could not be started: {exc}")
+    else:
+        # Only while still waiting: a quick child may already have claimed it with its own pid (the same one).
+        A.filter(pk=action.pk, status=PlatformAction.Status.QUEUED).update(pid=proc.pid)
 
 
 def record(kind, *, target, args, user):
@@ -61,10 +68,11 @@ class _Log:
 
 
 def run(pk):
+    # Claimed by one process only: the status changes from waiting to running in one statement.
+    if not A.filter(pk=pk, status=PlatformAction.Status.QUEUED).update(
+            status=PlatformAction.Status.RUNNING, started_at=timezone.now(), pid=os.getpid()):
+        return A.get(pk=pk)
     action = A.get(pk=pk)
-    if action.status != PlatformAction.Status.QUEUED:
-        return action
-    A.filter(pk=pk).update(status=PlatformAction.Status.RUNNING, started_at=timezone.now(), pid=os.getpid())
     log = _Log(pk)
     secrets = json.loads(decrypt(action.secrets_encrypted)) if action.secrets_encrypted else {}
     try:

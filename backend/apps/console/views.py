@@ -8,7 +8,7 @@ import os
 import re
 
 from django.contrib.auth import authenticate
-from django.db import transaction
+from django.db import connections, transaction
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import permissions, status
@@ -175,14 +175,42 @@ def _label(host):
     return host.split(".")[0]
 
 
-def _domains(value, *, slug, exclude=None):
+def _platform_hosts():
+    return {h.strip().lower() for h in os.environ.get("PLATFORM_HOSTS", "").split(",") if h.strip()}
+
+
+@contextmanager
+def addresses():
+    """One console change of addresses (slugs, domains) at a time: checking and taking an address happen under one
+    lock, in one transaction, so two requests can't both take the same one."""
+    with transaction.atomic(using="default"):
+        conn = connections["default"]
+        if conn.vendor == "postgresql":
+            with conn.cursor() as c:
+                c.execute("SELECT pg_advisory_xact_lock(7452, 0)")
+        yield
+
+
+def _owners(exclude=None):
+    """Slugs and domains in use, by whom: organisations (but `exclude`), and creates still waiting or running."""
+    others = Organisation.objects.using("default").exclude(pk=exclude) if exclude else Organisation.objects.using("default")
+    slugs = {o.slug: o.name for o in others}
+    domains = {d.lower(): o.name for o in others for d in o.domains or []}
+    pending = tasks.busy(PlatformAction.objects.using("default").filter(kind=PlatformAction.Kind.CREATE))
+    for a in pending:
+        who = f"{a.args.get('name') or a.target_slug} (being made)"
+        slugs.setdefault(a.target_slug, who)
+        for d in a.args.get("domains") or []:
+            domains.setdefault(d.lower(), who)
+    return {"slugs": slugs, "domains": domains}
+
+
+def _domains(value, *, slug, owners):
     """Checked host names for an organisation (its slug `slug`). None may be another organisation's domain, a platform
     address, or open another organisation by its name: a host is matched to domains first, then by its first label
     to a slug (tenant.org_for_host), so 'hitech.anything' given to someone else would take High Tech's requests."""
-    platform_hosts = {h.strip().lower() for h in os.environ.get("PLATFORM_HOSTS", "").split(",") if h.strip()}
-    others = Organisation.objects.using("default").exclude(pk=exclude) if exclude else Organisation.objects.using("default")
-    taken = {d.lower(): o.name for o in others for d in o.domains or []}
-    slugs = {o.slug: o.name for o in others}
+    platform_hosts = _platform_hosts()
+    taken, slugs = owners["domains"], owners["slugs"]
     domains = []
     for d in value or []:
         d = str(d).strip().lower().rstrip(".")
@@ -227,14 +255,9 @@ def organisations(request):
     slug = str(d.get("slug") or "").strip().lower()
     if not SLUG.match(slug) or slug in RESERVED:
         raise ValidationError({"slug": "2-30 small letters, digits or '-', starting with a letter; not a reserved word."})
-    if Organisation.objects.using("default").filter(slug=slug).exists() or tasks.busy(
-            PlatformAction.objects.using("default").filter(kind=PlatformAction.Kind.CREATE, target_slug=slug)).exists():
-        raise ValidationError({"slug": "Already used."})
-    claimed = [o.name for o in Organisation.objects.using("default")
-               if any(_label(x) == slug for x in o.domains or [])]
-    if claimed:
-        raise ValidationError({"slug": f"An address starting '{slug}.' is already a domain of {claimed[0]}."})
-    args = {"slug": slug, "domains": _domains(d.get("domains"), slug=slug)}
+    if slug in {_label(h) for h in _platform_hosts()}:
+        raise ValidationError({"slug": f"'{slug}.' starts one of Varintel's platform addresses."})
+    args = {"slug": slug}
     for key, label in (("name", "Name"), ("admin", "Administrator"), ("unit_code", "Unit code"),
                        ("unit_name", "Unit name"), ("unit_state", "State"), ("unit_city", "City"),
                        ("unit_pincode", "PIN code"), ("unit_address", "Address")):
@@ -257,7 +280,16 @@ def organisations(request):
         args["own_database"] = True
         args.update(_db_fields(d))
         secrets["db_password"] = str(d.get("db_password") or "")
-    action = tasks.queue(PlatformAction.Kind.CREATE, slug=slug, args=args, secrets=secrets, user=request.user)
+    with addresses():
+        # Checked and reserved together: the waiting create holds its address and domains until it ends.
+        owners = _owners()
+        if slug in owners["slugs"]:
+            raise ValidationError({"slug": f"Already used by {owners['slugs'][slug]}."})
+        claimed = [who for host, who in owners["domains"].items() if _label(host) == slug]
+        if claimed:
+            raise ValidationError({"slug": f"An address starting '{slug}.' is already a domain of {claimed[0]}."})
+        args["domains"] = _domains(d.get("domains"), slug=slug, owners=owners)
+        action = tasks.queue(PlatformAction.Kind.CREATE, slug=slug, args=args, secrets=secrets, user=request.user)
     return Response(_action(action), status=status.HTTP_202_ACCEPTED)
 
 
@@ -275,13 +307,17 @@ def organisation(request, pk):
             raise ValidationError({"name": "Name is needed."})
         changes["name"] = name
     if "domains" in d:
-        changes["domains"] = _domains(d["domains"], slug=org.slug, exclude=org.pk)
+        changes["domains"] = None  # checked and written under the address lock below
     if "is_active" in d:
         changes["is_active"] = bool(d["is_active"])
     if not changes:
         raise ValidationError("Nothing to change.")
-    before = {k: getattr(org, k) for k in changes}
-    Organisation.objects.using("default").filter(pk=org.pk).update(**changes)
+    with addresses():
+        if "domains" in changes:
+            changes["domains"] = _domains(d["domains"], slug=org.slug, owners=_owners(exclude=org.pk))
+        org = _get_org(org.pk)
+        before = {k: getattr(org, k) for k in changes}
+        Organisation.objects.using("default").filter(pk=org.pk).update(**changes)
     tasks.record(PlatformAction.Kind.EDIT, target=org, user=request.user,
                  args={k: {"from": before[k], "to": v} for k, v in changes.items() if before[k] != v})
     from apps.core.tenant import forget_cache

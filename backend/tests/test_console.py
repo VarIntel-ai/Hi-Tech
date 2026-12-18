@@ -239,8 +239,10 @@ class ConsoleTaskTests(TestCase):
     def test_a_task_that_cannot_be_started_fails_and_forgets_its_passwords(self):
         from apps.console import tasks
 
-        with mock.patch("apps.console.tasks.subprocess.Popen", side_effect=OSError("no python")):
+        with mock.patch("apps.console.tasks.subprocess.Popen", side_effect=OSError("no python")), \
+                self.captureOnCommitCallbacks(execute=True):
             a = tasks.queue("create", slug="newco", args={"slug": "newco"}, secrets={"admin_password": "x" * 12})
+        a.refresh_from_db()
         self.assertEqual((a.status, a.secrets_encrypted), ("failed", ""))
         self.assertIn("no python", a.log)
         self.assertFalse(tasks.busy(PlatformAction.objects.filter(target_slug="newco")).exists())
@@ -279,3 +281,45 @@ class ConsoleTaskTests(TestCase):
         time.sleep(0.5)
         a = PlatformAction.objects.create(kind="move", target_slug="z", status="queued", pid=child.pid)
         self.assertEqual(tasks.check_alive(a).status, "failed")
+
+
+@override_settings(PLATFORM_ACTIONS_INLINE=False)
+@mock.patch.dict("os.environ", {**ENV, "PLATFORM_HOSTS": "platform.localhost,manage.varintel.ai"})
+class ConsoleReservationTests(TestCase):
+    """A create that is still waiting holds its address and domains."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+        cls.varintel = get_user_model().objects.create_superuser("varintel", "", PW)
+
+    def setUp(self):
+        forget_cache()
+
+    def post(self, slug, domains):
+        from rest_framework.authtoken.models import Token
+
+        token = Token.objects.get_or_create(user=self.varintel)[0].key
+        data = {"slug": slug, "name": slug.title(), "admin": "boss", "admin_password": "Boss-Pass!4242",
+                "unit_code": "U1", "unit_name": "U LTD", "unit_state": "06", "unit_city": "X", "unit_pincode": "122001",
+                "unit_address": "Plot 1", "domains": domains}
+        return self.client.post("/api/platform/organisations/", data, content_type="application/json",
+                                 HTTP_HOST="platform.localhost", HTTP_AUTHORIZATION=f"Token {token}")
+
+    def test_waiting_creates_hold_their_addresses(self):
+        with mock.patch("apps.console.tasks.subprocess.Popen") as popen, self.captureOnCommitCallbacks(execute=True):
+            import os
+
+            popen.return_value.pid = os.getpid()  # a live process: the create counts as running
+            self.assertEqual(self.post("alpha", ["erp.shared.com"]).status_code, 202)
+        self.assertEqual(popen.call_count, 1)  # started after its reservation was saved
+        r = self.post("beta", ["erp.shared.com"])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("being made", str(r.json()))
+        self.assertEqual(self.post("alpha", []).status_code, 400)
+        self.assertEqual(self.post("beta", ["alpha.example.com"]).status_code, 400)
+
+    def test_a_name_that_starts_a_platform_address_is_refused(self):
+        r = self.post("manage", [])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("platform", str(r.json()["slug"]))

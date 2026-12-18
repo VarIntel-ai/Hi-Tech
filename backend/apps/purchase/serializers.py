@@ -138,8 +138,9 @@ class PurchaseOrderSerializer(CompanyScopedSerializer):
                     raise serializers.ValidationError({"lines": f"Line {line.line_no} ({line.item.code}) has receipts and cannot be removed."})
                 if new["item"].pk != line.item_id:
                     raise serializers.ValidationError({"lines": f"Line {line.line_no} has receipts; its item cannot change."})
-                if new["qty"] < received:
-                    raise serializers.ValidationError({"lines": f"Line {line.line_no}: quantity cannot be less than the {received} already received."})
+                # 0 keeps (or makes) it an open line, which has no limit to fall below.
+                if new["qty"] and new["qty"] < received:
+                    raise serializers.ValidationError({"lines": f"Line {line.line_no}: quantity cannot be less than the {received} already received (0 makes it an open line)."})
         return attrs
 
     @transaction.atomic

@@ -145,8 +145,7 @@ def _org_data(org, stats=True):
             own = {"host": target.host, "port": target.port, "name": target.name, "user": target.user,
                    "sslmode": target.sslmode, "hosted_by": target.hosted_by}
     left = org.left_behind or {}
-    running = PlatformAction.objects.using("default").filter(
-        target=org, status__in=[PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING]).first()
+    running = tasks.busy(PlatformAction.objects.using("default").filter(target=org)).first()
     data = {
         "id": org.pk, "slug": org.slug, "name": org.name, "domains": org.domains or [],
         "address": f"{org.slug}.{base_domain()}", "storage": org.database, "is_active": org.is_active,
@@ -168,12 +167,22 @@ def _get_org(pk):
 
 
 def _not_busy(org):
-    if PlatformAction.objects.using("default").filter(
-            target=org, status__in=[PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING]).exists():
+    if tasks.busy(PlatformAction.objects.using("default").filter(target=org)).exists():
         raise ValidationError(f"{org.name} has a task running: wait for it to finish.")
 
 
-def _domains(value):
+def _label(host):
+    return host.split(".")[0]
+
+
+def _domains(value, *, slug, exclude=None):
+    """Checked host names for an organisation (its slug `slug`). None may be another organisation's domain, a platform
+    address, or open another organisation by its name: a host is matched to domains first, then by its first label
+    to a slug (tenant.org_for_host), so 'hitech.anything' given to someone else would take High Tech's requests."""
+    platform_hosts = {h.strip().lower() for h in os.environ.get("PLATFORM_HOSTS", "").split(",") if h.strip()}
+    others = Organisation.objects.using("default").exclude(pk=exclude) if exclude else Organisation.objects.using("default")
+    taken = {d.lower(): o.name for o in others for d in o.domains or []}
+    slugs = {o.slug: o.name for o in others}
     domains = []
     for d in value or []:
         d = str(d).strip().lower().rstrip(".")
@@ -181,6 +190,12 @@ def _domains(value):
             continue
         if not HOST.match(d):
             raise ValidationError({"domains": f"'{d}' is not a host name (like erp.example.com)."})
+        if d in platform_hosts:
+            raise ValidationError({"domains": f"'{d}' is Varintel's platform address."})
+        if d in taken:
+            raise ValidationError({"domains": f"'{d}' is already a domain of {taken[d]}."})
+        if _label(d) in slugs and _label(d) != slug:
+            raise ValidationError({"domains": f"'{d}' would open {slugs[_label(d)]} (its address starts '{_label(d)}.')."})
         domains.append(d)
     return sorted(set(domains))
 
@@ -212,11 +227,14 @@ def organisations(request):
     slug = str(d.get("slug") or "").strip().lower()
     if not SLUG.match(slug) or slug in RESERVED:
         raise ValidationError({"slug": "2-30 small letters, digits or '-', starting with a letter; not a reserved word."})
-    if Organisation.objects.using("default").filter(slug=slug).exists() or PlatformAction.objects.using("default").filter(
-            kind=PlatformAction.Kind.CREATE, target_slug=slug,
-            status__in=[PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING]).exists():
+    if Organisation.objects.using("default").filter(slug=slug).exists() or tasks.busy(
+            PlatformAction.objects.using("default").filter(kind=PlatformAction.Kind.CREATE, target_slug=slug)).exists():
         raise ValidationError({"slug": "Already used."})
-    args = {"slug": slug, "domains": _domains(d.get("domains"))}
+    claimed = [o.name for o in Organisation.objects.using("default")
+               if any(_label(x) == slug for x in o.domains or [])]
+    if claimed:
+        raise ValidationError({"slug": f"An address starting '{slug}.' is already a domain of {claimed[0]}."})
+    args = {"slug": slug, "domains": _domains(d.get("domains"), slug=slug)}
     for key, label in (("name", "Name"), ("admin", "Administrator"), ("unit_code", "Unit code"),
                        ("unit_name", "Unit name"), ("unit_state", "State"), ("unit_city", "City"),
                        ("unit_pincode", "PIN code"), ("unit_address", "Address")):
@@ -257,11 +275,7 @@ def organisation(request, pk):
             raise ValidationError({"name": "Name is needed."})
         changes["name"] = name
     if "domains" in d:
-        domains = _domains(d["domains"])
-        clash = [x for o in Organisation.objects.using("default").exclude(pk=org.pk) for x in (o.domains or []) if x in domains]
-        if clash:
-            raise ValidationError({"domains": f"Already used by another organisation: {', '.join(clash)}."})
-        changes["domains"] = domains
+        changes["domains"] = _domains(d["domains"], slug=org.slug, exclude=org.pk)
     if "is_active" in d:
         changes["is_active"] = bool(d["is_active"])
     if not changes:

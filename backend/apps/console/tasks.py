@@ -28,10 +28,14 @@ def queue(kind, *, target=None, slug="", args=None, secrets=None, user=None):
         run(action.pk)
     else:
         env = {**os.environ, "ERP_DB_OWNER": "1"}  # moving and making databases needs the owner login
-        proc = subprocess.Popen([sys.executable, str(settings.BASE_DIR / "manage.py"), "run_platform_action", str(action.pk)],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                cwd=str(settings.BASE_DIR))
-        A.filter(pk=action.pk).update(pid=proc.pid)
+        try:
+            proc = subprocess.Popen([sys.executable, str(settings.BASE_DIR / "manage.py"), "run_platform_action",
+                                     str(action.pk)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True, cwd=str(settings.BASE_DIR))
+        except OSError as exc:
+            _fail(action, f"Could not be started: {exc}")
+        else:
+            A.filter(pk=action.pk).update(pid=proc.pid)
     return A.get(pk=action.pk)
 
 
@@ -102,19 +106,55 @@ def _command(action, secrets):
     raise CommandError(f"Nothing to run for {action.kind}.")
 
 
-def check_alive(action):
-    """A running action whose process is gone (the server restarted) is marked failed, so it is not shown running
-    for ever. Only checks processes of this server."""
-    if action.status != PlatformAction.Status.RUNNING or not action.pid:
-        return action
+STARTING = 60  # seconds a task may wait for its process before it counts as never started
+
+
+def _fail(action, why):
+    A.filter(pk=action.pk, status__in=[PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING]).update(
+        status=PlatformAction.Status.FAILED, finished_at=timezone.now(), secrets_encrypted="",
+        log=(action.log or "") + f"\n{why}\n")
+
+
+def _gone(pid):
+    """Whether process `pid` has ended. A child of this server process that ended is reaped here first (an unreaped
+    one still answers os.kill and would look alive for ever)."""
     try:
-        os.kill(action.pid, 0)
-        return action
+        done, _ = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return True
+    except ChildProcessError:
+        pass  # not this process's child: ask the system
+    try:
+        os.kill(pid, 0)
+        return False
     except ProcessLookupError:
-        A.filter(pk=action.pk, status=PlatformAction.Status.RUNNING).update(
-            status=PlatformAction.Status.FAILED, finished_at=timezone.now(), secrets_encrypted="",
-            log=(action.log or "") + "\nIts process stopped without finishing (the server restarted?). Look at the "
-                                     "organisation before running it again.\n")
-        return A.get(pk=action.pk)
+        return True
     except PermissionError:
+        return False
+
+
+def check_alive(action):
+    """A waiting or running task whose process is gone (it crashed, or the server restarted) is marked failed and its
+    passwords cleared, so it neither shows as running for ever nor keeps the organisation busy. Checks processes of
+    this server (the console's tasks are started by the backend that serves it)."""
+    if action.status not in (PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING):
         return action
+    if action.pid:
+        if not _gone(action.pid):
+            return action
+        why = ("Its process stopped without finishing (the server restarted?). Look at the organisation before running "
+               "it again." if action.status == PlatformAction.Status.RUNNING else "Its process ended before starting the work.")
+    elif (timezone.now() - action.created_at).total_seconds() > STARTING:
+        why = "It was never started (the server restarted?). Nothing was done."
+    else:
+        return action
+    _fail(action, why)
+    return A.get(pk=action.pk)
+
+
+def busy(qs):
+    """The waiting or running tasks among `qs`, after clearing out dead ones."""
+    live = qs.filter(status__in=[PlatformAction.Status.QUEUED, PlatformAction.Status.RUNNING])
+    for action in live:
+        check_alive(action)
+    return live.all()

@@ -205,3 +205,77 @@ class ConsoleTests(TestCase):
         self.assertIsNone(get_user_model().objects.get(pk=self.varintel.pk).last_login)
         self.sign_in()
         self.assertIsNotNone(get_user_model().objects.get(pk=self.varintel.pk).last_login)
+
+    def test_an_address_never_takes_another_organisations_requests(self):
+        mine = f"{self.first.slug}.example.com"  # would open the first organisation by its name
+        r = self.new_org(domains=[mine])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("would open", str(r.json()["domains"]))
+        self.assertEqual(self.new_org(domains=["platform.localhost"]).status_code, 400)
+        self.assertEqual(self.new_org(domains=["erp.other.com"]).status_code, 202)
+        org = Organisation.objects.get(slug="other")
+        self.assertEqual(self.api("patch", f"organisations/{org.pk}/", {"domains": [mine]}).status_code, 400)
+        r = self.api("patch", f"organisations/{self.first.pk}/", {"domains": ["erp.other.com"]})
+        self.assertIn("already a domain of", str(r.json()["domains"]))
+        # its own name in its own domain is fine
+        self.assertEqual(self.api("patch", f"organisations/{org.pk}/", {"domains": ["erp.other.com", "other.example.com"]}).status_code, 200)
+        # a new organisation can't be named after the start of someone's domain
+        r = self.new_org(slug="erp")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("already a domain", str(r.json()["slug"]))
+
+
+@mock.patch.dict("os.environ", ENV)
+class ConsoleTaskTests(TestCase):
+    """Background tasks that never get going don't stay 'waiting' for ever (blocking the organisation)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+
+    def setUp(self):
+        forget_cache()
+
+    def test_a_task_that_cannot_be_started_fails_and_forgets_its_passwords(self):
+        from apps.console import tasks
+
+        with mock.patch("apps.console.tasks.subprocess.Popen", side_effect=OSError("no python")):
+            a = tasks.queue("create", slug="newco", args={"slug": "newco"}, secrets={"admin_password": "x" * 12})
+        self.assertEqual((a.status, a.secrets_encrypted), ("failed", ""))
+        self.assertIn("no python", a.log)
+        self.assertFalse(tasks.busy(PlatformAction.objects.filter(target_slug="newco")).exists())
+
+    def test_tasks_whose_process_is_gone_are_cleared(self):
+        import subprocess
+        import sys
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.console import tasks
+
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        dead = PlatformAction.objects.create(kind="move", target_slug="x", status="queued", pid=ended.pid,
+                                             secrets_encrypted="secret")
+        lost = PlatformAction.objects.create(kind="move", target_slug="x", status="queued")
+        PlatformAction.objects.filter(pk=lost.pk).update(created_at=timezone.now() - timedelta(minutes=5))
+        young = PlatformAction.objects.create(kind="move", target_slug="y", status="queued")
+        tasks.busy(PlatformAction.objects.all())
+        for a, status in ((dead, "failed"), (lost, "failed"), (young, "queued")):
+            a.refresh_from_db()
+            self.assertEqual(a.status, status, a.log)
+        self.assertEqual(dead.secrets_encrypted, "")
+
+    def test_a_child_that_ended_without_claiming_its_task_is_reaped_not_left_alive(self):
+        import subprocess
+        import sys
+
+        from apps.console import tasks
+
+        child = subprocess.Popen([sys.executable, "-c", "pass"])  # not waited for: a zombie until reaped
+        import time
+
+        time.sleep(0.5)
+        a = PlatformAction.objects.create(kind="move", target_slug="z", status="queued", pid=child.pid)
+        self.assertEqual(tasks.check_alive(a).status, "failed")

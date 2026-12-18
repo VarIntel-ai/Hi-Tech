@@ -319,13 +319,20 @@ _company_org = {}  # (database, company id) -> organisation id; ids repeat acros
 
 
 def company_org_id(company_id):
-    key = (current_alias() or "default", company_id)
+    alias = current_alias() or "default"
+    key = (alias, company_id)
     if key not in _company_org:
+        from django.db import transaction
+
         from .models import Company
 
         found = Company._base_manager.filter(pk=company_id).values_list("organisation_id", flat=True).first()
         if found is None:
             return None  # not cached: the unit may be saved a moment later
+        if transaction.get_connection(alias).in_atomic_block:
+            # Remember it only once the row is committed: a rolled-back unit's id can be handed out again (SQLite).
+            transaction.on_commit(lambda: _company_org.__setitem__(key, found), using=alias)
+            return found
         _company_org[key] = found
     return _company_org[key]
 

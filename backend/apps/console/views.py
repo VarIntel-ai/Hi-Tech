@@ -192,11 +192,14 @@ def addresses():
 
 
 def _owners(exclude=None):
-    """Slugs and domains in use, by whom: organisations (but `exclude`), and creates still waiting or running."""
+    """Slugs and domains in use, by whom: organisations (but `exclude`), and creates still waiting or running.
+
+    Waiting creates are read first, organisations second: a create saves its organisation before its task is marked
+    done, so one finishing between the two reads is seen by one of them (its task while waiting, or its row after)."""
+    pending = list(tasks.busy(PlatformAction.objects.using("default").filter(kind=PlatformAction.Kind.CREATE)))
     others = Organisation.objects.using("default").exclude(pk=exclude) if exclude else Organisation.objects.using("default")
     slugs = {o.slug: o.name for o in others}
     domains = {d.lower(): o.name for o in others for d in o.domains or []}
-    pending = tasks.busy(PlatformAction.objects.using("default").filter(kind=PlatformAction.Kind.CREATE))
     for a in pending:
         who = f"{a.args.get('name') or a.target_slug} (being made)"
         slugs.setdefault(a.target_slug, who)

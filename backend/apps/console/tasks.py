@@ -85,6 +85,8 @@ def run(pk):
     except Exception as exc:  # noqa: BLE001 - recorded on the action, shown in the console
         log.write(f"\nStopped by an unexpected error: {type(exc).__name__}: {exc}\n")
         status = PlatformAction.Status.FAILED
+    # Marked done only after the command returned: a made organisation is saved before its reservation (this waiting
+    # action) ends, which views._owners relies on.
     if action.kind == PlatformAction.Kind.CREATE and status == PlatformAction.Status.DONE:
         from apps.core.models import Organisation
 

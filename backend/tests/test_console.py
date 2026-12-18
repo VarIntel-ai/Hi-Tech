@@ -323,3 +323,26 @@ class ConsoleReservationTests(TestCase):
         r = self.post("manage", [])
         self.assertEqual(r.status_code, 400)
         self.assertIn("platform", str(r.json()["slug"]))
+
+    def test_a_create_finishing_while_addresses_are_read_is_not_missed(self):
+        """The worker publishes its organisation and ends its task right after the console has read the waiting
+        creates: the organisations read that follows sees it."""
+        import os
+
+        from apps.console import tasks as real
+
+        action = PlatformAction.objects.create(kind="create", target_slug="gamma", status="running", pid=os.getpid(),
+                                               args={"slug": "gamma", "name": "Gamma", "domains": ["erp.gamma.com"]})
+        busy = real.busy
+
+        def busy_then_publish(qs):
+            # The worker finishes just as the waiting creates are read: they no longer include it. Had organisations
+            # been read before this, it would be in neither read.
+            Organisation.objects.create(slug="gamma", name="Gamma", domains=["erp.gamma.com"])
+            PlatformAction.objects.filter(pk=action.pk).update(status="done")
+            return busy(qs)
+
+        with mock.patch("apps.console.views.tasks.busy", side_effect=busy_then_publish):
+            r = self.post("delta", ["erp.gamma.com"])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Gamma", str(r.json()))

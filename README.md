@@ -426,6 +426,13 @@ Each client is an organisation with its own address (`<slug>.varintel.ai`). Ever
 organisation, and Postgres row-level security keeps organisations apart even if a query in the app is wrong
 (`backend/apps/core/tenancy.py`, `rls.py`, `routing.py`). An organisation may also live in a database of its own.
 
+**Platform console** (`platform/`, compose service `platform`): Varintel's own admin portal, a separate React app
+and server. From it a platform admin makes organisations (shared or own database), renames them, adds their domains,
+switches them off and on, sets plan limits and subscription dates, keeps their e-invoice portal logins, moves them
+between the shared database and their own, removes a move's old copy, and sees everything done. It answers only at a
+`PLATFORM_HOSTS` address (e.g. `console.varintel.ai`, pointed at the server's `PLATFORM_PORT`, default 8081) and only to
+users named in `PLATFORM_ADMINS`; every client address refuses it. The management commands below still work.
+
 **Bringing a server that ran before organisations up to date** (rehearsed on a copy of High Tech's data):
 
 1. On the server, in the app folder (live: `~/hitech-host`), look first; this changes nothing:

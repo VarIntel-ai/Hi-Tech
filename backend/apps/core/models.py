@@ -87,6 +87,11 @@ class Company(models.Model):
         max_length=4, default="BIN",
         choices=[("BIN", "Empty bins return"), ("RWK", "Re-work return"), ("REJ", "Rejection return"), ("ASIS", "As-is return"), ("OTH", "Other")],
         help_text="Reason a new NRGP challan starts with")
+    # A rejection credit note on a job work bill: the returned parts count as pending again on the customer's
+    # challans the bill took them from (the app's rule). Off: they only come into store, as CMC does (its J / L notes
+    # leave the challans alone). Each note keeps the choice it was posted under.
+    rejection_note_reopens_challans = models.BooleanField(
+        default=True, help_text="A rejection credit note on a job work bill puts the parts back as pending on the customer's challans")
     # The store new job work receipt lines start in (a masters Location code); blank = JWS. High Tech keeps them in STR.
     receipt_store = models.CharField(max_length=10, blank=True, default="",
                                      help_text="Store code a new job work receipt line starts in; blank = JWS")

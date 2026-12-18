@@ -1364,6 +1364,8 @@ def post_note(note, *, user=None, request=None):
         note, company=company, party=party, doc_type=note.note_type, doc_number=note.number, doc_date=note.date,
         due_date=due, amount=note.grand_total * (-1 if is_credit else 1),
     )
+    # The company's choice at posting stays with the note, so changing the setting later doesn't rewrite old challans.
+    note.reopens_challans = note.reason != SalesNote.Reason.REJECTION or note.company.rejection_note_reopens_challans
     note.status = DocStatus.POSTED
     note.posted_by = user
     note.posted_at = timezone.now()

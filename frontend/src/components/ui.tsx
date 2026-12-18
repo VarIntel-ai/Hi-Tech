@@ -690,46 +690,31 @@ export function useDebounced<T>(value: T, ms = 400): T {
   return debounced
 }
 
-/** Centered loading text. */
-/** A gear outline: `teeth` teeth between radius `inner` and `outer`, with a hole, centred on (cx, cy). */
-function gearPath(cx: number, cy: number, teeth: number, outer: number, inner: number, hole: number) {
-  const pts: string[] = []
-  for (let i = 0; i < teeth * 4; i++) {
-    const a = (i / (teeth * 4)) * Math.PI * 2
-    const r = i % 4 === 1 || i % 4 === 2 ? outer : inner
-    pts.push(`${(cx + r * Math.cos(a)).toFixed(2)} ${(cy + r * Math.sin(a)).toFixed(2)}`)
-  }
-  return `M${pts.join('L')}Z M${cx + hole} ${cy} A${hole} ${hole} 0 1 0 ${cx - hole} ${cy} A${hole} ${hole} 0 1 0 ${cx + hole} ${cy}Z`
-}
-const GEAR_BIG = gearPath(20, 34, 10, 15, 11.5, 4)
-const GEAR_SMALL = gearPath(42.5, 20, 7, 10, 7.5, 3)
-
-/** The plating line: two gears turning, a hoist dipping a part in the tank, bubbles rising. Drawn in the brand colour. */
+/** Coat building up: a part hangs on its jig and an even finish rises over it, then fades for the next coat.
+ *  Drawn in outline in the brand colour (index.css .ld-art); still for people who turn motion off. */
 export function LoadingArt({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 150 64" className={cn('ld-art', className)} aria-hidden="true" fill="none">
-      <path d={GEAR_BIG} className="ld-gear" fill="currentColor" fillRule="evenodd" opacity="0.85" />
-      <path d={GEAR_SMALL} className="ld-gear-rev" fill="currentColor" fillRule="evenodd" opacity="0.55" />
-      <line x1="64" y1="5" x2="146" y2="5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.4" />
-      <g className="ld-dip">
-        <rect x="98" y="2" width="16" height="6" rx="2" fill="currentColor" opacity="0.7" />
-        <line x1="106" y1="8" x2="106" y2="22" stroke="currentColor" strokeWidth="1.5" opacity="0.6" />
-        <rect x="99" y="22" width="14" height="9" rx="1.5" fill="currentColor" />
-      </g>
-      <rect x="70" y="40" width="72" height="20" rx="2" fill="currentColor" opacity="0.15" />
-      <path d="M68 32 V58 a4 4 0 0 0 4 4 H140 a4 4 0 0 0 4 -4 V32" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.7" />
-      <circle className="ld-bubble" cx="86" cy="57" r="1.8" fill="currentColor" />
-      <circle className="ld-bubble ld-b2" cx="106" cy="57" r="1.4" fill="currentColor" />
-      <circle className="ld-bubble ld-b3" cx="126" cy="57" r="2" fill="currentColor" />
+    <svg viewBox="22 5 52 57" className={cn('ld-art', className)} aria-hidden="true" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M25 9h46M38 9v12m20-12v12" opacity="0.45" />
+      <rect x="29" y="21" width="38" height="33" rx="5" opacity="0.8" />
+      <rect className="ld-coat" x="33" y="25" width="30" height="26" rx="2" fill="currentColor" stroke="none" />
+      <circle cx="38" cy="27" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="58" cy="27" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M40 59h16" opacity="0.2" />
     </svg>
   )
 }
 
-export function Loading({ children = 'Loading…', compact }: { children?: ReactNode; compact?: boolean }) {
+/** Loading: `page` fills the screen (sign-in check, a whole screen loading), the default sits in a panel or list,
+ *  `compact` in a small box. The art is large enough to read from a distance on the shop floor. */
+export function Loading({ children = 'Loading…', compact, page }: { children?: ReactNode; compact?: boolean; page?: boolean }) {
   return (
-    <div role="status" aria-live="polite" className={cn('flex flex-col items-center justify-center gap-2 text-center', compact ? 'py-6' : 'py-14')}>
-      <LoadingArt className={cn('w-auto', compact ? 'h-10' : 'h-16')} />
-      <span className="text-paragraph-sm text-text-sub-600">{children}</span>
+    <div role="status" aria-live="polite"
+      className={cn('flex flex-col items-center justify-center text-center',
+        page ? 'min-h-dvh gap-6 pb-[8vh]' : compact ? 'gap-2 py-6' : 'gap-3 py-12')}>
+      <LoadingArt className={cn('w-auto', page ? 'h-[clamp(160px,30vh,280px)]' : compact ? 'h-10' : 'h-28')} />
+      <span className={cn('text-text-sub-600', page ? 'text-paragraph-lg' : 'text-paragraph-sm')}>{children}</span>
     </div>
   )
 }

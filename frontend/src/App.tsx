@@ -55,7 +55,7 @@ import { Gstr1Report, Outstanding, SalesRegister, StockSummary } from './screens
 
 export default function App() {
   const { user, loading, can } = useSession()
-  if (loading) return <Loading />
+  if (loading) return <Loading page />
   if (!user) {
     return (
       <Routes>

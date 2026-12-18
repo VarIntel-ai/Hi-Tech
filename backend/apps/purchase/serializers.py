@@ -423,6 +423,7 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     supply_kind = serializers.SerializerMethodField()
     rate_differences = serializers.SerializerMethodField()
+    over_receipt = serializers.SerializerMethodField()
     voucher_lines = serializers.SerializerMethodField()
     bill_type_display = serializers.CharField(source="get_bill_type_display", read_only=True)
     purchase_account_name = serializers.CharField(source="purchase_account.name", read_only=True, default="")
@@ -436,7 +437,7 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
             "purchase_account_name", "tds_section", "tds_section_code", "bill_no", "bill_date", "rrgr_no", "rrgr_date", "transporter",
             "vehicle_no", "eway_bill_no", "itc_eligible", "packing_forwarding", "freight", "insurance", "charges_tax",
             "other_add", "other_less", "tcs_amount", "round_off", "tds_rate", "tds_basic", "tds_amount",
-            "net_payable", "rate_difference_ok", "rate_differences", "due_date", "remarks", "taxable_value",
+            "net_payable", "rate_difference_ok", "rate_differences", "over_receipt_ok", "over_receipt_reason", "over_receipt", "due_date", "remarks", "taxable_value",
             "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total", "voucher_lines", "posted_at",
             "cancelled_at", "cancel_reason", "lines", "created_at",
         ]
@@ -450,6 +451,9 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
 
     def get_rate_differences(self, obj):
         return services.rate_differences(obj)
+
+    def get_over_receipt(self, obj):
+        return services.over_receipt(obj)
 
     def get_voucher_lines(self, obj):
         if not obj.voucher_id:
@@ -494,6 +498,9 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
                 services.check_bill_account(line.get("account"), company, f"Line {n}")
             except DjangoValidationError as e:
                 raise serializers.ValidationError({"lines": e.message_dict.get("lines", e.messages)})
+        inst = self.instance
+        over_ok = attrs.get("over_receipt_ok", inst.over_receipt_ok if inst else False)
+        over_any = False
         for line in lines or []:
             mrn = line.get("mrn_line")
             if mrn is not None:
@@ -502,12 +509,22 @@ class PurchaseBillSerializer(CompanyScopedSerializer):
                 if mrn.receipt.status != MaterialReceipt.Status.AUTHORISED:
                     raise serializers.ValidationError({"lines": f"{mrn.receipt} is not authorised yet."})
                 line["item"] = mrn.item
-                balance = mrn.accepted_qty - mrn.billed_qty(exclude_bill=self.instance)
+                balance = services.receipt_balance(mrn, self.instance)
                 if line["qty"] > balance:
-                    raise serializers.ValidationError({"lines": f"{mrn.item.code}: quantity is more than the unbilled balance {balance} on {mrn.receipt}."})
+                    if not over_ok:
+                        raise serializers.ValidationError({"lines": (
+                            f"{mrn.item.code}: quantity is more than the unbilled balance {balance} on {mrn.receipt}. "
+                            "Tick 'Bill more than received' and give the reason to pass it.")})
+                    over_any = True
             elif line.get("item") is None:
                 raise serializers.ValidationError({"lines": "Pick a receipt line or an item for every line."})
             _same_company([line["item"]], company, "An item")
+        # The override needs a reason and the right; without lines over the receipt it is simply not used.
+        try:
+            services.check_over_receipt_override(over_ok and over_any, attrs.get("over_receipt_reason", inst.over_receipt_reason if inst else ""),
+                                                 getattr(self.context.get("request"), "user", None))
+        except DjangoValidationError as e:
+            raise serializers.ValidationError(e.message_dict)
         return attrs
 
     @transaction.atomic

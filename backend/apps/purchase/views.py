@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from apps.core import audit
 from apps.core.base import CompanyScopedViewSet, with_units
 from apps.core.context import get_companies, get_company
-from apps.core.grid import CHOICE, DATE, NUMBER, Col
+from apps.core.grid import BOOL, CHOICE, DATE, NUMBER, Col
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party
 
@@ -58,7 +58,7 @@ class ReceiptFilter(DateFilter):
 class BillFilter(DateFilter):
     class Meta:
         model = PurchaseBill
-        fields = ["status", "party", "series"]
+        fields = ["status", "party", "series", "over_receipt_ok"]
 
 
 class CreatedByMixin:
@@ -245,6 +245,7 @@ class PurchaseBillViewSet(CreatedByMixin, CompanyScopedViewSet):
         "total": Col("grand_total", NUMBER),
         "net": Col("net_payable", NUMBER),
         "status": Col("status", CHOICE),
+        "over_receipt": Col("over_receipt_ok", BOOL),
     }
 
     def perform_destroy(self, instance):

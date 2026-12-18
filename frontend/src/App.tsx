@@ -21,7 +21,7 @@ import { Landing } from './screens/home/Landing'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
-import { ManagementDashboard, isManagement } from './screens/management/Management'
+import { ManagementDashboard, canJobWorkBoard, isManagement } from './screens/management/Management'
 import { JobWorkBoardPage } from './screens/management/JobWorkBoard'
 import { UsersScreen } from './screens/admin/Users'
 import { InvoiceEditor } from './screens/InvoiceEditor'
@@ -70,7 +70,7 @@ export default function App() {
       <Route path="/apps" element={<Launcher />} />
       <Route path="/apps/:key" element={<AppPreview />} />
       <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
-      <Route path="/management/job-work" element={isManagement(user, can) ? <JobWorkBoardPage /> : <Navigate to="/apps" replace />} />
+      <Route path="/management/job-work" element={canJobWorkBoard(user, can) ? <JobWorkBoardPage /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
         <Route index element={<Landing />} />
         <Route path="masters/parties" element={<PartiesScreen />} />

@@ -185,6 +185,8 @@ class Company(OrgStamped):
         ordering = ["code"]
         verbose_name_plural = "companies"
         constraints = [models.UniqueConstraint(fields=["organisation", "code"], name="company_code_per_org")]
+        # The management dashboard is its own right, so a user can work every screen and still not see it.
+        permissions = [("view_management_dashboard", "Can see the management dashboard")]
 
     def __str__(self):
         return f"{self.code} - {self.name}"

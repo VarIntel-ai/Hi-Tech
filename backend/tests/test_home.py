@@ -643,12 +643,116 @@ class ManagementFeedTests(TestCase):
     def test_parts_follow_permissions(self):
         from apps.core.models import CompanyMembership
 
+        from django.contrib.auth.models import Permission
+
         user = get_user_model().objects.create_user("nobody", password="x")
         CompanyMembership.objects.create(user=user, company=self.company, is_default=True)
         res = self.client_for(user).get("/api/home/management/")
-        self.assertEqual(res.status_code, 200, res.data)  # access to the company but no rights: the call works, with no figures
+        self.assertEqual(res.status_code, 403, res.data)  # the dashboard is its own right
+        user.user_permissions.add(Permission.objects.get(codename="view_management_dashboard"))
+        user = get_user_model().objects.get(pk=user.pk)  # drop the cached permissions
+        res = self.client_for(user).get("/api/home/management/")
+        self.assertEqual(res.status_code, 200, res.data)  # the dashboard but no other rights: the call works, with no figures
         data = res.data
         self.assertNotIn("months", data)
         self.assertNotIn("top_customers", data)
         self.assertNotIn("ageing", data)
         self.assertNotIn("profit", data)
+
+
+class ManagementDashboardRight(TestCase):
+    """Every screen of the ERP is not enough: the management dashboard needs core.view_management_dashboard."""
+
+    def test_all_screens_but_no_dashboard(self):
+        from django.contrib.auth.models import Group, Permission
+
+        from apps.core.models import Company, CompanyMembership
+
+        call_command("seed_demo", stdout=StringIO())
+        company = Company.objects.get(code="HT1")
+        role = Group.objects.create(name="Everything but the dashboard")
+        role.permissions.set(Permission.objects.exclude(codename="view_management_dashboard"))
+        user = get_user_model().objects.create_user("worker", password="x")
+        user.groups.add(role)
+        CompanyMembership.objects.create(user=user, company=company, is_default=True)
+        client = APIClient()
+        client.force_authenticate(user)
+        client.credentials(HTTP_X_COMPANY=str(company.pk))
+        self.assertEqual(client.get("/api/home/management/").status_code, 403)
+        self.assertEqual(client.get("/api/home/management/job-work/").status_code, 403)
+        self.assertEqual(client.get("/api/sales/invoices/").status_code, 200)  # the screens themselves still open
+
+    def test_accounts_manager_keeps_dashboard(self):
+        call_command("seed_demo", stdout=StringIO())
+        from django.contrib.auth.models import Group
+
+        role = Group.objects.get(name="Accounts manager")
+        self.assertTrue(role.permissions.filter(codename="view_management_dashboard").exists())
+
+    def test_wildcard_roles_do_not_pick_up_the_dashboard(self):
+        call_command("seed_demo", stdout=StringIO())
+        from django.contrib.auth.models import Group
+
+        holders = set(Group.objects.filter(permissions__codename="view_management_dashboard").values_list("name", flat=True))
+        self.assertEqual(holders, {"Accounts manager"})  # "view core.*" (Administrator, Master data) does not include it
+
+
+class DashboardPermissionCarryOver(TestCase):
+    """Migration core 0034: who keeps the dashboard on the day the new permission ships."""
+
+    def _perm(self, label):
+        from django.contrib.auth.models import Permission
+
+        app, codename = label.split(".")
+        return Permission.objects.get(content_type__app_label=app, codename=codename)
+
+    def _run(self):
+        import importlib
+
+        from django.apps import apps as django_apps
+
+        migration = importlib.import_module("apps.core.migrations.0034_management_dashboard_permission")
+        migration.grant(django_apps, None)
+
+    def _setup(self):
+        from django.contrib.auth.models import Group, Permission
+
+        Permission.objects.filter(codename="view_management_dashboard").delete()  # as before the migration
+        old = [self._perm(p) for p in ("sales.view_salesinvoice", "accounts.view_voucher", "production.view_workorder")]
+        whole = Group.objects.create(name="Has all three")
+        whole.permissions.set(old)
+        sales, rest = Group.objects.create(name="Sales part"), Group.objects.create(name="Rest part")
+        sales.permissions.set(old[:1])
+        rest.permissions.set(old[1:])
+        users = get_user_model().objects
+        split = users.create_user("split", password="x")
+        split.groups.set([sales, rest])
+        partial = users.create_user("partial", password="x")
+        partial.groups.set([sales])
+        return whole, sales, rest, split, partial
+
+    def test_carries_over_by_role_and_by_combined_roles(self):
+        whole, sales, rest, split, partial = self._setup()
+        self._run()
+        perm = self._perm("core.view_management_dashboard")
+        self.assertTrue(whole.permissions.filter(pk=perm.pk).exists())
+        self.assertFalse(sales.permissions.filter(pk=perm.pk).exists())
+        self.assertFalse(rest.permissions.filter(pk=perm.pk).exists())
+        users = get_user_model().objects
+        self.assertTrue(users.get(pk=split.pk).has_perm("core.view_management_dashboard"))  # all three only across roles
+        self.assertFalse(users.get(pk=partial.pk).has_perm("core.view_management_dashboard"))
+
+    def test_permission_made_by_hand_first_is_left_alone(self):
+        from django.contrib.auth.models import Group, Permission
+        from django.contrib.contenttypes.models import ContentType
+
+        whole, _sales, _rest, split, _partial = self._setup()
+        perm = Permission.objects.create(content_type=ContentType.objects.get(app_label="core", model="company"),
+                                         codename="view_management_dashboard", name="Can see the management dashboard")
+        full = Group.objects.create(name="Full access")
+        full.permissions.set(Permission.objects.exclude(pk=perm.pk))
+        self._run()
+        self.assertFalse(full.permissions.filter(pk=perm.pk).exists())  # the deliberate exclusion stands
+        self.assertFalse(whole.permissions.filter(pk=perm.pk).exists())
+        self.assertFalse(get_user_model().objects.get(pk=split.pk).has_perm("core.view_management_dashboard"))
+        self.assertEqual(Permission.objects.filter(codename="view_management_dashboard").count(), 1)

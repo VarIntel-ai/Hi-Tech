@@ -25,10 +25,16 @@ import { JobWorkBoardLink } from './JobWorkBoard'
 import { OwnerBoard } from './OwnerBoard'
 import { Info } from './info'
 
-/** Who gets the management dashboard: an administrator, or anyone who may see sales, accounts and production together. */
+/** Who gets the management dashboard: an administrator, or a role given its own right (core.view_management_dashboard),
+ *  so a user can work every screen of the ERP and still not see it. */
 export function isManagement(user: User | null, can: (perm: string) => boolean) {
   if (!user) return false
-  return user.is_superuser || (can('sales.view_salesinvoice') && can('accounts.view_voucher') && can('production.view_workorder'))
+  return user.is_superuser || can('core.view_management_dashboard')
+}
+
+/** The job work board inside the dashboard: its API also needs sales invoices and job work receipts (jobwork_board.py). */
+export function canJobWorkBoard(user: User | null, can: (perm: string) => boolean) {
+  return isManagement(user, can) && (user!.is_superuser || (can('sales.view_salesinvoice') && can('gate.view_jobworkreceipt')))
 }
 
 interface ProfitPart { income: string; expense: string; net: string }
@@ -129,7 +135,7 @@ function Figure({ label, value, sub, tone, loading }: { label: string; value: st
 /* ------------------------------------------------------------------ the page */
 
 export function ManagementDashboard() {
-  const { company } = useSession()
+  const { company, user, can } = useSession()
   const home = useHome()
   const mgmt = useMgmt()
   const d = home.data
@@ -172,7 +178,7 @@ export function ManagementDashboard() {
 
         {!loading && d && <Summary d={d} m={m} />}
 
-        <div className="lx-group" style={{ '--delay': '30ms' } as CSSProperties}><JobWorkBoardLink /></div>
+        {canJobWorkBoard(user, can) && <div className="lx-group" style={{ '--delay': '30ms' } as CSSProperties}><JobWorkBoardLink /></div>}
 
         {/* The ERP home screen as it was before the 11 Dec redesign, then what an owner needs on top of it. */}
         <div className="lx-group" style={{ '--delay': '40ms' } as CSSProperties}>

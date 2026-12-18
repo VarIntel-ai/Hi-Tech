@@ -52,6 +52,19 @@ class OrganisationTests(TestCase):
 
     # ------------------------------------------------------------------ rows
 
+    def test_start_up_seed_works_when_another_organisation_has_the_same_unit_code(self):
+        """Live runs seed_demo at every start: a second client with a unit HT1 must not stop it (MultipleObjectsReturned)."""
+        with use_org(self.other):
+            twin = Company.objects.get(pk=self.oc1.pk)
+            twin.pk, twin.code = None, "HT1"
+            twin.save()
+        call_command("seed_demo", stdout=StringIO())  # raised MultipleObjectsReturned before the seed was organisation-bound
+        with use_org(self.first):
+            self.assertEqual(Company.objects.filter(code="HT1").count(), 1)
+        with use_org(self.other):
+            self.assertEqual(Company.objects.filter(code="HT1").count(), 1)
+            self.assertFalse(Company.objects.filter(code="HT2").exists())  # the seed added nothing to the other client
+
     def test_every_row_is_stamped_with_its_organisation(self):
         self.assertEqual(self.ht1.organisation_id, self.first.pk)
         self.assertEqual(self.oc1.organisation_id, self.other.pk)

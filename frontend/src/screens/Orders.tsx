@@ -7,7 +7,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { CustomerOrder, Item, NumberSeries, OrderLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
+import { CardList, Cards, ListCard, useLoadMore } from '../components/CardList'
 import { Lookup } from '../components/Lookup'
+import { AddLineButton, Sheet, SheetTotal, useLineSheet } from '../components/Sheet'
+import { useIsPhone } from '../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader, Select,
   StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
@@ -20,7 +23,10 @@ export function OrderList() {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('O')
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<CustomerOrder>('/sales/orders/', { search: debounced, status }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/sales/orders', debounced, status],
     queryFn: () => api<Page<CustomerOrder>>(`/sales/orders/${qs({ search: debounced, status })}`),
     placeholderData: keepPreviousData,
@@ -31,6 +37,21 @@ export function OrderList() {
         {can('sales.add_customerorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/sales/orders/new">New order</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="Order no., party, PO no." aria-label="Search" value={search} onChange={setSearch} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus}
+              options={[{ value: 'O', label: 'Open' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]} />
+          </div>
+          <CardList list={cards} noun="orders" getKey={(o) => o.id} empty="No orders." onOpen={(o) => navigate(`/sales/orders/${o.id}`)}
+            render={(o) => (
+              <ListCard title={o.number} right={`${o.lines.length} item${o.lines.length === 1 ? '' : 's'}`} subtitle={o.party_name}
+                meta={[date(o.date), o.customer_po_no && `PO ${o.customer_po_no}`].filter(Boolean).join(' · ')}
+                status={<StatusBadge status={o.status} label={o.status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="Order no., party, PO no." aria-label="Search" value={search} onChange={setSearch} />
@@ -56,6 +77,7 @@ export function OrderList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -70,6 +92,7 @@ export function OrderEditor() {
   const { can } = useSession()
   const [form, setForm] = useState<Partial<CustomerOrder> & { lines: OrderLine[] }>({ date: today(), lines: [blankLine()], customer_po_no: '', remarks: '', ship_to: null })
   const [notice, setNotice] = useState('')
+  const isPhone = useIsPhone()
   const order = useQuery({ queryKey: ['/sales/orders', id], queryFn: () => api<CustomerOrder>(`/sales/orders/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'SO'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=SO&is_active=true') })
   const party = useQuery({ queryKey: ['/masters/parties/', 'one', form.party], queryFn: () => api<Party>(`/masters/parties/${form.party}/`), enabled: Boolean(form.party) })
@@ -144,6 +167,11 @@ export function OrderEditor() {
         </Card>
         <Card title="Items" icon={RiShoppingCart2Line} bodyClassName="p-2" description="Quantity 0 = open order (no quantity limit, as in the old system)">
           {linesError && <p className="px-3 pb-2 pt-1 text-paragraph-xs text-error-base">{linesError}</p>}
+          {isPhone ? (
+            <OrderPhoneLines lines={form.lines} editable={editable} total={total} setLine={setLine}
+              removeLine={(i) => setForm((f) => ({ ...f, lines: f.lines.filter((_, j) => j !== i) }))}
+              addLine={() => { setForm((f) => ({ ...f, lines: [...f.lines, blankLine()] })); return form.lines.length }} />
+          ) : (<>
           <Table dense>
             <thead>
               <tr>
@@ -191,8 +219,72 @@ export function OrderEditor() {
               Add line
             </Button>
           )}
+          </>)}
         </Card>
       </div>
+    </div>
+  )
+}
+
+const lineValue = (l: OrderLine) => Number(l.qty || 0) * Number(l.rate || 0) * (1 - Number(l.discount_pct || 0) / 100)
+
+/** Order lines on a phone: a card per item; a tap opens its quantity, rate and delivery date in a sheet. */
+function OrderPhoneLines({ lines, editable, total, setLine, removeLine, addLine }: {
+  lines: OrderLine[]; editable: boolean; total: number
+  setLine: (i: number, patch: Partial<OrderLine>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.item, removeLine)
+  const at = open?.i ?? -1
+  const l = at >= 0 ? lines[at] : undefined
+  const invoiced = Number(l?.invoiced_qty ?? 0) > 0
+  return (
+    <div className="px-1 pt-1">
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="No items yet."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => (
+          <ListCard title={x.item ? (x.item_code || 'Item picked') : <span className="text-text-sub-600">Pick an item</span>}
+            right={x.item ? `₹${money(lineValue(x))}` : undefined}
+            subtitle={x.item ? x.item_name : 'Tap to choose the item'}
+            meta={x.item ? [`${Number(x.qty) ? qty(x.qty) : 'Open qty'} × ₹${money(x.rate)}`, Number(x.discount_pct) ? `${Number(x.discount_pct)}% off` : '', x.delivery_date && `by ${date(x.delivery_date)}`].filter(Boolean).join(' · ') : undefined}
+            status={Number(x.invoiced_qty ?? 0) > 0 ? <span className="text-label-sm text-text-sub-600">Billed {qty(x.invoiced_qty ?? 0)}</span> : undefined} />
+        )} />
+      {lines.some((x) => x.item) && <SheetTotal label="Order value before tax" value={`₹${money(total)}`} />}
+      {editable && <AddLineButton onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiShoppingCart2Line} title={l ? (open?.isNew ? 'New line' : `Line ${at + 1}`) : ''}
+        footer={l && (
+          <>
+            {!invoiced && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(at); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item">
+              <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.item} display={(r) => `${r.code} - ${r.name}`} aria-label="Item"
+                onChange={(iid, rec) => setLine(at, { item: iid, item_code: rec?.code, item_name: rec?.name, rate: rec?.sale_rate ?? l.rate })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Quantity" hint="0 = open order">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.qty} onChange={(v) => setLine(at, { qty: v })} />
+              </Field>
+              <Field label="Rate (₹)">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rate} onChange={(v) => setLine(at, { rate: v })} />
+              </Field>
+              <Field label="Discount %">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.discount_pct} onChange={(v) => setLine(at, { discount_pct: v })} />
+              </Field>
+              <Field label="Per packet" hint="0 = item standard">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.pack_qty} onChange={(v) => setLine(at, { pack_qty: v })} />
+              </Field>
+            </div>
+            <Field label="Delivery date"><TextInput size="medium" type="date" value={l.delivery_date} onChange={(v) => setLine(at, { delivery_date: v || null })} /></Field>
+            <p className="m-0 flex justify-between rounded-2xl bg-bg-white-0 p-4 text-label-md text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+              <span className="text-text-sub-600">Value before tax</span><span className="tabular-nums">₹{money(lineValue(l))}</span>
+            </p>
+            {invoiced && <p className="m-0 text-paragraph-md text-text-sub-600">Billed so far: {qty(l.invoiced_qty ?? 0)}</p>}
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

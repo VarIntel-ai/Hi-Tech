@@ -12,6 +12,7 @@ router.register("audit-logs", views.AuditLogViewSet)
 router.register("users", users.UserViewSet, basename="user")
 
 urlpatterns = [
+    path("app/version/", views.app_version),
     path("auth/login/", views.login),
     path("auth/logout/", views.logout),
     path("auth/me/", views.me),

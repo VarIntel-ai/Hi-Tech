@@ -5,7 +5,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { Sheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Notice,
   PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
@@ -66,7 +69,10 @@ export function IssueList() {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<Issue>('/inventory/issues/', { search: debounced, status }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/inventory/issues', debounced, status],
     queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`),
     placeholderData: keepPreviousData,
@@ -77,6 +83,19 @@ export function IssueList() {
         {can('inventory.add_stockissue') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/issues/new">New issue</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="Number, party, issued to" aria-label="Search" value={search} onChange={setSearch} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus} options={STATUS} />
+          </div>
+          <CardList list={cards} noun="issues" getKey={(r) => r.id} empty="No issues yet." onOpen={(r) => navigate(`/gate/issues/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.number || 'Draft'} right={qty(r.total_qty)} subtitle={r.party_name || r.issued_to || r.reason_display}
+                meta={`${date(r.date)} · ${r.reason_display}`} status={<StatusBadge status={r.status} label={r.status_display.toLowerCase()} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, party, issued to" aria-label="Search" value={search} onChange={setSearch} />
@@ -98,6 +117,7 @@ export function IssueList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -111,6 +131,8 @@ export function IssueEditor() {
   const d = useDoc<Issue>('/inventory/issues', '/gate/issues', id, { date: today(), reason: 'SCRAP', issued_to: '', vehicle_no: '', remarks: '', party: null, lines: [blankLine()] })
   const { form, setForm, status } = d
   const [cancelling, setCancelling] = useState(false)
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<{ i: number; isNew: boolean } | null>(null)
   const lines = form.lines ?? []
   const editable = status === 'D' && can('inventory.change_stockissue')
   const set = (patch: Partial<Issue>) => setForm((f) => ({ ...f, ...patch }))
@@ -152,9 +174,14 @@ export function IssueEditor() {
         </FormGrid>
       </Card>
       <Card title="Items" className="mt-4" flush
-        actions={editable && <Button icon={RiAddLine} onClick={() => set({ lines: [...lines, blankLine()] })}>Add item</Button>}>
+        actions={editable && !isPhone && <Button icon={RiAddLine} onClick={() => set({ lines: [...lines, blankLine()] })}>Add item</Button>}>
         <div className="p-2">
           {err('lines') && <Notice tone="error" className="m-2">{err('lines')}</Notice>}
+          {isPhone ? (
+            <IssuePhoneLines lines={lines} editable={editable} open={openLine} setOpen={setOpenLine} setLine={setLine}
+              add={() => { set({ lines: [...lines, blankLine()] }); setOpenLine({ i: lines.length, isNew: true }) }}
+              remove={(i) => set({ lines: lines.filter((_, j) => j !== i) })} />
+          ) : (
           <Table dense>
             <thead><tr><Th>Item</Th><Th>From store</Th><Th align="right">Quantity</Th><Th align="right">Rate</Th><Th>Remarks</Th><Th /></tr></thead>
             <tbody>
@@ -170,6 +197,7 @@ export function IssueEditor() {
               ))}
             </tbody>
           </Table>
+          )}
         </div>
       </Card>
       <HintText className="mt-3">Posting takes the quantities out of stock. For customers' job work parts that are scrapped, also note it on the challan so the customer agrees the balance.</HintText>
@@ -186,7 +214,10 @@ export function MergeList() {
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<Merge>('/inventory/item-merges/', { search: debounced }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/inventory/item-merges', debounced],
     queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`),
     placeholderData: keepPreviousData,
@@ -197,6 +228,16 @@ export function MergeList() {
         {can('inventory.add_itemmerge') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/item-merges/new">New merge</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Number or item code" aria-label="Search" value={search} onChange={setSearch} />
+          <CardList list={cards} noun="merges" getKey={(r) => r.id} empty="No merges yet." onOpen={(r) => navigate(`/gate/item-merges/${r.id}`)}
+            render={(r) => (
+              <ListCard title={`${r.from_item_code} → ${r.to_item_code}`} right={`${qty(r.qty)} ${r.uom}`} subtitle={`${r.number || 'Draft'} · store ${r.location_code}`}
+                meta={date(r.date)} status={<StatusBadge status={r.status} label={r.status_display.toLowerCase()} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar><TextInput icon={RiSearchLine} className="w-72" placeholder="Number or item code" aria-label="Search" value={search} onChange={setSearch} /></FilterBar>
         <div className="p-2">
@@ -215,6 +256,7 @@ export function MergeList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -281,6 +323,59 @@ export function MergeEditor() {
       </HintText>
       {cancelling && <ReasonDialog title={`Cancel merge ${form.number}`} busy={d.act.isPending} onClose={() => setCancelling(false)}
         onSubmit={(reason) => d.act.mutate({ action: 'cancel', body: { reason } }, { onSuccess: () => setCancelling(false) })} />}
+    </div>
+  )
+}
+
+/** Issue lines on a phone: a card per item; a tap opens item, store, quantity, rate and remarks in a sheet. */
+function IssuePhoneLines({ lines, editable, open, setOpen, setLine, add, remove }: {
+  lines: IssueLine[]; editable: boolean; open: { i: number; isNew: boolean } | null; setOpen: (v: { i: number; isNew: boolean } | null) => void
+  setLine: (i: number, patch: Partial<IssueLine>) => void; add: () => void; remove: (i: number) => void
+}) {
+  const l = open ? lines[open.i] : undefined
+  const close = () => {
+    if (open?.isNew && l && !l.item) remove(open.i)
+    setOpen(null)
+  }
+  return (
+    <div className="px-1 pt-1">
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ i }) => i} empty="No items yet."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => (
+          <ListCard title={x.item_code || (x.item ? 'Item' : <span className="text-text-sub-600">Pick an item</span>)} right={x.qty ? `${qty(x.qty)} ${x.uom ?? ''}` : undefined}
+            subtitle={x.item_name} meta={x.remarks || undefined} />
+        )} />
+      {editable && (
+        <button type="button" onClick={add}
+          className="mt-3 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-stroke-sub-300 text-label-md text-text-sub-600 active:bg-primary-alpha-10 active:text-primary-base">
+          <RiAddLine className="size-5" aria-hidden /> Add item
+        </button>
+      )}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiLogoutBoxRLine} title={open?.isNew ? 'New item' : l?.item_code || 'Item'}
+        footer={l && (
+          <>
+            {lines.length > 1 && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { remove(open!.i); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item">
+              <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.item} display={(it) => `${it.code} - ${it.name}`} aria-label="Item"
+                onChange={(v, rec) => setLine(open.i, { item: v, item_code: rec?.code, item_name: rec?.name, uom: rec?.uom_code })} />
+            </Field>
+            <Field label="From store">
+              <Lookup<Location> endpoint="/masters/locations/" size="medium" value={l.location} display={(x) => `${x.code} - ${x.name}`} aria-label="Store"
+                onChange={(v) => setLine(open.i, { location: v })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Quantity"><TextInput size="medium" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(open.i, { qty: v })} /></Field>
+              <Field label="Rate (₹)"><TextInput size="medium" align="right" inputMode="decimal" value={l.rate} onChange={(v) => setLine(open.i, { rate: v })} /></Field>
+            </div>
+            <Field label="Remarks"><TextInput size="medium" value={l.remarks} maxLength={200} onChange={(v) => setLine(open.i, { remarks: v })} /></Field>
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

@@ -2,7 +2,7 @@ export interface Machine { id: number; code: string; name: string; department: s
 export interface Operator { id: number; code: string; name: string; department: string; is_active: boolean }
 export interface Shift { id: number; code: string; name: string; start_time: string | null; end_time: string | null; is_active: boolean }
 export interface Reason { id: number; code: string; name: string; kind: 'R' | 'B'; kind_display: string; is_active: boolean }
-export interface QualitySettings { qc_hold_location: number | null; finished_location: number | null; rejection_location: number | null; rework_location: number | null }
+export interface QualitySettings { qc_hold_location: number | null; finished_location: number | null; rejection_location: number | null; rework_location: number | null; pdi_doc_ref?: string }
 
 export interface BomLine {
   id?: number; line_no?: number; component: number | null; component_code?: string; component_name?: string; uom?: string
@@ -66,6 +66,8 @@ export interface Lot {
 }
 export interface Inspection {
   id: number; production_line: number; lot: Lot; plan: number | null; plan_rev: number | null; date: string; form_no: string
+  /** PDI sheet header: the challan or invoice the parts go out against, and the finish. */
+  challan_no: string; plating_type: string; colour: string
   accepted_qty: string; rejected_qty: string; hold_qty: string; reject_reason: number | null; reject_reason_name: string
   hold_reason: '' | 'DEV' | 'RWK' | 'SEG' | 'MTC'; hold_reason_display: string; result: 'OK' | 'NG' | 'HL'; result_display: string; remarks: string
   inspected_by_name: string; created_at: string; is_cancelled: boolean; decision_at: string | null; decision_by_name: string; decision_remarks: string

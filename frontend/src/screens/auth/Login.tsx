@@ -5,6 +5,8 @@ import {
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
+import { ChangeCompanyLink } from '../../components/AppGate'
+import { isNativeApp } from '../../platform/server'
 import { ErrorBanner, Field, fieldError, HintText, TextInput } from '../../components/ui'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from './Backdrop'
@@ -150,8 +152,9 @@ export function Login() {
     setError(null)
     try {
       // Land on the app launcher once signed in (set first so the ERP screens never flash).
-      navigate('/apps', { replace: true })
+      navigate(isNativeApp() ? '/' : '/apps', { replace: true })
       await login(username.trim(), password)
+      window.scrollTo(0, 0) // the phone keyboard may have scrolled the sign-in page
     } catch (err) {
       setError(err)
       setPassword('')
@@ -194,6 +197,7 @@ export function Login() {
         <div className="mt-7 border-t border-stroke-soft-200 pt-5 text-center text-paragraph-xs text-text-soft-400">
           New here? Your administrator creates your login.
         </div>
+        <div className="mt-3 text-center"><ChangeCompanyLink /></div>
       </form>
     </LoginShell>
   )

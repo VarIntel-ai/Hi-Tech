@@ -8,12 +8,15 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
 import type { NamedRow, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardList, ListCard, useLoadMore } from '../../components/CardList'
 import { useStates } from '../../components/MasterScreen'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Modal,
   Notice, PageHeader, Pager, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { dateTime } from '../../format'
+import { PhoneFilters } from './common'
 
 const ORG_TYPES = [
   { value: 'PUB', label: 'Public Ltd.' }, { value: 'PVT', label: 'Pvt. Ltd.' }, { value: 'PART', label: 'Partnership' },
@@ -78,7 +81,10 @@ export function SupplierList() {
   const [group, setGroup] = useState('')
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<Party>('/masters/parties/', { supplier: 'true', search: debounced, approval_status: approval, supplier_group: group }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
     queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`),
     placeholderData: keepPreviousData,
@@ -86,11 +92,25 @@ export function SupplierList() {
   return (
     <div>
       <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval.">
-        <Button icon={RiFileExcel2Line} onClick={() => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx')}>Blank vendor form</Button>
-        {can('masters.add_party') && <ImportButton />}
+        {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx')}>Blank vendor form</Button>}
+        {can('masters.add_party') && !isPhone && <ImportButton />}
         {can('masters.add_party') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/suppliers/new">New supplier</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <PhoneFilters search={search} onSearch={setSearch} placeholder="Code, name, GSTIN, city"
+            status={approval} onStatus={setApproval} statuses={APPROVAL} statusPlaceholder="Any approval">
+            <Select aria-label="Group" className="w-full" value={group} placeholder="All groups" options={lists.groups} onChange={setGroup} />
+          </PhoneFilters>
+          <CardList list={cards} noun="suppliers" getKey={(r) => r.id} empty="No suppliers found." onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.name} subtitle={[r.code, r.supplier_group_name].filter(Boolean).join(' · ')}
+                meta={[r.gstin || r.registration_display, r.city, r.credit_days ? `${r.credit_days} days credit` : 'advance'].filter(Boolean).join(' · ')}
+                status={<StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="Code, name, GSTIN, city, registration no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -116,6 +136,7 @@ export function SupplierList() {
           {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="suppliers" />}
         </div>
       </Card>
+      )}
     </div>
   )
 }

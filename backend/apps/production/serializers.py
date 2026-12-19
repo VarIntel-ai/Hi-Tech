@@ -68,7 +68,7 @@ class ReasonSerializer(CompanyScopedSerializer):
 class QualitySettingsSerializer(CompanyScopedSerializer):
     class Meta:
         model = QualitySettings
-        fields = ["qc_hold_location", "finished_location", "rejection_location", "rework_location"]
+        fields = ["qc_hold_location", "finished_location", "rejection_location", "rework_location", "pdi_doc_ref"]
 
 
 # ---------------------------------------------------------------- BOM
@@ -441,7 +441,7 @@ class InspectionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Inspection
-        fields = ["id", "production_line", "lot", "plan", "plan_rev", "date", "form_no", "accepted_qty", "rejected_qty", "hold_qty",
+        fields = ["id", "production_line", "lot", "plan", "plan_rev", "date", "form_no", "challan_no", "plating_type", "colour", "accepted_qty", "rejected_qty", "hold_qty",
                   "reject_reason", "reject_reason_name", "hold_reason", "hold_reason_display", "result", "result_display", "remarks",
                   "inspected_by_name", "created_at", "is_cancelled", "decision_at", "decision_by_name", "decision_remarks", "dev_ok_qty",
                   "dev_reject_qty", "dev_rework_qty", "readings"]

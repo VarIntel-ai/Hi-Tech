@@ -1,11 +1,17 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RiAddLine, RiArrowLeftLine, RiAttachment2, RiCloseCircleLine, RiDeleteBinLine, RiDoorOpenLine, RiEyeLine,
+  RiAddLine, RiArrowLeftLine, RiAttachment2, RiCameraLine, RiCloseCircleLine, RiDeleteBinLine, RiDoorOpenLine, RiEyeLine,
   RiFileList3Line, RiInboxArchiveLine, RiSaveLine, RiSearchLine, RiTruckLine, RiUploadCloud2Line,
 } from '@remixicon/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, openFile, qs, storage, ApiError, type Page } from '../../api/client'
+import { api, authHeaders, openFile, qs, ApiError, type Page } from '../../api/client'
+import { apiUrl } from '../../platform/server'
+import { shrinkPhoto } from '../../platform/photo'
+import { useIsPhone } from '../../platform/screen'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { Sheet } from '../../components/Sheet'
+import { ScanChallanBanner, ScanChallanDialog } from './ScanChallan'
 import type { GateEntry, GateEntryLine, GateEntryType, Item, NumberSeries, Party, PendingOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
@@ -59,7 +65,10 @@ export function GateEntryList() {
   const [from, setFrom] = useState(status || waiting ? '' : firstOfMonth())
   const [to, setTo] = useState(status || waiting ? '' : today())
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<GateEntry>('/gate/entries/', { search: debounced, status, waiting, date_from: from, date_to: to }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/gate/entries', debounced, status, waiting, from, to],
     queryFn: () => api<Page<GateEntry>>(`/gate/entries/${qs({ search: debounced, status, waiting, date_from: from, date_to: to })}`),
     placeholderData: keepPreviousData,
@@ -76,6 +85,25 @@ export function GateEntryList() {
           <button type="button" className="font-medium text-primary-base underline" onClick={() => setWaiting('')}>Show all entries</button>
         </Notice>
       )}
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="Entry no., party, challan, vehicle" aria-label="Search" value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            </div>
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus}
+              options={[{ value: 'O', label: 'Awaiting receipt' }, { value: 'R', label: 'Received' }, { value: 'X', label: 'Cancelled' }]} />
+          </div>
+          <CardList list={cards} noun="gate entries" getKey={(g) => g.id} empty="No gate entries for these dates." onOpen={(g) => navigate(`/gate/entries/${g.id}`)}
+            render={(g) => (
+              <ListCard title={g.number} right={`${g.lines.length} item${g.lines.length === 1 ? '' : 's'}`}
+                subtitle={`${g.party_name}${g.challan_no ? ` · challan ${g.challan_no}` : ''}`}
+                meta={`${dateTime(g.entry_at)} · ${g.entry_type_display}`} status={<StatusBadge status={g.status} label={g.status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-80" placeholder="Entry no., party, challan, bill, vehicle, e-way bill" aria-label="Search" value={search} onChange={setSearch} />
@@ -107,6 +135,7 @@ export function GateEntryList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -132,6 +161,13 @@ export function GateEntryEditor() {
   const [notice, setNotice] = useState('')
   const [itemSearch, setItemSearch] = useState<number | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const isPhone = useIsPhone()
+  // The line open in the phone sheet: an order line (by its id) or an item not on an order (by item id).
+  const [sheet, setSheet] = useState<{ orderLine?: number; item?: number } | null>(null)
+  // "Scan challan" on a new entry: the picked challan is attached as the bill copy once the entry is saved.
+  const [scanning, setScanning] = useState(false)
+  const [scanFile, setScanFile] = useState<File | null>(null)
 
   const entry = useQuery({ queryKey: ['/gate/entries', id], queryFn: () => api<GateEntry>(`/gate/entries/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'GE'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=GE&is_active=true') })
@@ -188,6 +224,14 @@ export function GateEntryEditor() {
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries'] })
       void queryClient.invalidateQueries({ queryKey: ['/number-series'] })
       setNotice(`Gate entry ${saved.number} saved.`)
+      if (isNew && scanFile) {
+        const file = scanFile
+        setScanFile(null)
+        uploadBillCopy(saved.id, file).then(
+          () => { setNotice(`Gate entry ${saved.number} saved with the scanned challan.`); void queryClient.invalidateQueries({ queryKey: ['/gate/entries', String(saved.id)] }) },
+          () => setNotice(`Gate entry ${saved.number} saved, but the scanned challan could not be attached. Attach it again under Bill copy.`),
+        )
+      }
       if (isNew) navigate(`/gate/entries/${saved.id}`, { replace: true })
     },
   })
@@ -200,16 +244,7 @@ export function GateEntryEditor() {
     },
   })
   const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const data = new FormData()
-      data.append('file', file)
-      const res = await fetch(`/api/gate/entries/${id}/bill-copy/`, {
-        method: 'POST',
-        body: data,
-        headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
-      })
-      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))
-    },
+    mutationFn: (picked: File) => uploadBillCopy(Number(id), picked),
     onSuccess: () => {
       setNotice('Bill copy attached.')
       void queryClient.invalidateQueries({ queryKey: ['/gate/entries', id] })
@@ -217,6 +252,15 @@ export function GateEntryEditor() {
   })
 
   if (!isNew && entry.isLoading) return <Loading />
+  // Not found (another company's entry, or deleted): say so instead of showing an empty form that could be saved.
+  if (!isNew && entry.error) {
+    return (
+      <div>
+        <PageHeader title="Gate entry" code="S3002" icon={RiDoorOpenLine}><ButtonLink icon={RiArrowLeftLine} to="/gate/entries">List</ButtonLink></PageHeader>
+        <ErrorBanner error={entry.error} />
+      </div>
+    )
+  }
   const err = save.error ?? cancel.error ?? upload.error
   const g = entry.data
 
@@ -239,6 +283,8 @@ export function GateEntryEditor() {
       <ErrorBanner error={err} />
       {notice && !err && <Notice tone="success">{notice}</Notice>}
       {status === 'X' && <Notice tone="warning">Cancelled: {g?.cancel_reason}</Notice>}
+      {isNew && editable && <ScanChallanBanner file={scanFile} onScan={() => setScanning(true)} onRemove={() => setScanFile(null)} />}
+      {scanning && <ScanChallanDialog onClose={() => setScanning(false)} onUse={(f) => { setScanFile(f); setScanning(false) }} />}
 
       <div className="flex flex-col gap-6">
         <Card title="Entry details" icon={RiDoorOpenLine}>
@@ -314,7 +360,7 @@ export function GateEntryEditor() {
           title="Items received"
           icon={RiInboxArchiveLine}
           description={editable ? 'Tick the open order lines that arrived and enter the challan quantity.' : undefined}
-          actions={
+          actions={isPhone ? undefined :
             <span className="text-paragraph-sm text-text-sub-600">
               Total item lines: <span className="font-medium tabular-nums text-text-strong-950">{form.lines.length}</span>
               {' · '}Total challan qty: <span className="font-medium tabular-nums text-text-strong-950">{qty(totalQty)}</span>
@@ -331,7 +377,12 @@ export function GateEntryEditor() {
                   Choose the party to see their open order lines.
                 </div>
               )}
-              {form.party && (
+              {form.party && isPhone && (
+                <PhoneGateLines pending={pending.data ?? []} loading={pending.isLoading} lines={form.lines} byOrderLine={byOrderLine} freeLines={freeLines}
+                  open={sheet} setOpen={setSheet} toggleOrderLine={toggleOrderLine} setLineQty={setLineQty}
+                  removeFree={(item) => set({ lines: form.lines.filter((x) => x.order_line || x.item !== item) })} totalQty={totalQty} />
+              )}
+              {form.party && !isPhone && (
                 <Table dense>
                   <thead><tr><Th className="w-10" /><Th>PO / order no.</Th><Th>Date</Th><Th>Item code</Th><Th>Item name</Th><Th align="right">Balance on order</Th><Th align="right">Rate</Th><Th align="right">Challan qty</Th></tr></thead>
                   <tbody>
@@ -369,20 +420,33 @@ export function GateEntryEditor() {
                 </Table>
               )}
               {form.party && (
-                <div className="flex flex-wrap items-center gap-3 border-t border-stroke-soft-200 px-3 pb-2 pt-4">
-                  <span className="text-label-sm text-text-sub-600">Search item (not on an order):</span>
+                <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-stroke-soft-200 px-3 pb-2 pt-4">
+                  <span className="text-label-sm text-text-sub-600">{isPhone ? 'Item not on an order? Find it here:' : 'Search item (not on an order):'}</span>
                   <div className="w-full max-w-[420px] sm:w-[420px]">
                     <Lookup<Item> endpoint="/masters/items/" value={itemSearch} display={(r) => `${r.code} - ${r.name}`} aria-label="Search item"
                       onChange={(iid, rec) => {
                         setItemSearch(null)
                         if (iid && rec && !freeLines.some((l) => l.item === iid)) {
                           set({ lines: [...form.lines, { item: iid, item_code: rec.code, item_name: rec.name, order_line: null, challan_qty: '' }] })
+                          if (isPhone) setSheet({ item: iid })
                         }
                       }} />
                   </div>
                 </div>
               )}
             </>
+          ) : isPhone ? (
+            <Cards items={g?.lines ?? []} getKey={(l) => l.id ?? l.item}
+              render={(l) => (
+                <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                    <span className="shrink-0 text-label-md tabular-nums">{qty(l.challan_qty)} {l.uom}</span>
+                  </span>
+                  <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+                  <span className="text-paragraph-sm text-text-sub-600">{l.order_number || 'Not on an order'} · received {qty(l.received_qty)}</span>
+                </span>
+              )} />
           ) : (
             <Table dense>
               <thead><tr><Th>#</Th><Th>PO / order no.</Th><Th>Item code</Th><Th>Item name</Th><Th>Unit</Th><Th align="right">Challan qty</Th><Th align="right">Received</Th></tr></thead>
@@ -408,13 +472,26 @@ export function GateEntryEditor() {
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {!isNew && status !== 'X' && can('gate.change_gateentry') && (
                   <>
-                    <Button icon={RiAttachment2} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>{g?.has_bill_copy ? 'Replace bill copy' : 'Attach bill copy'}</Button>
+                    {/* On a phone the camera comes first: the guard photographs the bill at the gate. */}
+                    {isPhone && (
+                      <>
+                        <Button tone="primary" icon={RiCameraLine} onClick={() => cameraInput.current?.click()} disabled={upload.isPending}>
+                          {upload.isPending ? 'Uploading…' : g?.has_bill_copy ? 'Take a new photo' : 'Take photo of bill'}
+                        </Button>
+                        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden
+                          onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
+                      </>
+                    )}
+                    <Button icon={RiAttachment2} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>
+                      {isPhone ? 'Choose a file' : g?.has_bill_copy ? 'Replace bill copy' : 'Attach bill copy'}
+                    </Button>
                     <input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png" hidden
                       onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
                   </>
                 )}
-                {g?.has_bill_copy && <Button icon={RiEyeLine} onClick={() => void openFile(`/gate/entries/${id}/bill-copy/`)}>View bill copy</Button>}
+                {g?.has_bill_copy && !isPhone && <Button icon={RiEyeLine} onClick={() => void openFile(`/gate/entries/${id}/bill-copy/`)}>View bill copy</Button>}
               </div>
+              {g?.has_bill_copy && isPhone && <BillCopyPreview path={`/gate/entries/${id}/bill-copy/`} version={entry.dataUpdatedAt} />}
             </div>
           </Card>
         )}
@@ -422,4 +499,107 @@ export function GateEntryEditor() {
       {cancelling && <ReasonDialog title="Cancel this gate entry?" busy={cancel.isPending} onClose={() => setCancelling(false)} onSubmit={(r) => cancel.mutate(r)} />}
     </div>
   )
+}
+
+/** Items received on a phone: the party's open order lines as cards (tap one to say it arrived and how many),
+ *  then items not on an order. A sheet takes the challan quantity. */
+/** Attach a bill / challan copy to a saved gate entry (photos are shrunk first). */
+async function uploadBillCopy(entryId: number, picked: File) {
+  const file = await shrinkPhoto(picked)
+  const data = new FormData()
+  data.append('file', file)
+  const res = await fetch(apiUrl(`/gate/entries/${entryId}/bill-copy/`), { method: 'POST', body: data, headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))
+}
+
+function PhoneGateLines({ pending, loading, lines, byOrderLine, freeLines, open, setOpen, toggleOrderLine, setLineQty, removeFree, totalQty }: {
+  pending: PendingOrderLine[]; loading: boolean; lines: GateEntryLine[]; byOrderLine: Map<number, GateEntryLine>; freeLines: GateEntryLine[]
+  open: { orderLine?: number; item?: number } | null; setOpen: (v: { orderLine?: number; item?: number } | null) => void
+  toggleOrderLine: (row: PendingOrderLine, on: boolean) => void; setLineQty: (match: (l: GateEntryLine) => boolean, value: string) => void
+  removeFree: (item: number) => void; totalQty: number
+}) {
+  const row = open?.orderLine != null ? pending.find((r) => r.order_line === open.orderLine) : undefined
+  const free = open?.item != null ? freeLines.find((l) => l.item === open.item) : undefined
+  const line = row ? byOrderLine.get(row.order_line) : free
+  const match = row ? (l: GateEntryLine) => l.order_line === row.order_line : (l: GateEntryLine) => !l.order_line && l.item === free?.item
+  return (
+    <div className="px-1 pt-1">
+      {pending.length > 0 && <p className="mb-2 px-1 text-paragraph-sm text-text-sub-600">Tap each order line that arrived.</p>}
+      <Cards items={pending} getKey={(r) => r.order_line} marked={(r) => byOrderLine.has(r.order_line)}
+        empty={loading ? 'Loading…' : 'No open order lines for this party. Find the items below.'}
+        onOpen={(r) => { if (!byOrderLine.has(r.order_line)) toggleOrderLine(r, true); setOpen({ orderLine: r.order_line }) }}
+        render={(r) => {
+          const l = byOrderLine.get(r.order_line)
+          return (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                {l && <span className="shrink-0 text-label-md tabular-nums text-primary-base">{l.challan_qty ? `Arrived ${qty(l.challan_qty)}` : 'Arrived'}</span>}
+              </span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+              <span className="text-paragraph-sm text-text-sub-600">{r.customer_po_no || r.order_number} · {date(r.order_date)} · balance {r.open_ended ? 'open' : qty(r.balance_qty)}</span>
+            </span>
+          )
+        }} />
+      {freeLines.length > 0 && (
+        <>
+          <p className="mb-2 mt-4 px-1 text-label-sm text-text-sub-600">Not on an order</p>
+          <Cards items={freeLines} getKey={(l) => l.item} marked={() => true} onOpen={(l) => setOpen({ item: l.item })}
+            render={(l) => <ListCard title={l.item_code} right={l.challan_qty ? qty(l.challan_qty) : 'Add quantity'} subtitle={l.item_name} />} />
+        </>
+      )}
+      {lines.length > 0 && (
+        <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+          <span>{lines.length} item{lines.length === 1 ? '' : 's'} arrived</span><span className="tabular-nums">{qty(totalQty)}</span>
+        </p>
+      )}
+      <Sheet open={Boolean(line)} onClose={() => setOpen(null)} icon={RiInboxArchiveLine} title={line?.item_code ?? ''}
+        footer={line && (
+          <>
+            <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { if (row) toggleOrderLine(row, false); else if (free) removeFree(free.item!); setOpen(null) }}>
+              {row ? 'Did not arrive' : 'Remove'}
+            </Button>
+            <Button tone="primary" onClick={() => setOpen(null)}>Done</Button>
+          </>
+        )}>
+        {line && (
+          <div className="flex flex-col gap-4 pb-2">
+            <p className="m-0 text-paragraph-md text-text-sub-600">{line.item_name}{row ? <><br />{row.customer_po_no || row.order_number} · {date(row.order_date)}</> : <><br />Not on an order</>}</p>
+            {row && (
+              <div className="rounded-2xl bg-bg-white-0 px-4 pb-4 pt-3 ring-1 ring-inset ring-stroke-soft-200">
+                <CardFigures items={[['Balance on order', row.open_ended ? 'Open' : qty(row.balance_qty)], ['Rate', `₹${money(row.rate)}`]]} />
+              </div>
+            )}
+            <Field label="Challan quantity" hint="As written on the party's challan">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0" autoFocus
+                value={line.challan_qty ?? ''} onChange={(v) => setLineQty(match, v)} />
+            </Field>
+          </div>
+        )}
+      </Sheet>
+    </div>
+  )
+}
+
+/** The attached bill copy shown inside the page on a phone (a new tab does not work in the app). PDFs get a button instead. */
+function BillCopyPreview({ path, version }: { path: string; version?: string | number | null }) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [kind, setKind] = useState<'image' | 'other' | 'error' | null>(null)
+  useEffect(() => {
+    let gone = false
+    let made: string | null = null
+    fetch(apiUrl(path), { headers: authHeaders() })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status))
+        const blob = await res.blob()
+        if (gone) return
+        if (blob.type.startsWith('image/')) { made = URL.createObjectURL(blob); setUrl(made); setKind('image') } else setKind('other')
+      })
+      .catch(() => { if (!gone) setKind('error') })
+    return () => { gone = true; if (made) URL.revokeObjectURL(made) }
+  }, [path, version])
+  if (kind === 'image' && url) return <img src={url} alt="Bill copy" className="mt-2 max-h-[70vh] w-full rounded-xl object-contain ring-1 ring-inset ring-stroke-soft-200" />
+  if (kind === 'other') return <Button icon={RiEyeLine} onClick={() => void openFile(path)}>Open the bill copy (PDF)</Button>
+  if (kind === 'error') return <p className="text-paragraph-sm text-error-base">Could not load the bill copy.</p>
+  return null
 }

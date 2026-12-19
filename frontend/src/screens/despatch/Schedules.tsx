@@ -8,7 +8,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { DeliveryInstruction, DiLine, Item, MonthlySchedule, Party, ScheduleLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Notice,
   PageHeader, Pager, Select, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
@@ -29,7 +32,10 @@ export function DiList() {
   const [to, setTo] = useState('')
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<DeliveryInstruction>('/despatch/delivery-instructions/', { search: debounced, date_from: from, date_to: to }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/despatch/delivery-instructions', debounced, from, to, page],
     queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`),
     placeholderData: keepPreviousData,
@@ -42,6 +48,23 @@ export function DiList() {
         {can('despatch.add_deliveryinstruction') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/di/new">New DI</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Customer or DI no." value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            </div>
+          </div>
+          <CardList list={cards} noun="DI entries" getKey={(r) => r.id} empty="No DI for these dates." onOpen={(r) => navigate(`/despatch/di/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.party_name} right={qty(r.total_qty)}
+                subtitle={r.di_numbers.length ? `DI ${r.di_numbers.slice(0, 4).join(', ')}${r.di_numbers.length > 4 ? ` +${r.di_numbers.length - 4}` : ''}` : undefined}
+                meta={`${date(r.date)} · ${r.lines.length} line${r.lines.length === 1 ? '' : 's'}`} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Customer or DI no." value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -67,6 +90,7 @@ export function DiList() {
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="DI entries" />}
       </Card>
+      )}
     </div>
   )
 }
@@ -80,6 +104,7 @@ export function DiEditor() {
   const queryClient = useQueryClient()
   const { can } = useSession()
   const fileInput = useRef<HTMLInputElement>(null)
+  const isPhone = useIsPhone()
   const [form, setForm] = useState<{ party?: number; date: string; remarks: string; lines: DiLine[] }>({ date: today(), remarks: '', lines: [blankDi()] })
   const [notice, setNotice] = useState('')
   const [fileError, setFileError] = useState<unknown>(null)
@@ -124,6 +149,7 @@ export function DiEditor() {
   const err = save.error ?? remove.error
   const uploadErrors = (fileError as { fields?: Record<string, string[]> } | null)?.fields?.errors
   const anyPacked = form.lines.some((l) => Number(l.packed_qty ?? 0) > 0)
+  const removeLine = (i: number) => set({ lines: form.lines.filter((_, j) => j !== i) })
 
   return (
     <div>
@@ -151,6 +177,10 @@ export function DiEditor() {
         </Card>
         <Card title="Delivery instructions" icon={RiCalendarEventLine} bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <DiPhoneLines lines={form.lines} editable={editable} setLine={setLine} removeLine={removeLine}
+              addLine={() => { set({ lines: [...form.lines, blankDi()] }); return form.lines.length }} />
+          ) : (<>
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th className="min-w-[220px]">Item</Th><Th>DI no.</Th><Th align="right">Qty</Th><Th align="right">Tentative</Th>
@@ -174,7 +204,7 @@ export function DiEditor() {
                     <Td>{editable ? <TextInput size="xsmall" className="w-28" aria-label={`Dock for line ${i + 1}`} value={l.unload_location} onChange={(v) => setLine(i, { unload_location: v })} /> : l.unload_location}</Td>
                     <Td align="right" className="tabular-nums">{qty(l.packed_qty ?? 0)}</Td>
                     <Td align="right" className="tabular-nums">{qty(l.invoiced_qty ?? 0)}</Td>
-                    {editable && <Td>{!packed && <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} />}</Td>}
+                    {editable && <Td>{!packed && <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => removeLine(i)} />}</Td>}
                   </Tr>
                 )
               })}
@@ -186,6 +216,7 @@ export function DiEditor() {
             </tr></tfoot>
           </Table>
           {editable && <Button size="xsmall" tone="soft" icon={RiAddLine} className="mt-3" onClick={() => set({ lines: [...form.lines, blankDi()] })}>Add line</Button>}
+          </>)}
         </Card>
       </div>
     </div>
@@ -201,7 +232,10 @@ export function ScheduleList() {
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1)
   const [page, setPage] = useState(1)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<MonthlySchedule>('/despatch/schedules/', { year, month }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/despatch/schedules', year, month, page],
     queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`),
     placeholderData: keepPreviousData,
@@ -214,6 +248,19 @@ export function ScheduleList() {
         {can('despatch.add_monthlyschedule') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/schedules/new">New schedule</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 grid grid-cols-[1fr_7rem] gap-2">
+            <Select aria-label="Month" className="w-full" value={month} onChange={(v) => setMonth(Number(v))} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
+            <TextInput aria-label="Year" type="number" inputMode="numeric" className="w-full" value={String(year)} onChange={(v) => setYear(Number(v) || now.getFullYear())} />
+          </div>
+          <CardList list={cards} noun="schedules" getKey={(r) => r.id} empty="No schedules for this month." onOpen={(r) => navigate(`/despatch/schedules/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.party_name} right={qty(r.total_qty)} subtitle={`${MONTHS[r.month - 1]} ${r.year} · ${r.lines.length} item${r.lines.length === 1 ? '' : 's'}`}
+                meta={`Sent ${date(r.schedule_date)}`} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <Select aria-label="Month" className="w-40" value={month} onChange={(v) => { setMonth(Number(v)); setPage(1) }} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
@@ -238,6 +285,7 @@ export function ScheduleList() {
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="schedules" />}
       </Card>
+      )}
     </div>
   )
 }
@@ -255,6 +303,7 @@ export function ScheduleEditor() {
     { year: now.getFullYear(), month: now.getMonth() + 1, schedule_date: today(), remarks: '', lines: [] })
   const [notice, setNotice] = useState('')
   const [showAll, setShowAll] = useState(false)
+  const isPhone = useIsPhone()
   const sch = useQuery({ queryKey: ['/despatch/schedules', id], queryFn: () => api<MonthlySchedule>(`/despatch/schedules/${id}/`), enabled: !isNew })
   useEffect(() => { if (sch.data) { const { lines, ...rest } = sch.data; setForm({ ...rest, lines }) } }, [sch.data])
   const editable = isNew ? can('despatch.add_monthlyschedule') : can('despatch.change_monthlyschedule')
@@ -316,8 +365,13 @@ export function ScheduleEditor() {
           </FormGrid>
         </Card>
         <Card title="Items" icon={RiCalendarScheduleLine} bodyClassName="p-3"
-          actions={<label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />Show all days</label>}>
+          actions={isPhone ? undefined : <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />Show all days</label>}>
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <SchedulePhoneLines lines={form.lines} editable={editable} year={form.year} month={form.month} nDays={nDays}
+              setLine={setLine} setDay={setDay} removeLine={(i) => set({ lines: form.lines.filter((_, j) => j !== i) })}
+              addLine={() => { set({ lines: [...form.lines, blankSch()] }); return form.lines.length }} />
+          ) : (<>
           <Table dense>
             <thead><tr>
               <Th className="min-w-[220px]">Item</Th>
@@ -354,8 +408,135 @@ export function ScheduleEditor() {
             )}
           </Table>
           {editable && <Button size="xsmall" tone="soft" icon={RiAddLine} className="mt-3" onClick={() => set({ lines: [...form.lines, blankSch()] })}>Add row</Button>}
+          </>)}
         </Card>
       </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- phone: one line at a time
+
+/** Opens the line at `open`; a line added and closed with nothing chosen is dropped again. */
+/** DI lines on a phone: a card per DI number; a tap opens it in a sheet. Lines already packed keep their item and DI no. */
+function DiPhoneLines({ lines, editable, setLine, removeLine, addLine }: {
+  lines: DiLine[]; editable: boolean; setLine: (i: number, patch: Partial<DiLine>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.item && !lines[i]?.di_no, removeLine)
+  const l = open ? lines[open.i] : undefined
+  const packed = Number(l?.packed_qty ?? 0) > 0
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="No DI lines yet."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => (
+          <ListCard title={x.item_code || <span className="text-text-sub-600">Pick an item</span>} right={x.qty ? qty(x.qty) : undefined}
+            subtitle={x.item_name} meta={[x.di_no && `DI ${x.di_no}`, x.removal_at ? `by ${dateTime(x.removal_at)}` : x.unload_time].filter(Boolean).join(' · ')}
+            status={Number(x.packed_qty ?? 0) > 0 ? <span className="text-label-sm text-text-sub-600">Packed {qty(x.packed_qty ?? 0)}</span> : undefined} />
+        )} />
+      <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+        <span className="text-text-sub-600">Total</span><span className="tabular-nums">{qty(lines.reduce((s, x) => s + Number(x.qty || 0), 0))}</span>
+      </p>
+      {editable && <AddLineButton onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiCalendarEventLine} title={open?.isNew ? 'New DI line' : `DI line ${(open?.i ?? 0) + 1}`}
+        footer={l && (
+          <>
+            {!packed && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(open!.i); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item">
+              {packed ? <p className="m-0 text-paragraph-md">{l.item_code} {l.item_name}</p> : (
+                <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.item} display={(r) => `${r.code} - ${r.name}`} aria-label="Item"
+                  onChange={(iid, rec) => setLine(open.i, { item: iid, item_code: rec?.code, item_name: rec?.name })} />
+              )}
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="DI no."><TextInput size="medium" value={l.di_no} disabled={packed} onChange={(v) => setLine(open.i, { di_no: v })} /></Field>
+              <Field label="Quantity"><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.qty} onChange={(v) => setLine(open.i, { qty: v })} /></Field>
+              <Field label="Tentative"><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.tentative_qty} onChange={(v) => setLine(open.i, { tentative_qty: v })} /></Field>
+              <Field label="Unload time"><TextInput size="medium" type="time" value={l.unload_time} onChange={(v) => setLine(open.i, { unload_time: v })} /></Field>
+            </div>
+            <Field label="Despatch by"><TextInput size="medium" type="datetime-local" value={localInput(l.removal_at)} onChange={(v) => setLine(open.i, { removal_at: v || null })} /></Field>
+            <Field label="Dock / remark"><TextInput size="medium" value={l.unload_location} onChange={(v) => setLine(open.i, { unload_location: v })} /></Field>
+            {(Number(l.packed_qty ?? 0) > 0 || Number(l.invoiced_qty ?? 0) > 0) && (
+              <p className="m-0 text-paragraph-md text-text-sub-600">Packed {qty(l.packed_qty ?? 0)} · invoiced {qty(l.invoiced_qty ?? 0)}. The quantity cannot go below what is packed.</p>
+            )}
+          </div>
+        )}
+      </Sheet>
+    </div>
+  )
+}
+
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** Monthly schedule on a phone: a card per item with its month total and busy days; a tap opens every day of the month for that item. */
+function SchedulePhoneLines({ lines, editable, year, month, nDays, setLine, setDay, removeLine, addLine }: {
+  lines: ScheduleLine[]; editable: boolean; year: number; month: number; nDays: number
+  setLine: (i: number, patch: Partial<ScheduleLine>) => void; setDay: (i: number, day: number, v: string) => void
+  removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.item, removeLine)
+  const l = open ? lines[open.i] : undefined
+  const busy = (x: ScheduleLine) => Object.entries(x.days).filter(([, v]) => Number(v)).sort(([a], [b]) => Number(a) - Number(b))
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`}
+        empty="Pick the customer and tap “Load items” (last schedule and open orders), or add an item."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => {
+          const days = busy(x)
+          return (
+            <ListCard title={x.item_code || <span className="text-text-sub-600">Pick an item</span>} right={qty(sumDays(x.days))} subtitle={x.item_name}
+              meta={days.length ? days.slice(0, 5).map(([d, v]) => `${d}: ${qty(v)}`).join(' · ') + (days.length > 5 ? ` +${days.length - 5} days` : '') : 'No days yet'} />
+          )
+        }} />
+      {lines.length > 0 && (
+        <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+          <span className="text-text-sub-600">Month total</span><span className="tabular-nums">{qty(lines.reduce((s, x) => s + sumDays(x.days), 0))}</span>
+        </p>
+      )}
+      {editable && <AddLineButton label="Add item" onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiCalendarScheduleLine} title={l?.item_code || 'New item'}
+        footer={l && (
+          <>
+            <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(open!.i); setOpen(null) }}>Remove</Button>
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <div className="flex flex-col gap-4 pb-2">
+            {!l.id ? (
+              <Field label="Item">
+                <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.item} display={(r) => `${r.code} - ${r.name}`} aria-label="Item"
+                  onChange={(iid, rec) => setLine(open.i, { item: iid, item_code: rec?.code, item_name: rec?.name })} />
+              </Field>
+            ) : <p className="m-0 text-paragraph-md text-text-sub-600">{l.item_name}</p>}
+            <div>
+              <div className="mb-2 flex items-baseline justify-between">
+                <span className="text-label-md text-text-strong-950">{MONTHS[month - 1]} {year}, per day</span>
+                <span className="text-label-md tabular-nums text-text-strong-950">{qty(sumDays(l.days))}</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {Array.from({ length: nDays }, (_, k) => k + 1).map((d) => (
+                  <label key={d} className="flex flex-col gap-1">
+                    <span className="text-paragraph-sm text-text-sub-600">{d} {WEEKDAY[new Date(year, month - 1, d).getDay()]}</span>
+                    <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" aria-label={`Day ${d}`}
+                      value={l.days[String(d)] ?? ''} onChange={(v) => setDay(open.i, d, v)} />
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={`${MONTHS[month % 12]} (tentative)`}><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.tentative_1} onChange={(v) => setLine(open.i, { tentative_1: v })} /></Field>
+              <Field label={`${MONTHS[(month + 1) % 12]} (tentative)`}><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.tentative_2} onChange={(v) => setLine(open.i, { tentative_2: v })} /></Field>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

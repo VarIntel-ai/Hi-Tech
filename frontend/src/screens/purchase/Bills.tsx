@@ -9,13 +9,16 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Party, PendingMrnLine, PurchaseBill, PurchaseBillLine, PurchaseCalc } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { Sheet, SheetTotal } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
   Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
-import { SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+import { PhoneFilters, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 
 const STATUSES = [
   { value: 'D', label: 'Draft' },
@@ -32,7 +35,10 @@ export function PurchaseBillList() {
   const [to, setTo] = useState(today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<PurchaseBill>('/purchase/bills/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/purchase/bills', debounced, status, from, to, page],
     queryFn: () => api<Page<PurchaseBill>>(`/purchase/bills/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
     placeholderData: keepPreviousData,
@@ -45,6 +51,18 @@ export function PurchaseBillList() {
         {can('purchase.add_purchasebill') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/bills/new">New bill</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <PhoneFilters search={search} onSearch={setSearch} placeholder="Voucher, supplier bill no., supplier"
+            from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+          <CardList list={cards} noun="bills" getKey={(r) => r.id} empty="No bills in this period." onOpen={(r) => navigate(`/purchase/bills/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.number || 'Draft'} right={`₹${money(r.net_payable)}`} subtitle={r.party_name}
+                meta={`${date(r.date)} · their bill ${r.bill_no}`}
+                status={<StatusBadge status={r.status} label={r.status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Voucher, supplier bill no., supplier" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -75,6 +93,7 @@ export function PurchaseBillList() {
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="bills" />}
       </Card>
+      )}
     </div>
   )
 }
@@ -109,6 +128,8 @@ export function PurchaseBillEditor() {
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
   const [fileError, setFileError] = useState<unknown>(null)
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<number | null>(null)
 
   const bill = useQuery({ queryKey: ['/purchase/bills', id], queryFn: () => api<PurchaseBill>(`/purchase/bills/${id}/`), enabled: !isNew })
   const series = useSeries('PB')
@@ -280,6 +301,25 @@ export function PurchaseBillEditor() {
         {editable && form.party && (
           <Card title="Pending receipts (MRN) to bill" icon={RiFileList3Line} description="Authorised receipts from this supplier that are not billed yet." bodyClassName="p-3"
             actions={receipts.length > 0 ? <div className="flex flex-wrap gap-2">{receipts.map((r) => <Button key={r.receipt} size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addAllFrom(r.receipt)}>All of {r.receipt_number}</Button>)}</div> : undefined}>
+            {isPhone ? (
+              <Cards items={available} getKey={(p) => p.mrn_line} empty="No unbilled receipts for this supplier."
+                onOpen={(p) => { addMrn(p); setOpenLine(form.lines.length) }}
+                render={(p) => (
+                  <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">{p.item_code}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-label-sm text-primary-base"><RiAddLine className="size-4" aria-hidden />Add</span>
+                    </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600">{p.item_name}</span>
+                    <CardFigures items={[
+                      ['To bill', `${qty(p.balance_qty)} ${p.uom ?? ''}`],
+                      ['Order rate', `₹${money(p.rate)}`],
+                      ['Received', date(p.receipt_date)],
+                    ]} />
+                    <span className="text-paragraph-xs text-text-sub-600">{p.receipt_number}{p.supplier_bill_no ? ` · their bill ${p.supplier_bill_no}` : ''}</span>
+                  </span>
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>MRN</Th><Th>Date</Th><Th>Their bill</Th><Th>Order</Th><Th>Item</Th><Th align="right">To bill</Th><Th>Unit</Th><Th align="right">Order rate</Th><Th /></tr></thead>
               <tbody>
@@ -294,11 +334,39 @@ export function PurchaseBillEditor() {
                 {!pending.isLoading && available.length === 0 && <EmptyRow colSpan={9} icon={RiFileList3Line}>No unbilled receipts for this supplier.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </Card>
         )}
 
         <Card title="Bill lines" icon={RiReceiptLine} bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <div>
+              <Cards items={form.lines.map((l, i) => ({ l, i }))} getKey={({ l, i }) => l.id ?? `n${l.mrn_line}-${i}`}
+                empty={form.party ? 'Tap a pending receipt above to add it.' : 'Pick the supplier first.'}
+                onOpen={editable ? ({ i }) => setOpenLine(i) : undefined}
+                render={({ l, i }) => {
+                  const c = computed?.[i] ?? l
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                        {c?.line_total != null && <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(c.line_total)}</span>}
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+                      <span className="text-paragraph-sm tabular-nums text-text-sub-600">
+                        {qty(l.qty)} × ₹{money(l.rate)}{Number(l.discount_pct) ? ` · ${Number(l.discount_pct)}% off` : ''}{c?.gst_rate != null ? ` · GST ${Number(c.gst_rate)}%` : ''}
+                      </span>
+                      <span className="text-paragraph-xs text-text-sub-600">{l.mrn_number}{l.po_number ? ` · order ${l.po_number}` : ''}</span>
+                    </span>
+                  )
+                }} />
+              {form.lines.length > 0 && t && <SheetTotal label="Bill total" value={`₹${money(t.grand_total)}`} />}
+              <BillLineSheet line={openLine != null ? form.lines[openLine] : undefined} calc={openLine != null ? computed?.[openLine] : undefined}
+                onChange={(patch) => openLine != null && setLine(openLine, patch)} onClose={() => setOpenLine(null)}
+                onRemove={() => { if (openLine != null) set({ lines: form.lines.filter((_, j) => j !== openLine) }); setOpenLine(null) }} />
+            </div>
+          ) : (
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th>MRN / order</Th><Th className="min-w-[200px]">Item</Th><Th align="right">Qty</Th><Th align="right">Rate</Th><Th align="right">Disc. %</Th>
@@ -334,6 +402,7 @@ export function PurchaseBillEditor() {
               </tr></tfoot>
             )}
           </Table>
+          )}
         </Card>
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -379,6 +448,49 @@ export function PurchaseBillEditor() {
   )
 }
 
+/** One bill line on a phone: the quantity, rate and discount as on the supplier's paper bill. */
+function BillLineSheet({ line: l, calc, onChange, onClose, onRemove }: {
+  line?: PurchaseBillLine; calc?: PurchaseCalc['lines'][number]; onChange: (patch: Partial<PurchaseBillLine>) => void; onClose: () => void; onRemove: () => void
+}) {
+  const c = calc ?? l
+  return (
+    <Sheet open={Boolean(l)} onClose={onClose} icon={RiReceiptLine} title={l?.item_code ?? ''}
+      footer={l && (
+        <>
+          <Button tone="danger" icon={RiDeleteBinLine} onClick={onRemove}>Remove</Button>
+          <Button tone="primary" onClick={onClose}>Done</Button>
+        </>
+      )}>
+      {l && c && (
+        <div className="flex flex-col gap-4 pb-2">
+          <p className="m-0 text-paragraph-md text-text-sub-600">{l.item_name}<br />{l.mrn_number}{l.po_number ? ` · order ${l.po_number}` : ''}</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Quantity">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.qty} onChange={(v) => onChange({ qty: v })} />
+            </Field>
+            <Field label="Rate (₹)">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rate} onChange={(v) => onChange({ rate: v })} />
+            </Field>
+            <Field label="Discount %">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.discount_pct} onChange={(v) => onChange({ discount_pct: v })} />
+            </Field>
+          </div>
+          <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-2xl bg-bg-white-0 p-4 text-paragraph-md ring-1 ring-inset ring-stroke-soft-200">
+            <dt className="text-text-sub-600">HSN · GST</dt>
+            <dd className="m-0 text-right tabular-nums">{c.hsn_code ? `${c.hsn_code}${c.gst_rate != null ? ` · ${Number(c.gst_rate)}%` : ''}` : '–'}</dd>
+            <dt className="text-text-sub-600">Taxable</dt>
+            <dd className="m-0 text-right tabular-nums">{c.taxable_value != null ? `₹${money(c.taxable_value)}` : '–'}</dd>
+            <dt className="text-text-sub-600">GST</dt>
+            <dd className="m-0 text-right tabular-nums">{c.taxable_value != null ? `₹${money(sumTax(c))}` : '–'}</dd>
+            <dt className="text-label-md text-text-strong-950">Line total</dt>
+            <dd className="m-0 text-right text-label-md tabular-nums text-text-strong-950">{c.line_total != null ? `₹${money(c.line_total)}` : '–'}</dd>
+          </dl>
+        </div>
+      )}
+    </Sheet>
+  )
+}
+
 /** Legacy S7051 "Pending MRN for Bill Pass": authorised receipts not yet billed, oldest first. */
 export function PendingMrn() {
   const navigate = useNavigate()
@@ -390,6 +502,37 @@ export function PendingMrn() {
   })
   const rows = list.data ?? []
   const total = rows.reduce((s, r) => s + Number(r.balance_qty) * Number(r.net_rate), 0)
+  const isPhone = useIsPhone()
+  if (isPhone) return (
+    <div>
+      <PageHeader title="Pending MRN for bill pass" code="S7051" icon={RiFileList3Line}
+        description="Goods that came in and were accepted, but whose supplier bill is not entered yet. Tap one to pass its bill." />
+      <ErrorBanner error={list.error} />
+      <div className="mb-3 flex flex-col gap-2">
+        <Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(p) => `${p.code} - ${p.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Supplier" placeholder="All suppliers" />
+        <p className="m-0 text-paragraph-sm text-text-sub-600">Approx. value pending: <b className="text-text-strong-950">₹ {money(total)}</b></p>
+      </div>
+      {list.isLoading ? <Loading /> : (
+        <Cards items={rows} getKey={(r) => r.mrn_line} empty="Every receipt has been billed."
+          onOpen={(r) => navigate(can('purchase.add_purchasebill') ? `/purchase/bills/new?party=${r.party}` : `/purchase/receipts/${r.receipt}`)}
+          render={(r) => (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{r.party_name}</span>
+                <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(Number(r.balance_qty) * Number(r.net_rate))}</span>
+              </span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_code} {r.item_name}</span>
+              <CardFigures items={[
+                ['Received', date(r.receipt_date)],
+                ['To bill', `${qty(r.balance_qty)} ${r.uom ?? ''}`],
+                ['Waiting', <span key="v" className={r.age_days > 30 ? 'text-warning-base' : ''}>{r.age_days} day{r.age_days === 1 ? '' : 's'}</span>],
+              ]} />
+              <span className="text-paragraph-xs text-text-sub-600">{r.receipt_number}{r.supplier_bill_no ? ` · their bill ${r.supplier_bill_no}` : ''}</span>
+            </span>
+          )} />
+      )}
+    </div>
+  )
   return (
     <div>
       <PageHeader title="Pending MRN for bill pass" code="S7051" icon={RiFileList3Line}

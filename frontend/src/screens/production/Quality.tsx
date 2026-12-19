@@ -1,11 +1,14 @@
 import {
-  RiArrowLeftLine, RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine, RiPauseCircleLine, RiSaveLine, RiSearchEyeLine, RiShieldCheckLine,
+  RiArrowLeftLine, RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine, RiFileList3Line, RiPauseCircleLine, RiSaveLine, RiSearchEyeLine, RiShieldCheckLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { ShareMenu } from '../../components/ShareMenu'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, Loading, Modal, Notice, PageHeader, Pager,
   Select, StatusBadge, Table, Td, TextInput, Th, Tr,
@@ -38,12 +41,14 @@ export function QcPending() {
   const setTab = (t: 'pending' | 'done') => setParams((p) => { const n = new URLSearchParams(p); if (t === 'done') n.set('tab', 'done'); else n.delete('tab'); return n })
   const [result, setResult] = useState('')
   const [page, setPage] = useState(1)
+  const isPhone = useIsPhone()
   const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/'), enabled: tab === 'pending' })
   const done = useQuery({
     queryKey: ['/production/inspections', 'done', result, page],
     queryFn: () => api<Page<Inspection>>(`/production/inspections/${qs({ result, page, is_cancelled: 'false' })}`),
-    enabled: tab === 'done', placeholderData: keepPreviousData,
+    enabled: tab === 'done' && !isPhone, placeholderData: keepPreviousData,
   })
+  const doneCards = useLoadMore<Inspection>('/production/inspections/', { result, is_cancelled: 'false' }, isPhone && tab === 'done')
   return (
     <div>
       <PageHeader title="Production inspection" code="S1511" icon={RiShieldCheckLine}
@@ -57,7 +62,26 @@ export function QcPending() {
         </div>
       </PageHeader>
       <ErrorBanner error={pending.error ?? done.error} />
-      {tab === 'pending' ? (
+      {isPhone ? (tab === 'pending' ? (
+        <Cards items={pending.data ?? []} getKey={(p) => p.production_line} empty={pending.isLoading ? 'Loading…' : 'Nothing waiting for inspection.'}
+          onOpen={can('production.add_inspection') ? (p) => navigate(`/quality/inspect/${p.production_line}`) : undefined}
+          render={(p) => (
+            <ListCard title={p.item_code} right={`${qty(p.ok_qty)} ${p.uom}`} subtitle={p.item_name}
+              meta={[p.entry_number, date(p.date), p.party_name, [p.wo_number, p.lot_no].filter(Boolean).join(' · '), p.machine_code].filter(Boolean).join(' · ')}
+              status={<span className={cn('text-label-sm', p.age_days > 1 ? 'text-warning-base' : 'text-text-sub-600')}>{p.age_days}d waiting</span>} />
+          )} />
+      ) : (
+        <>
+          <Select aria-label="Result" className="mb-3 w-full" value={result} placeholder="All results" onChange={setResult}
+            options={[{ value: 'OK', label: 'Accepted' }, { value: 'NG', label: 'Not OK' }, { value: 'HL', label: 'On hold' }]} />
+          <CardList list={doneCards} noun="inspections" getKey={(i) => i.id} empty="No inspections." onOpen={(i) => navigate(`/quality/inspections/${i.id}`)}
+            render={(i) => (
+              <ListCard title={i.lot.item_code} right={`${qty(i.accepted_qty)} ok`} subtitle={i.lot.item_name}
+                meta={[date(i.date), i.lot.entry_number, n(i.rejected_qty) ? `${qty(i.rejected_qty)} rejected` : '', n(i.hold_qty) ? `${qty(i.hold_qty)} on hold` : '', i.inspected_by_name].filter(Boolean).join(' · ')}
+                status={<StatusBadge status={i.result === 'HL' && i.decision_at ? 'OK' : i.result} label={i.result === 'HL' && i.decision_at ? 'Hold decided' : i.result_display} />} />
+            )} />
+        </>
+      )) : tab === 'pending' ? (
         <Card flush>
           <div className="p-2">
             <Table>
@@ -115,7 +139,10 @@ export function QcPending() {
   )
 }
 
-interface Sheet { lot: Lot & { production_line: number }; plan: { id: number; rev_no: number; parameters: (InspectionParameter & { id: number })[] } | null }
+interface OpenChallan { challan_no: string; date: string; balance: string }
+interface Sheet {
+  lot: Lot & { production_line: number }; plating_type: string; colour: string; challans: OpenChallan[]
+  plan: { id: number; rev_no: number; parameters: (InspectionParameter & { id: number })[] } | null }
 type Reading = { values: string[]; is_ok: boolean; observation: string }
 const EMPTY_READING: Reading = { values: [], is_ok: true, observation: '' }
 
@@ -123,6 +150,32 @@ function measuredOk(p: InspectionParameter, values: string[]): boolean | null {
   const nums = values.filter((v) => v !== '').map(Number)
   if (!nums.length) return null
   return nums.every((v) => (p.lsl == null || v >= Number(p.lsl)) && (p.usl == null || v <= Number(p.usl)))
+}
+
+type PdiHead = { challan_no: string; plating_type: string; colour: string }
+
+/** The PDI sheet's header fields: challan / invoice no. (with the customer's open challans to tap), plating type and colour. */
+function PdiFields({ value, onChange, challans, disabled }: { value: PdiHead; onChange: (v: PdiHead) => void; challans?: OpenChallan[]; disabled?: boolean }) {
+  return (
+    <FormGrid className="lg:grid-cols-3 xl:grid-cols-3">
+      <Field label="Challan / invoice no." hint="The customer's challan or our invoice the parts go out against">
+        <TextInput value={value.challan_no} maxLength={60} disabled={disabled} onChange={(v) => onChange({ ...value, challan_no: v })} />
+        {!disabled && challans && challans.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {challans.map((c) => (
+              <button key={c.challan_no} type="button" onClick={() => onChange({ ...value, challan_no: c.challan_no })}
+                className={cn('rounded-full px-2.5 py-1 text-label-xs ring-1 ring-inset',
+                  value.challan_no === c.challan_no ? 'bg-primary-alpha-10 text-primary-base ring-primary-base' : 'bg-bg-weak-50 text-text-sub-600 ring-stroke-soft-200')}>
+                {c.challan_no} · {date(c.date)} · {qty(c.balance)} open
+              </button>
+            ))}
+          </div>
+        )}
+      </Field>
+      <Field label="Plating type"><TextInput value={value.plating_type} maxLength={60} disabled={disabled} placeholder="e.g. Zinc alkaline" onChange={(v) => onChange({ ...value, plating_type: v })} /></Field>
+      <Field label="Colour"><TextInput value={value.colour} maxLength={40} disabled={disabled} placeholder="e.g. Yellow passivation" onChange={(v) => onChange({ ...value, colour: v })} /></Field>
+    </FormGrid>
+  )
 }
 
 /** Legacy frmCMINSPARA: readings against the check sheet, then accepted / rejected / on hold. */
@@ -139,10 +192,13 @@ export function InspectForm() {
   const [rejectReason, setRejectReason] = useState<number | null>(null)
   const [holdReason, setHoldReason] = useState('')
   const [remarks, setRemarks] = useState('')
+  // Null until typed: the finish then comes from the item.
+  const [head, setHead] = useState<PdiHead | null>(null)
+  const isPhone = useIsPhone()
   const save = useMutation({
     mutationFn: () => api<Inspection>('/production/inspections/', { method: 'POST', json: {
       production_line: Number(lineId), date: when, form_no: formNo, accepted_qty: q.accepted || lot?.ok_qty, rejected_qty: q.rejected || '0', hold_qty: q.hold || '0',
-      reject_reason: n(q.rejected) ? rejectReason : null, hold_reason: n(q.hold) ? holdReason : '', remarks,
+      reject_reason: n(q.rejected) ? rejectReason : null, hold_reason: n(q.hold) ? holdReason : '', remarks, ...(head ?? {}),
       readings: (sheet.data?.plan?.parameters ?? []).map((p) => ({ parameter: p.id, values: (readings[p.id]?.values ?? []).filter((v) => v !== ''), is_ok: readings[p.id]?.is_ok ?? true, observation: readings[p.id]?.observation ?? '' })),
     } }),
     onSuccess: (i) => {
@@ -154,6 +210,7 @@ export function InspectForm() {
   if (!sheet.data) return <ErrorBanner error={sheet.error} />
   const lot = sheet.data.lot
   const plan = sheet.data.plan
+  const pdi: PdiHead = head ?? { challan_no: '', plating_type: sheet.data.plating_type, colour: sheet.data.colour }
   const accepted = q.accepted === '' ? n(lot.ok_qty) - n(q.rejected) - n(q.hold) : n(q.accepted)
   const balanced = accepted + n(q.rejected) + n(q.hold) === n(lot.ok_qty)
   const setR = (id: number, patch: Partial<Reading>) => setReadings((m) => ({ ...m, [id]: { ...(m[id] ?? EMPTY_READING), ...patch } }))
@@ -164,7 +221,8 @@ export function InspectForm() {
   })
   const err = save.error
   return (
-    <div>
+    <div className={isPhone ? 'pb-16' : undefined}>
+      <PhoneSaveBar show={isPhone} disabled={save.isPending || !balanced} onSave={() => save.mutate()} />
       <PageHeader title={`Inspect ${lot.item_code}`} code="S1511" icon={RiSearchEyeLine} description="Enter the readings for each check, then how many parts are accepted, rejected or put on hold.">
         <ButtonLink icon={RiArrowLeftLine} to="/quality/inspection">Back</ButtonLink>
         <Button tone="primary" icon={RiSaveLine} disabled={save.isPending || !balanced} onClick={() => save.mutate()}>Save inspection</Button>
@@ -175,7 +233,43 @@ export function InspectForm() {
         <div className="flex min-w-0 flex-col gap-6">
           <Card title={plan ? `Check sheet rev ${plan.rev_no}` : 'No approved check sheet'} bodyClassName="p-3"
             description={plan ? 'Measured checks are judged against the limits automatically.' : 'This item has no approved check sheet. You can still accept or reject the lot.'}>
-            {plan && (
+            {plan && isPhone && (
+              <div className="flex flex-col gap-3">
+                {plan.parameters.map((p) => {
+                  const r = readings[p.id]
+                  const measured = p.lsl != null || p.usl != null
+                  const auto = measured ? measuredOk(p, r?.values ?? []) : null
+                  return (
+                    <div key={p.id} className="flex flex-col gap-2 rounded-2xl p-4 ring-1 ring-inset ring-stroke-soft-200">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-label-md text-text-strong-950">{p.parameter}</span>
+                        {measured && (auto == null ? <span className="text-text-soft-400">—</span> : auto ? <span className="text-label-sm text-success-base">OK</span> : <span className="text-label-sm text-error-base">Not OK</span>)}
+                      </div>
+                      <span className="text-paragraph-sm text-text-sub-600">
+                        {[p.specification, measured ? `${p.lsl != null ? Number(p.lsl) : '…'} to ${p.usl != null ? Number(p.usl) : '…'}` : '', p.method, p.instrument].filter(Boolean).join(' · ')}
+                      </span>
+                      {measured ? (
+                        <div className="grid grid-cols-3 gap-2">
+                          {Array.from({ length: Math.min(p.sample_size || 1, 13) }).map((_, k) => {
+                            const v = r?.values?.[k] ?? ''
+                            const bad = v !== '' && measuredOk(p, [v]) === false
+                            return <TextInput key={k} size="medium" hasError={bad} className={cn(bad && '[&_input]:text-error-base')} align="right" type="number" inputMode="decimal" step="any"
+                              aria-label={`${p.parameter} sample ${k + 1}`} placeholder={`#${k + 1}`}
+                              value={v} onChange={(val) => { const vals = [...(r?.values ?? [])]; vals[k] = val; setR(p.id, { values: vals }) }} />
+                          })}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-[1fr_auto] gap-2">
+                          <TextInput size="medium" aria-label={`${p.parameter} observation`} placeholder="Observation" value={r?.observation ?? ''} onChange={(val) => setR(p.id, { observation: val })} />
+                          <Select className="w-32" aria-label={`${p.parameter} result`} value={r?.is_ok === false ? 'N' : 'Y'} onChange={(val) => setR(p.id, { is_ok: val === 'Y' })} options={[{ value: 'Y', label: 'OK' }, { value: 'N', label: 'Not OK' }]} />
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            {plan && !isPhone && (
               <Table dense>
                 <thead><tr><Th>Check</Th><Th>Specification</Th><Th>Readings</Th><Th>Result</Th></tr></thead>
                 <tbody>
@@ -232,6 +326,9 @@ export function InspectForm() {
             </FormGrid>
             {!balanced && <p className="mt-3 text-paragraph-xs text-error-base">Accepted + rejected + on hold must equal the lot quantity ({qty(lot.ok_qty)}).</p>}
           </Card>
+          <Card title="PDI sheet" description="Printed at the top of the PDI sheet. You can also fill or change these after saving, before downloading.">
+            <PdiFields value={pdi} onChange={setHead} challans={sheet.data.challans} />
+          </Card>
         </div>
         <Card title="Lot"><LotFacts lot={lot} /></Card>
       </div>
@@ -247,6 +344,12 @@ export function InspectionView() {
   const [deciding, setDeciding] = useState(false)
   const [notice, setNotice] = useState('')
   const insp = useQuery({ queryKey: ['/production/inspections', id], queryFn: () => api<Inspection>(`/production/inspections/${id}/`) })
+  const isPhone = useIsPhone()
+  const [head, setHead] = useState<PdiHead | null>(null)
+  const saveHead = useMutation({
+    mutationFn: (h: PdiHead) => api<Inspection>(`/production/inspections/${id}/sheet-details/`, { method: 'POST', json: h }),
+    onSuccess: (i) => { queryClient.setQueryData(['/production/inspections', id], i); setHead(null); setNotice('PDI sheet details saved.') },
+  })
   const cancel = useMutation({
     mutationFn: () => api<Inspection>(`/production/inspections/${id}/cancel/`, { method: 'POST', json: {} }),
     onSuccess: (i) => { queryClient.setQueryData(['/production/inspections', id], i); void queryClient.invalidateQueries({ queryKey: ['/production/inspections'] }); setNotice('Inspection cancelled; the lot is waiting for QC again.') },
@@ -255,15 +358,18 @@ export function InspectionView() {
   const i = insp.data
   if (!i) return <ErrorBanner error={insp.error} />
   const needsDecision = !i.is_cancelled && n(i.hold_qty) > 0 && !i.decision_at
+  const pdi: PdiHead = head ?? { challan_no: i.challan_no, plating_type: i.plating_type, colour: i.colour }
+  const canEditHead = !i.is_cancelled && can('production.add_inspection')
   return (
     <div>
       <PageHeader title={`Inspection of ${i.lot.item_code}`} code="S1511" icon={RiShieldCheckLine}
         badge={i.is_cancelled ? <StatusBadge status="X" label="Cancelled" /> : <StatusBadge status={i.result === 'HL' && i.decision_at ? 'OK' : i.result} label={i.result === 'HL' && i.decision_at ? 'Hold decided' : i.result_display} />}>
         <ButtonLink icon={RiArrowLeftLine} to="/quality/inspection">Back</ButtonLink>
+        <ShareMenu label="PDI sheet" pdf={`/production/inspections/${id}/pdf/`} fileName={`PDI ${i.lot.item_code} ${date(i.date)}`} disabled={head !== null} />
         {!i.is_cancelled && !i.decision_at && can('production.delete_inspection') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => cancel.mutate()} disabled={cancel.isPending}>Cancel inspection</Button>}
         {needsDecision && can('production.decide_inspection') && <Button tone="primary" icon={RiPauseCircleLine} onClick={() => setDeciding(true)}>Decide held parts</Button>}
       </PageHeader>
-      <ErrorBanner error={cancel.error} />
+      <ErrorBanner error={cancel.error ?? saveHead.error} />
       {notice && <Notice tone="success">{notice}</Notice>}
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-6">
@@ -279,7 +385,19 @@ export function InspectionView() {
                 ['Decided by', `${i.decision_by_name} · ${dateTime(i.decision_at)} · ${i.decision_remarks}`] as [string, string]] : []),
             ]} />
           </Card>
+          <Card title="PDI sheet" icon={RiFileList3Line}
+            description={head ? 'Save these first; the sheet prints what is saved.' : 'Download it from "PDI sheet" at the top: as a PDF to print, share or send.'}
+            actions={canEditHead && head ? <Button tone="primary" size="xsmall" icon={RiSaveLine} disabled={saveHead.isPending} onClick={() => saveHead.mutate(pdi)}>Save</Button> : undefined}>
+            <PdiFields value={pdi} onChange={(v) => { setNotice(''); setHead(v) }} disabled={!canEditHead} />
+          </Card>
           <Card title={i.plan_rev != null ? `Readings (check sheet rev ${i.plan_rev})` : 'Readings'} bodyClassName="p-3">
+            {isPhone ? (
+              <Cards items={i.readings} getKey={(r) => r.parameter} empty="No readings recorded."
+                render={(r) => (
+                  <ListCard title={r.name} subtitle={r.specification} meta={r.values.length ? r.values.join(', ') : r.observation}
+                    status={r.is_ok ? <span className="text-label-sm text-success-base">OK</span> : <span className="text-label-sm text-error-base">Not OK</span>} />
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>Check</Th><Th>Specification</Th><Th>Readings</Th><Th>Result</Th></tr></thead>
               <tbody>
@@ -294,6 +412,7 @@ export function InspectionView() {
                 {i.readings.length === 0 && <EmptyRow colSpan={4}>No readings recorded.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </Card>
         </div>
         <Card title="Lot"><LotFacts lot={i.lot} /></Card>
@@ -332,6 +451,23 @@ export function HeldParts() {
   const navigate = useNavigate()
   const list = useQuery({ queryKey: ['/production/inspections', 'held'], queryFn: () => api<Page<Inspection>>('/production/inspections/?on_hold=1') })
   const rows = list.data?.results ?? []
+  const isPhone = useIsPhone()
+  if (isPhone) return (
+    <div>
+      <PageHeader title="Held parts & deviation" code="S1503" icon={RiPauseCircleLine}
+        description="Parts QC put on hold. Tap one to record the decision." />
+      <ErrorBanner error={list.error} />
+      <Cards items={rows} getKey={(i) => i.id} empty={list.isLoading ? 'Loading…' : 'Nothing on hold.'} onOpen={(i) => navigate(`/quality/inspections/${i.id}`)}
+        render={(i) => (
+          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="truncate text-label-md text-text-strong-950">{i.lot.item_code}</span>
+            <span className="truncate text-paragraph-sm text-text-sub-600">{i.lot.item_name}{i.lot.party_name ? ` · ${i.lot.party_name}` : ''}</span>
+            <CardFigures items={[['On hold', qty(i.hold_qty)], ['Why', i.hold_reason_display], ['Inspected', date(i.date)]]} />
+            {i.remarks && <span className="text-paragraph-xs text-text-sub-600">{i.remarks}</span>}
+          </span>
+        )} />
+    </div>
+  )
   return (
     <div>
       <PageHeader title="Held parts & deviation" code="S1503" icon={RiPauseCircleLine}
@@ -358,6 +494,16 @@ export function HeldParts() {
           </Table>
         </div>
       </Card>
+    </div>
+  )
+}
+
+/** The save button of a long phone form, kept in view at the bottom of the screen. */
+function PhoneSaveBar({ show, disabled, onSave }: { show: boolean; disabled: boolean; onSave: () => void }) {
+  if (!show) return null
+  return (
+    <div className="fixed inset-x-0 z-20 px-4" style={{ bottom: 'calc(var(--bottom-bar, 0px) + 8px)' }}>
+      <Button tone="primary" icon={RiSaveLine} className="w-full shadow-regular-md" disabled={disabled} onClick={onSave}>Save inspection</Button>
     </div>
   )
 }

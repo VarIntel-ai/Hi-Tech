@@ -7,7 +7,7 @@ from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
-from rest_framework.authtoken.models import Token
+from apps.core.models import SessionToken as Token
 from rest_framework.test import APIClient
 
 from apps.core.models import Company, CompanyMembership, NumberSeries

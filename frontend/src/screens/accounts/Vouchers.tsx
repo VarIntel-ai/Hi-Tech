@@ -3,12 +3,15 @@ import {
   RiMagicLine, RiSaveLine, RiSearchLine, RiSendPlaneLine, RiTimeLine, RiWallet3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { AccountVoucher, AccountVoucherLine, Book, LedgerAccount, OpenBill, PartyBills } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
+import { CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { AddLineButton, Sheet, SheetTotal, useLineSheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
   Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
@@ -47,7 +50,10 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
   const [to, setTo] = useState(today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<AccountVoucher>('/accounts/account-vouchers/', { kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, ordering: '-date' }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/accounts/account-vouchers', kind, debounced, status, from, to, page, pdc],
     queryFn: () => api<Page<AccountVoucher>>(`/accounts/account-vouchers/${qs({ kind, search: debounced, status, is_pdc: pdc ? 'true' : undefined, date_from: pdc ? undefined : from, date_to: pdc ? undefined : to, page, ordering: '-date' })}`),
     placeholderData: keepPreviousData,
@@ -59,6 +65,38 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
         {can('accounts.add_accountvoucher') && <ButtonLink tone="primary" icon={RiAddLine} to={`${k.path}/new`}>New {k.noun}</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Number, narration, account, cheque" value={search} onChange={setSearch} />
+            {!pdc && (
+              <div className="grid grid-cols-2 gap-2">
+                <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+                <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+              </div>
+            )}
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All statuses" options={STATUSES} onChange={setStatus} />
+            {pdc && (
+              <button type="button" onClick={() => setPdc('')} className="self-start rounded-lg bg-information-lighter px-2.5 py-1.5 text-label-xs text-information-base ring-1 ring-inset ring-information-light">
+                Post-dated cheques only ×
+              </button>
+            )}
+          </div>
+          <CardList list={cards} noun="vouchers" getKey={(r) => r.id} empty={`No ${k.noun}s in this period.`}
+            onOpen={(r) => navigate(`${k.path}/${r.id}`)}
+            render={(r) => {
+              const amt = Number(r.book_amount ?? 0)
+              return (
+                <ListCard
+                  title={<>{r.number || <span className="font-normal text-text-sub-600">Draft #{r.id}</span>}{r.is_pdc && <span className="ml-1.5 rounded bg-warning-lighter px-1.5 py-0.5 text-[11px] font-medium text-warning-base">PDC</span>}</>}
+                  right={kind === 'J' ? `₹${money(r.amount)}` : <span className={amt < 0 ? 'text-error-base' : 'text-success-base'}>{amt < 0 ? '−' : '+'}₹{money(Math.abs(amt))}</span>}
+                  subtitle={r.lines.map((l) => l.account_name).join(', ') || r.narration}
+                  meta={[date(r.date), kind !== 'J' ? r.book_name : '', r.cheque_no || r.utr_no].filter(Boolean).join(' · ')}
+                  status={<StatusBadge status={r.status} label={r.status_display} />} />
+              )
+            }} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, narration, account, cheque" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -102,6 +140,7 @@ export function AccountVoucherList({ kind }: { kind: Kind }) {
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="vouchers" />}
       </Card>
+      )}
     </div>
   )
 }
@@ -148,6 +187,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
   const [billsFor, setBillsFor] = useState<number | null>(null)
+  const isPhone = useIsPhone()
 
   const voucher = useQuery({ queryKey: ['/accounts/account-vouchers', id], queryFn: () => api<AccountVoucher>(`/accounts/account-vouchers/${id}/`), enabled: !isNew })
   const series = useSeries(k.series)
@@ -257,8 +297,16 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
 
         <Card title="Accounts" icon={RiBankCardLine} bodyClassName="p-3"
           description={kind === 'J' ? 'Debits must equal credits.' : 'Credit the party who paid you (receipt); debit the party or expense you paid (payment).'}
-          actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, newLine()] })}>Add line</Button> : undefined}>
+          actions={editable && !isPhone ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, newLine()] })}>Add line</Button> : undefined}>
           {(fieldError(err, 'lines') || fieldError(err, 'non_field_errors')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines') ?? fieldError(err, 'non_field_errors')}</p>}
+          {isPhone ? (
+            <VoucherPhoneLines lines={form.lines} editable={editable} setLine={setLine} onBills={setBillsFor}
+              removeLine={(i) => setForm((f) => ({ ...f, lines: f.lines.filter((_, j) => j !== i) }))}
+              addLine={() => { set({ lines: [...form.lines, newLine()] }); return form.lines.length }}
+              total={kind === 'J'
+                ? <span className={cn(dr === cr ? 'text-success-base' : 'text-error-base')}>{dr === cr ? 'Balanced' : `Difference ₹${money(Math.abs(dr - cr))}`}</span>
+                : net > 0 ? `Received ₹${money(net)}` : net < 0 ? `Paid ₹${money(-net)}` : '—'} />
+          ) : (
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th className="min-w-[280px]">Account</Th><Th align="right">Debit</Th><Th align="right">Credit</Th>
@@ -307,6 +355,7 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
               </tr>
             </tfoot>
           </Table>
+          )}
         </Card>
 
         {v && v.gl_lines.length > 0 && (
@@ -334,6 +383,60 @@ export function AccountVoucherEditor({ kind }: { kind: Kind }) {
   )
 }
 
+/** Voucher lines on a phone: a card per account; a tap opens the line in a sheet. */
+function VoucherPhoneLines({ lines, editable, setLine, removeLine, addLine, onBills, total }: {
+  lines: Line[]; editable: boolean; setLine: (i: number, patch: Partial<Line>) => void; removeLine: (i: number) => void; addLine: () => number
+  onBills: (i: number) => void; total: ReactNode
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.account, removeLine)
+  const l = open ? lines[open.i] : undefined
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x }) => x.key} empty="Add a line."
+        onOpen={({ i }) => setOpen({ i, isNew: false })}
+        render={({ x }) => (
+          <ListCard title={x.account_name || <span className="text-text-sub-600">Pick an account</span>}
+            right={num(x.debit) ? `Dr ₹${money(x.debit)}` : num(x.credit) ? `Cr ₹${money(x.credit)}` : undefined}
+            subtitle={x.narration || undefined}
+            meta={x.allocations.length ? `${x.allocations.length} bill${x.allocations.length > 1 ? 's' : ''} adjusted` : undefined} />
+        )} />
+      <SheetTotal label="Total" value={total} />
+      {editable && <AddLineButton onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiBankCardLine} title={open?.isNew ? 'New line' : l?.account_name || `Line ${(open?.i ?? 0) + 1}`}
+        footer={l && (
+          <>
+            {editable && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(open!.i); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Account">
+              {editable ? (
+                <Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={l.account} size="medium" aria-label="Account" params={{ is_active: 'true' }}
+                  display={(a) => `${a.name} (${a.group_name})`} onChange={(aid, a) => setLine(open.i, { account: aid, account_name: a?.name, allocations: [] })} />
+              ) : <p className="m-0 text-paragraph-md">{l.account_name} <span className="text-text-sub-600">{l.account_code}</span></p>}
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Debit"><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" disabled={!editable} value={l.debit}
+                onChange={(val) => setLine(open.i, { debit: val, credit: val ? '' : l.credit })} /></Field>
+              <Field label="Credit"><TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" disabled={!editable} value={l.credit}
+                onChange={(val) => setLine(open.i, { credit: val, debit: val ? '' : l.debit })} /></Field>
+            </div>
+            <Field label="Line narration"><TextInput size="medium" disabled={!editable} value={l.narration} onChange={(val) => setLine(open.i, { narration: val })} /></Field>
+            {l.account && (editable || l.allocations.length > 0) && (
+              <Button tone={l.allocations.length ? 'soft' : 'neutral'} icon={RiLinksLine} onClick={() => { const i = open.i; setOpen(null); onBills(i) }}>
+                {l.allocations.length ? `${l.allocations.length} bill${l.allocations.length > 1 ? 's' : ''} adjusted · change` : 'Adjust against bills'}
+              </Button>
+            )}
+            {l.on_account_amount && <p className="m-0 text-paragraph-sm text-text-sub-600">On account: ₹ {money(Math.abs(num(l.on_account_amount)))}</p>}
+          </div>
+        )}
+      </Sheet>
+    </div>
+  )
+}
+
 /** Legacy "Against Ref": choose which of the party's open bills this line settles. The rest stays on account. */
 function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable: boolean; onClose: () => void; onApply: (patch: Partial<Line>) => void }) {
   const data = useQuery({
@@ -341,6 +444,7 @@ function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable
     queryFn: () => api<PartyBills>(`/accounts/party-bills/${qs({ ledger: line.account })}`),
   })
   const party = data.data?.party
+  const isPhone = useIsPhone()
   const [side, setSide] = useState<'R' | 'P'>(line.bill_side || 'R')
   const [amounts, setAmounts] = useState<Record<number, string>>(() =>
     Object.fromEntries(line.allocations.map((a) => [a.open_item, String(Math.abs(num(a.amount)))])))
@@ -407,6 +511,28 @@ function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable
         {editable && <Button size="xsmall" tone="soft" icon={RiMagicLine} onClick={autoFill} disabled={t === 0}>Oldest first</Button>}
         <span className="ml-auto text-paragraph-sm text-text-sub-600">Left on account: <b className="tabular-nums text-text-strong-950">₹ {money(Math.abs(left))}</b></span>
       </div>
+      {isPhone ? (
+        <Cards items={bills} getKey={(b) => b.id} empty="No open bills for this party." render={(b) => {
+          const o = open(b)
+          return (
+            <span className="flex min-w-0 flex-col gap-2 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{b.doc_number}</span>
+                <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">Open ₹{money(Math.abs(o))}</span>
+              </span>
+              <span className="text-paragraph-sm text-text-sub-600">
+                {DOC_TYPES[b.doc_type] ?? b.doc_type}{o < 0 ? ' (credit)' : ''}{b.doc_date ? ` · ${date(b.doc_date)}` : ''}{b.due_date ? ` · due ${date(b.due_date)}` : ''} · bill ₹{money(Math.abs(num(b.amount)))}
+              </span>
+              {editable ? (
+                <InlineField label="Adjust now">
+                  <TextInput size="medium" align="right" className="w-full" type="number" inputMode="decimal" step="any" min="0" aria-label={`Adjust against ${b.doc_number}`}
+                    value={amounts[b.id] ?? ''} onChange={(val) => setAmounts((m) => ({ ...m, [b.id]: val }))} />
+                </InlineField>
+              ) : num(amounts[b.id]) ? <span className="text-label-sm text-text-strong-950">Adjusted ₹{money(amounts[b.id])}</span> : null}
+            </span>
+          )
+        }} />
+      ) : (
       <Table dense>
         <thead><tr><Th>Type</Th><Th>Number</Th><Th>Date</Th><Th>Due</Th><Th align="right">Bill amount</Th><Th align="right">Open</Th><Th align="right">Adjust now</Th></tr></thead>
         <tbody>
@@ -430,6 +556,7 @@ function BillPicker({ line, editable, onClose, onApply }: { line: Line; editable
           {bills.length === 0 && <EmptyRow colSpan={7} icon={RiLinksLine}>No open bills for this party.</EmptyRow>}
         </tbody>
       </Table>
+      )}
     </Modal>
   )
 }

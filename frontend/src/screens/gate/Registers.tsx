@@ -5,8 +5,10 @@ import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { Item, Location, Party } from '../../api/types'
+import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
-import { Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
+import { useIsPhone } from '../../platform/screen'
+import { Button, Card, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
 
 function csv(name: string, head: string[], rows: (string | number | null | undefined)[][]) {
@@ -31,11 +33,11 @@ function Filters({ from, to, setFrom, setTo, party, setParty, item, setItem, chi
       <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
       <InlineField label="Up to"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
       {setParty && (
-        <div className="w-60">
+        <div className="w-60 max-md:w-full">
           <Lookup<Party> endpoint="/masters/parties/" value={party ?? null} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id)} placeholder="All parties" aria-label="Party" />
         </div>
       )}
-      <div className="w-60">
+      <div className="w-60 max-md:w-full">
         <Lookup<Item> endpoint="/masters/items/" value={item} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id)} placeholder="All items" aria-label="Item" />
       </div>
       {children}
@@ -62,6 +64,7 @@ export function JobWorkRegister() {
     queryFn: () => api<RegisterRow[]>(`/gate/job-work-register/${qs({ from, to, party, item, show })}`),
   })
   const rows = report.data ?? []
+  const isPhone = useIsPhone()
   const exportRows = () => csv('job-work-register',
     ['Party', 'Receipt no.', 'Receipt date', '57F4 no.', '57F4 date', 'Item', 'Item name', 'Unit', 'Received', 'Rejected', 'Value', 'Invoice no.', 'Invoice date', 'Despatched', 'Balance'],
     rows.flatMap((r) => {
@@ -85,6 +88,32 @@ export function JobWorkRegister() {
           <HintText>The dates are the dates the material was received. Despatches are shown up to today.</HintText>
         </div>
         <div className="p-2">
+          {isPhone ? (
+            <div className="px-1">
+              <Cards items={rows} getKey={(r) => `${r.receipt_id}-${r.item}`} empty={report.isLoading ? 'Loading…' : 'No challans for these filters.'}
+                render={(r) => (
+                  <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                      <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.balance_qty)} left</span>
+                    </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600">{r.party_name}</span>
+                    <span className="text-paragraph-sm text-text-sub-600">
+                      <Link to={`/gate/receipts/${r.receipt_id}`}>{r.receipt_number}</Link> · 57F4 {r.f57_no} · {date(r.receipt_date)}
+                    </span>
+                    <CardFigures items={[['Received', qty(r.received_qty)], ['Sent back', qty(r.despatched_qty)], ['Value', `₹${money(r.received_value)}`]]} />
+                    {r.despatches.length > 0 && (
+                      <span className="mt-1 text-paragraph-sm text-text-sub-600">
+                        Sent back on {r.despatches.map((d, i) => (
+                          <Fragment key={i}>{i > 0 && ', '}{d.invoice_id ? <Link to={`/sales/invoices/${d.invoice_id}`}>{d.invoice_number}</Link> : d.invoice_number} ({qty(d.qty)})</Fragment>
+                        ))}
+                      </span>
+                    )}
+                  </span>
+                )} />
+              {rows.length > 0 && <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950"><span>Still with us</span><span className="tabular-nums">{qty(sum(rows, (r) => r.balance_qty))}</span></p>}
+            </div>
+          ) : (
           <Table dense>
             <thead>
               <tr><Th>Receipt</Th><Th>Party</Th><Th>57F4 no. & date</Th><Th>Item</Th><Th align="right">Received</Th><Th align="right">Rej.</Th><Th align="right">Value</Th>
@@ -123,6 +152,7 @@ export function JobWorkRegister() {
                 <Tf /><Tf align="right" className="tabular-nums">{qty(sum(rows, (r) => r.despatched_qty))}</Tf><Tf align="right" className="tabular-nums">{qty(sum(rows, (r) => r.balance_qty))}</Tf></tr></tfoot>
             )}
           </Table>
+          )}
         </div>
       </Card>
     </div>
@@ -147,6 +177,7 @@ export function JobWorkStockRegister() {
   const rows = report.data?.rows ?? []
   const parties = [...new Set(rows.map((r) => r.party))]
   const cols: (keyof StockRow)[] = ['opening', 'received', 'rejected', 'despatched', 'closing']
+  const isPhone = useIsPhone()
   return (
     <div>
       <PageHeader title="Stock register (job work)" code="S3017" icon={RiArchiveStackLine} description="Customers' parts lying with us: opening, received, sent back and closing for the period.">
@@ -162,6 +193,32 @@ export function JobWorkStockRegister() {
           <HintText>Closing = opening + received − rejected − despatched. The value is at the rate on the customer's challan.</HintText>
         </div>
         <div className="p-2">
+          {isPhone ? (
+            <div className="flex flex-col gap-5 px-1">
+              {parties.map((id) => {
+                const list = rows.filter((r) => r.party === id)
+                return (
+                  <section key={id}>
+                    <h2 className="mb-2 flex items-baseline justify-between gap-3 px-1 text-label-md text-text-strong-950">
+                      <span className="truncate">{list[0].party_name}</span><span className="shrink-0 tabular-nums">₹{money(sum(list, (r) => r.closing_value))}</span>
+                    </h2>
+                    <Cards items={list} getKey={(r) => r.item}
+                      render={(r) => (
+                        <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                          <span className="flex items-baseline justify-between gap-3">
+                            <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                            <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.closing)} {r.uom}</span>
+                          </span>
+                          <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+                          <CardFigures items={[['Opening', qty(r.opening)], ['Received', qty(r.received)], ['Sent back', qty(r.despatched)]]} />
+                        </span>
+                      )} />
+                  </section>
+                )
+              })}
+              {!report.isLoading && !rows.length && <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No job work stock in this period.</p>}
+            </div>
+          ) : (
           <Table dense>
             <thead><tr><Th>Item</Th><Th>Unit</Th><Th align="right">Opening</Th><Th align="right">Received</Th><Th align="right">Rej./scrap</Th><Th align="right">Despatched</Th><Th align="right">Closing</Th><Th align="right">Closing value</Th></tr></thead>
             {parties.map((id) => {
@@ -184,6 +241,7 @@ export function JobWorkStockRegister() {
             })}
             {!report.isLoading && !rows.length && <tbody><EmptyRow colSpan={8} icon={RiArchiveStackLine}>No job work stock in this period.</EmptyRow></tbody>}
           </Table>
+          )}
         </div>
       </Card>
     </div>
@@ -207,22 +265,49 @@ export function DailyStockRegister() {
     queryFn: () => api<{ rows: DailyRow[] }>(`/inventory/daily-stock-register/${qs({ from, to, item, location })}`),
   })
   const rows = report.data?.rows ?? []
+  const isPhone = useIsPhone()
   return (
     <div>
       <PageHeader title="Daily stock register" code="S3018" icon={RiCalendarLine} description="Opening, receipts, issues and closing of every item, store by store, for each day it moved.">
-        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => csv('daily-stock',
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => csv('daily-stock',
           ['Item', 'Item name', 'Unit', 'Store', 'Date', 'Opening', 'In', 'Out', 'Closing'],
           rows.flatMap((r) => r.days.length ? r.days.map((d) => [r.item_code, r.item_name, r.uom, r.location_code, d.date, d.opening, d.qty_in, d.qty_out, d.closing])
-            : [[r.item_code, r.item_name, r.uom, r.location_code, '', r.opening, '0', '0', r.closing]]))}>Export CSV</Button>
+            : [[r.item_code, r.item_name, r.uom, r.location_code, '', r.opening, '0', '0', r.closing]]))}>Export CSV</Button>}
         <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
       </PageHeader>
       <ErrorBanner error={report.error} />
       <Card flush>
         <Filters {...{ from, to, setFrom, setTo, item, setItem }}>
-          <div className="w-48">
+          <div className="w-48 max-md:w-full">
             <Lookup<Location> endpoint="/masters/locations/" value={location} display={(l) => `${l.code} - ${l.name}`} onChange={(id) => setLocation(id)} placeholder="All stores" aria-label="Store" />
           </div>
         </Filters>
+        {isPhone ? (
+          <div className="p-2">
+            {report.isLoading ? <Loading /> : (
+              <Cards items={rows} getKey={(r) => `${r.item}-${r.location}`} empty="No stock for these filters." render={(r) => (
+                <span className="flex min-w-0 flex-col gap-1 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                    <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.closing)} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.uom}</span></span>
+                  </span>
+                  <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name} · store {r.location_code}</span>
+                  <CardFigures items={[['Opening', qty(r.opening)], ['Received', qty(r.qty_in)], ['Issued', qty(r.qty_out)]]} />
+                  {r.days.length > 0 ? (
+                    <span className="mt-1 flex flex-col gap-0.5 border-t border-stroke-soft-200 pt-2 text-paragraph-xs tabular-nums text-text-sub-600">
+                      {r.days.map((d) => (
+                        <span key={d.date} className="flex justify-between gap-2">
+                          <span>{date(d.date)}</span>
+                          <span>{Number(d.qty_in) ? <span className="text-success-base">+{qty(d.qty_in)} </span> : null}{Number(d.qty_out) ? <span className="text-error-base">−{qty(d.qty_out)} </span> : null}→ <span className="text-text-strong-950">{qty(d.closing)}</span></span>
+                        </span>
+                      ))}
+                    </span>
+                  ) : <span className="text-paragraph-xs text-text-sub-600">No movement</span>}
+                </span>
+              )} />
+            )}
+          </div>
+        ) : (
         <div className="p-2">
           <Table dense>
             <thead><tr><Th>Date</Th><Th align="right">Opening</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Closing</Th></tr></thead>
@@ -247,6 +332,7 @@ export function DailyStockRegister() {
             </tbody>
           </Table>
         </div>
+        )}
       </Card>
     </div>
   )

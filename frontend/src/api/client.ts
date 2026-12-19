@@ -1,12 +1,17 @@
+import { memoryToken } from '../platform/secureToken'
+import { apiUrl, isNativeApp } from '../platform/server'
+
 const TOKEN_KEY = 'erp.token'
 const COMPANY_KEY = 'erp.company'
 
 export const storage = {
+  // Inside the Android app the token lives in the phone's secure storage (platform/secureToken.ts).
   get token() {
-    return localStorage.getItem(TOKEN_KEY)
+    return isNativeApp() ? memoryToken.get() : localStorage.getItem(TOKEN_KEY)
   },
   set token(value: string | null) {
-    if (value) localStorage.setItem(TOKEN_KEY, value)
+    if (isNativeApp()) memoryToken.set(value)
+    else if (value) localStorage.setItem(TOKEN_KEY, value)
     else localStorage.removeItem(TOKEN_KEY)
   },
   get company(): number | null {
@@ -78,16 +83,22 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
-  const headers = new Headers(init.headers)
+/** The sign-in token and chosen company, sent with every request. */
+export function authHeaders(init?: HeadersInit): Headers {
+  const headers = new Headers(init)
   if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
   if (storage.company) headers.set('X-Company', String(storage.company))
+  return headers
+}
+
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const headers = authHeaders(init.headers)
   let body = init.body
   if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(init.json)
   }
-  const res = await fetch(`/api${path}`, { ...init, headers, body })
+  const res = await fetch(apiUrl(path), { ...init, headers, body })
   if (res.status === 401) {
     onUnauthorized()
     throw new ApiError(401, { detail: 'Your session has ended. Please sign in again.' })
@@ -99,22 +110,15 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   return data as T
 }
 
-/** Open a PDF (or other file) that needs the auth headers. */
 /** Fetch a file with the session headers, as a blob. */
 export async function fetchFile(path: string): Promise<Blob> {
-  const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers: authHeaders() })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.blob()
 }
 
 export async function openFile(path: string) {
-  const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers: authHeaders() })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
   window.open(url, '_blank', 'noopener')
@@ -123,10 +127,7 @@ export async function openFile(path: string) {
 
 /** Fetch a file with the session headers and save it under `filename`. */
 export async function downloadFile(path: string, filename: string) {
-  const headers = new Headers()
-  if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-  if (storage.company) headers.set('X-Company', String(storage.company))
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers: authHeaders() })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')

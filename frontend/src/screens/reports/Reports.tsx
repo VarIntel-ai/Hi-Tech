@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   RiBarChartBoxLine, RiDownload2Line, RiFileExcel2Line, RiFileList3Line, RiGovernmentLine, RiMoneyRupeeCircleLine, RiPercentLine,
-  RiReceiptLine, RiWallet3Line,
+  RiReceiptLine, RiSearchLine, RiWallet3Line,
 } from '@remixicon/react'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { CardFigures, Cards } from '../../components/CardList'
+import { useIsPhone } from '../../platform/screen'
 import { api, downloadJson, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
@@ -50,12 +52,39 @@ export function SalesRegister() {
     queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`),
   })
   const rows = report.data?.rows ?? []
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
   return (
     <div>
       <PageHeader title="Sales register" code="S7065" icon={RiFileList3Line} description="Posted invoices and credit/debit notes for the period.">
-        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `sales-register-${from}-${to}.csv`)} disabled={!rows.length}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `sales-register-${from}-${to}.csv`)} disabled={!rows.length}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={report.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+            <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+          </div>
+          {report.isLoading ? <Loading /> : (
+            <Cards items={rows} getKey={(r) => `${r.kind}${r.id}`} empty="No posted documents in this period."
+              onOpen={(r) => navigate(`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`)}
+              render={(r) => (
+                <span className="flex min-w-0 flex-col gap-1 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{r.number}</span>
+                    <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(r.grand_total)}</span>
+                  </span>
+                  <span className="truncate text-paragraph-sm text-text-sub-600">{r.party} · {date(r.date)}{r.kind === 'note' ? ` · ${r.type}` : ''}</span>
+                  <CardFigures items={[['Taxable', money(r.taxable_value)], Number(r.igst_amount) ? ['IGST', money(r.igst_amount)] : ['CGST + SGST', money(Number(r.cgst_amount) + Number(r.sgst_amount))], ['GSTIN', <span key="g" className="font-mono text-paragraph-xs">{r.gstin || 'URP'}</span>]]} />
+                </span>
+              )} />
+          )}
+          {report.data && rows.length > 0 && (
+            <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950"><span className="text-text-sub-600">Total (credit notes deducted)</span><span className="tabular-nums">₹{money(report.data.totals.grand_total)}</span></p>
+          )}
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
@@ -101,6 +130,7 @@ export function SalesRegister() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -122,6 +152,7 @@ export function Outstanding() {
   const [side, setSide] = useState<'R' | 'P'>(sideParam === 'P' ? 'P' : 'R')
   const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
   const rows = ageing.data ?? []
+  const isPhone = useIsPhone()
   const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
   const cols: [keyof AgeingRow, string][] = [['not_due', 'Not due'], ['0_30', '1–30 days'], ['31_60', '31–60'], ['61_90', '61–90'], ['over_90', 'Over 90'], ['total', 'Total']]
   return (
@@ -134,9 +165,32 @@ export function Outstanding() {
           ? "Money customers owe us. Days overdue are counted from each bill's due date (invoice date + party credit days). Credit notes reduce the balance."
           : "Money we owe suppliers from posted purchase bills. Days overdue are counted from each bill's due date (bill date + supplier credit days)."}
       >
-        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `${side === 'R' ? 'receivables' : 'payables'}-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `${side === 'R' ? 'receivables' : 'payables'}-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={ageing.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={setAsOn} /></InlineField>
+            <Select aria-label="Show" className="w-full" value={side} onChange={(v) => setSide(v as 'R' | 'P')}
+              options={[{ value: 'R', label: 'Receivables (customers owe us)' }, { value: 'P', label: 'Payables (we owe suppliers)' }]} />
+          </div>
+          {ageing.isLoading ? <Loading /> : (
+            <Cards items={rows} getKey={(r) => r.party} empty="Nothing outstanding." render={(r) => (
+              <span className="flex min-w-0 flex-col gap-1 text-left">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{r.party_name}</span>
+                  <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(r.total)}</span>
+                </span>
+                <CardFigures items={cols.filter(([k]) => k !== 'total').map(([k, l]) => [l, <span key={k} className={k === 'over_90' && Number(r[k]) > 0 ? 'text-error-base' : ''}>{money(r[k] as string)}</span>])} />
+              </span>
+            )} />
+          )}
+          {rows.length > 0 && (
+            <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950"><span className="text-text-sub-600">Total</span><span className="tabular-nums">₹{money(sum('total'))}</span></p>
+          )}
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
@@ -172,6 +226,7 @@ export function Outstanding() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -191,12 +246,36 @@ export function StockSummary() {
   const [asOn, setAsOn] = useState(today())
   const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`) })
   const rows = stock.data ?? []
+  const isPhone = useIsPhone()
+  const [find, setFind] = useState('')
+  const f = find.trim().toLowerCase()
+  const shown = f ? rows.filter((r) => r.item_code.toLowerCase().includes(f) || r.item_name.toLowerCase().includes(f)) : rows
   return (
     <div>
       <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item and location.">
-        <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `stock-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `stock-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={stock.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Find item" placeholder="Item code or name" value={find} onChange={setFind} />
+            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={setAsOn} /></InlineField>
+          </div>
+          {stock.isLoading ? <Loading /> : (
+            <Cards items={shown} getKey={(r) => `${r.item}-${r.location_code}`} empty={find ? 'No item matches.' : 'No stock movements yet.'} render={(r) => (
+              <span className="flex min-w-0 flex-col gap-1 text-left">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                  <span className={cn('shrink-0 text-label-md tabular-nums', Number(r.balance) < 0 ? 'text-error-base' : 'text-text-strong-950')}>{qty(r.balance)} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.uom}</span></span>
+                </span>
+                <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name} · {r.location_code}</span>
+                <CardFigures items={[['Received', qty(r.qty_in)], ['Issued', qty(r.qty_out)], ['Balance', qty(r.balance)]]} />
+              </span>
+            )} />
+          )}
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
@@ -225,6 +304,7 @@ export function StockSummary() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -251,6 +331,7 @@ export function Gstr1Report() {
   const [gstin, setGstin] = useState('')
   const report = useQuery({ queryKey: ['gstr1', year, month, gstin], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year, month, gstin: gstin || undefined })}`) })
   const g = report.data
+  const isPhone = useIsPhone()
   const months = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: new Date(2000, i, 1).toLocaleString('en-IN', { month: 'long' }) }))
   return (
     <div>
@@ -291,6 +372,19 @@ export function Gstr1Report() {
               <StatCard label="Tax" value={`₹${money(g.summary.tax)}`} icon={RiPercentLine} tone="information" />
             </div>
             <Card flush title="B2B — registered buyers" description={`${g.b2b.reduce((s, b) => s + b.inv.length, 0)} invoices`}>
+              {isPhone ? (
+              <div className="p-2">
+                <Cards items={g.b2b.flatMap((b) => b.inv.map((i) => ({ b, i })))} getKey={({ i }) => i.inum} empty="No B2B invoices." render={({ b, i }) => (
+                  <span className="flex min-w-0 flex-col gap-1 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">{i.inum}</span>
+                      <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(i.val)}</span>
+                    </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600"><span className="font-mono">{b.ctin}</span> · {i.idt} · POS {i.pos}</span>
+                  </span>
+                )} />
+              </div>
+              ) : (
               <div className="p-2">
                 <Table dense>
                   <thead><tr><Th>Buyer GSTIN</Th><Th>Invoice</Th><Th>Date</Th><Th>POS</Th><Th align="right">Value</Th></tr></thead>
@@ -308,6 +402,7 @@ export function Gstr1Report() {
                   </tbody>
                 </Table>
               </div>
+              )}
             </Card>
             <Card title="B2C small, exports, large B2C, credit/debit notes">
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -325,6 +420,19 @@ export function Gstr1Report() {
               </div>
             </Card>
             <Card flush title="HSN summary">
+              {isPhone ? (
+              <div className="p-2">
+                <Cards items={g.hsn.data} getKey={(h) => `${h.hsn_sc}${h.rt}${h.uqc}`} empty="No HSN rows." render={(h) => (
+                  <span className="flex min-w-0 flex-col gap-1 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">HSN {h.hsn_sc} · {h.rt}%</span>
+                      <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(h.txval)}</span>
+                    </span>
+                    <CardFigures items={[['Qty', `${qty(h.qty)} ${h.uqc}`], h.iamt ? ['IGST', money(h.iamt)] : ['CGST', money(h.camt)], h.iamt ? ['', ''] : ['SGST', money(h.samt)]]} />
+                  </span>
+                )} />
+              </div>
+              ) : (
               <div className="p-2">
                 <Table dense>
                   <thead>
@@ -350,6 +458,7 @@ export function Gstr1Report() {
                   </tbody>
                 </Table>
               </div>
+              )}
             </Card>
           </>
         )}

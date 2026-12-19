@@ -4,6 +4,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { CardFigures, Cards } from '../../components/CardList'
+import { Sheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Modal, Notice, PageHeader, Select, Table, Td, TextInput, Th, Tr,
 } from '../../components/ui'
@@ -39,6 +42,26 @@ function toCsv(rows: object[], filename: string) {
 /** Material needed against free stock and open purchase orders; red when short even after the orders arrive. */
 function MaterialTable({ data, loading, showPlan }: { data?: Material; loading: boolean; showPlan: boolean }) {
   const rows = data?.rows ?? []
+  const isPhone = useIsPhone()
+  if (isPhone) return (
+    <Cards items={rows} getKey={(r) => r.item} empty={loading ? 'Loading…' : 'No material needed.'}
+      render={(r) => (
+        <span className="flex min-w-0 flex-col gap-0.5 text-left">
+          <span className="flex items-baseline justify-between gap-3">
+            <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+            {n(r.short_after_orders) > 0
+              ? <span className="shrink-0 text-label-md text-error-base">Short {qty(r.short_after_orders)}</span>
+              : n(r.shortage) > 0 ? <span className="shrink-0 text-label-sm text-success-base">Covered by orders</span> : null}
+          </span>
+          <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}{r.customer_supplied ? " · customer's material" : ''}</span>
+          <CardFigures items={[
+            ['Needed', `${qty(n(r.required) + n(r.committed))} ${r.uom}`],
+            ['Free stock', qty(r.in_stock)],
+            ['On order', n(r.on_order) ? qty(r.on_order) : '–'],
+          ]} />
+        </span>
+      )} />
+  )
   return (
     <Table dense>
       <thead><tr>
@@ -93,6 +116,78 @@ export function ProductionPlan() {
     },
   })
   const years = [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map((y) => ({ value: String(y), label: String(y) }))
+  const isPhone = useIsPhone()
+  const [openRow, setOpenRow] = useState<PlanRow | null>(null)
+  if (isPhone) return (
+    <div>
+      <PageHeader title="Production plan" code="S4009" icon={RiCalendarScheduleLine}
+        description="What the customers' schedules still need made this month. Tap an item to change how many to plan." />
+      <ErrorBanner error={data.error} />
+      {made.length > 0 && (
+        <Notice tone="success" className="mb-4">
+          Draft work orders made: {made.map((w, i) => <span key={w.id}>{i > 0 && ', '}<Link className="font-medium underline" to={`/production/work-orders/${w.id}`}>{w.number}</Link> ({w.location})</span>)}.
+          Approve them on the work order screen.
+        </Notice>
+      )}
+      {(data.data?.missing_bom.length ?? 0) > 0 && (
+        <Notice tone="warning" className="mb-4">No approved BOM for {data.data?.missing_bom.join(', ')}: they can't be planned yet.</Notice>
+      )}
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        <Select aria-label="Month" value={month} onChange={setMonth} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} />
+        <Select aria-label="Year" value={year} onChange={setYear} options={years} />
+        <InlineField label="Up to day" className="col-span-2"><TextInput className="w-full" type="number" inputMode="numeric" placeholder="All days" value={upto} onChange={setUpto} /></InlineField>
+      </div>
+      <Cards items={rows} getKey={(r) => r.item} marked={(r) => n(plan[r.item]) > 0 && Boolean(r.bom)}
+        empty={data.isLoading ? 'Loading…' : 'No customer schedule for this month. Enter schedules on the Monthly schedule screen.'}
+        onOpen={can('production.add_workorder') ? (r) => r.bom && setOpenRow(r) : undefined}
+        render={(r) => (
+          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{n(plan[r.item]) > 0 ? `Plan ${qty(plan[r.item])}` : ''}</span>
+            </span>
+            <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name} · {r.parties.map((p) => p.name).join(', ')}</span>
+            <CardFigures items={[
+              ['Scheduled', qty(r.scheduled)],
+              ['On work orders', n(r.on_work_orders) ? qty(r.on_work_orders) : '–'],
+              ['To make', <span key="v" className={n(r.to_make) > 0 ? 'text-warning-base' : ''}>{n(r.to_make) ? qty(r.to_make) : '—'}</span>],
+            ]} />
+            <span className={r.bom ? 'text-paragraph-xs text-text-sub-600' : 'text-paragraph-xs text-warning-base'}>
+              {r.bom ? `${r.bom_location}${r.is_jobwork ? ' · job work' : ''}` : 'No approved BOM'} · despatched {qty(r.despatched)} · in stock {qty(r.finished_stock)}
+            </span>
+          </span>
+        )} />
+      <h2 className="mb-2 mt-6 text-label-md text-text-sub-600">Material for this plan</h2>
+      <MaterialTable data={data.data} loading={data.isLoading} showPlan />
+      {can('production.add_workorder') && chosen.length > 0 && (
+        <div className="sticky bottom-0 z-10 mt-4 rounded-2xl bg-bg-white-0 p-3 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200">
+          <Button tone="primary" icon={RiHammerLine} className="w-full" onClick={() => setConfirming(true)}>Make work orders for {chosen.length} item{chosen.length === 1 ? '' : 's'}</Button>
+        </div>
+      )}
+      <Sheet open={Boolean(openRow)} onClose={() => setOpenRow(null)} icon={RiCalendarScheduleLine} title={openRow?.item_code ?? ''}
+        footer={openRow && (
+          <>
+            <Button onClick={() => { setPlan((p) => ({ ...p, [openRow.item]: '' })); setOpenRow(null) }}>Don't plan</Button>
+            <Button tone="primary" onClick={() => setOpenRow(null)}>Done</Button>
+          </>
+        )}>
+        {openRow && (
+          <div className="flex flex-col gap-4 pb-2">
+            <p className="m-0 text-paragraph-md text-text-sub-600">{openRow.item_name}<br />Still to make this month: {qty(openRow.to_make)} {openRow.uom}</p>
+            <InlineField label={`Plan now (${openRow.uom})`}>
+              <TextInput size="medium" className="w-full" align="right" type="number" inputMode="decimal" value={plan[openRow.item] ?? ''}
+                onChange={(v) => setPlan((p) => ({ ...p, [openRow.item]: v }))} />
+            </InlineField>
+          </div>
+        )}
+      </Sheet>
+      {confirming && <MakeDialog rows={chosen} plan={plan} busy={make.isPending} error={make.error} onClose={() => setConfirming(false)}
+        onSubmit={(series, when) => make.mutate({
+          series, date: when, remarks: `From ${MONTHS[Number(month) - 1]} ${year} schedule`,
+          lines: chosen.map((r) => ({ item: r.item, qty: plan[r.item], party: r.is_jobwork ? r.parties[0]?.id : null })),
+        })} />}
+    </div>
+  )
   return (
     <div>
       <PageHeader title="Production plan" code="S4009" icon={RiCalendarScheduleLine}
@@ -196,15 +291,17 @@ function MakeDialog({ rows, plan, busy, error, onClose, onSubmit }: {
 export function MaterialShortage() {
   const data = useQuery({ queryKey: ['/production/shortage'], queryFn: () => api<Material>('/production/shortage/') })
   const short = (data.data?.rows ?? []).filter((r) => n(r.short_after_orders) > 0).length
+  const isPhone = useIsPhone()
   return (
     <div>
       <PageHeader title="Material shortage" code="S4010" icon={RiStackLine}
         description="What approved and draft work orders still need, against free stock and open purchase orders.">
-        <Button icon={RiFileExcel2Line} disabled={!data.data?.rows.length} onClick={() => toCsv(data.data?.rows ?? [], `material-shortage-${today()}.csv`)}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!data.data?.rows.length} onClick={() => toCsv(data.data?.rows ?? [], `material-shortage-${today()}.csv`)}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={data.error} />
       {short > 0 && <Notice tone="error" className="mb-4">{short} material{short > 1 ? 's are' : ' is'} short even after open purchase orders arrive.</Notice>}
-      <Card flush><div className="p-2"><MaterialTable data={data.data} loading={data.isLoading} showPlan={false} /></div></Card>
+      {isPhone ? <MaterialTable data={data.data} loading={data.isLoading} showPlan={false} />
+        : <Card flush><div className="p-2"><MaterialTable data={data.data} loading={data.isLoading} showPlan={false} /></div></Card>}
     </div>
   )
 }

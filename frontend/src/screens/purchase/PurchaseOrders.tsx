@@ -10,13 +10,16 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Item, Party, PurchaseCalc, PurchaseOrder, PurchaseOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { AddLineButton, Sheet, SheetTotal, useLineSheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
   Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
-import { LINE_TYPES, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+import { LINE_TYPES, PhoneFilters, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting approval' },
@@ -36,7 +39,10 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
   const [page, setPage] = useState(1)
   const [uploading, setUploading] = useState(false)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<PurchaseOrder>('/purchase/orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/purchase/orders', debounced, status, from, to, page],
     queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
     placeholderData: keepPreviousData,
@@ -50,10 +56,23 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
         icon={approval ? RiCheckDoubleLine : RiShoppingBag3Line}
         description={approval ? 'Orders waiting for authorisation. Open one to check and authorise it.' : 'Orders to suppliers with GST, approval and revisions.'}
       >
-        {!approval && can('purchase.add_purchaseorder') && <Button icon={RiFileExcel2Line} onClick={() => setUploading(true)}>Upload Excel (multi)</Button>}
+        {!approval && !isPhone && can('purchase.add_purchaseorder') && <Button icon={RiFileExcel2Line} onClick={() => setUploading(true)}>Upload Excel (multi)</Button>}
         {!approval && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/orders/new">New order</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <PhoneFilters search={search} onSearch={setSearch} placeholder="Order no., supplier, quotation"
+            from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+          <CardList list={cards} noun="orders" getKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/orders/${r.id}`)}
+            empty={approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}
+            render={(r) => (
+              <ListCard title={r.number} right={`₹${money(r.grand_total)}`} subtitle={r.party_name}
+                meta={`${date(r.date)} · ${r.po_type_display}${r.revision_no ? ` · rev. ${r.revision_no}` : ''}`}
+                status={<StatusBadge status={r.status} label={r.status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Order no., supplier, quotation" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -84,6 +103,7 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="orders" />}
       </Card>
+      )}
       {uploading && <MultiUpload onClose={() => setUploading(false)} />}
     </div>
   )
@@ -164,6 +184,7 @@ export function PurchaseOrderEditor() {
   const [dialog, setDialog] = useState<'cancel' | 'close' | null>(null)
   const [fileError, setFileError] = useState<unknown>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const isPhone = useIsPhone()
 
   const order = useQuery({ queryKey: ['/purchase/orders', id], queryFn: () => api<PurchaseOrder>(`/purchase/orders/${id}/`), enabled: !isNew })
   const series = useSeries('PO')
@@ -267,7 +288,7 @@ export function PurchaseOrderEditor() {
         badge={!isNew ? <StatusBadge status={status} label={o?.status_display} /> : undefined}>
         <ButtonLink icon={RiArrowLeftLine} to="/purchase/orders">List</ButtonLink>
         {!isNew && <ShareMenu pdf={`/purchase/orders/${id}/pdf/`} fileName={`Purchase order ${o?.number || id}`} onError={setFileError} />}
-        {editable && <Button icon={RiFileExcel2Line} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>Upload Excel</Button>}
+        {editable && !isPhone && <Button icon={RiFileExcel2Line} onClick={() => fileInput.current?.click()} disabled={upload.isPending}>Upload Excel</Button>}
         {(status === 'A' || status === 'C') && can('purchase.change_purchaseorder') && <Button icon={RiEditLine} onClick={() => action.mutate({ verb: 'amend' })} disabled={action.isPending}>Amend</Button>}
         {status === 'A' && can('purchase.cancel_purchaseorder') && <Button icon={RiCloseCircleLine} onClick={() => setDialog('close')}>Close short</Button>}
         {!isNew && (status === 'D' || status === 'A') && can('purchase.cancel_purchaseorder') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setDialog('cancel')}>Cancel order</Button>}
@@ -314,6 +335,12 @@ export function PurchaseOrderEditor() {
 
         <Card title="Items" icon={RiFileList3Line} bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <PoPhoneLines lines={form.lines} computed={computed} editable={editable} showReceived={!isNew}
+              setLine={setLine} pickItem={(i, iid, rec) => void pickItem(i, iid, rec)}
+              removeLine={(i) => setForm((f) => ({ ...f, lines: f.lines.filter((_, j) => j !== i) }))}
+              addLine={() => { setForm((f) => ({ ...f, lines: [...f.lines, blankLine()] })); return form.lines.length }} />
+          ) : (<>
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th className="min-w-[230px]">Item</Th><Th>Type</Th><Th align="right">Qty</Th><Th>Unit</Th><Th align="right">Conv. qty</Th>
@@ -359,6 +386,7 @@ export function PurchaseOrderEditor() {
             )}
           </Table>
           {editable && <Button size="xsmall" tone="soft" icon={RiAddLine} className="mt-3" onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add line</Button>}
+          </>)}
         </Card>
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -385,6 +413,99 @@ export function PurchaseOrderEditor() {
         <ReasonDialog title={dialog === 'cancel' ? 'Cancel this order?' : 'Close this order short?'} busy={action.isPending} onClose={() => setDialog(null)}
           onSubmit={(reason) => action.mutate({ verb: dialog, body: { reason } })} />
       )}
+    </div>
+  )
+}
+
+type LineCalc = Partial<Pick<PurchaseOrderLine, 'hsn_code' | 'gst_rate' | 'taxable_value' | 'cgst_amount' | 'sgst_amount' | 'igst_amount' | 'cess_amount'>> | undefined
+
+/** Order lines on a phone: a card per item; a tap opens the line in a sheet. Lines with goods already received keep their item. */
+function PoPhoneLines({ lines, computed, editable, showReceived, setLine, pickItem, removeLine, addLine }: {
+  lines: PurchaseOrderLine[]; computed?: LineCalc[]; editable: boolean; showReceived: boolean
+  setLine: (i: number, patch: Partial<PurchaseOrderLine>) => void; pickItem: (i: number, id: number | null, rec: Item | null) => void
+  removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.item, removeLine)
+  const at = open?.i ?? -1
+  const l = at >= 0 ? lines[at] : undefined
+  const c = l ? (computed?.[at] ?? l) : undefined
+  const locked = Number(l?.received_qty ?? 0) > 0
+  const taxable = lines.reduce((s, x, i) => s + Number((computed?.[i] ?? x).taxable_value ?? 0), 0)
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="No items yet."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x, i }) => {
+          const xc = computed?.[i] ?? x
+          return (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{x.item_code || (x.item ? '' : 'Pick an item')}</span>
+                {xc.taxable_value != null && <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(xc.taxable_value)}</span>}
+              </span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{x.item ? (x.description || x.item_name) : 'Tap to choose the item'}</span>
+              {x.item && (
+                <CardFigures items={[
+                  ['Qty', `${qty(x.qty)} ${x.uom ?? ''}`],
+                  ['Rate', x.line_type === 'F' ? 'Free' : `₹${money(x.rate)}`],
+                  showReceived ? ['Received', qty(x.received_qty)] : ['ETA', x.eta ? date(x.eta) : '–'],
+                ]} />
+              )}
+            </span>
+          )
+        }} />
+      {lines.some((x) => x.item) && computed && <SheetTotal label="Taxable value" value={`₹${money(taxable)}`} />}
+      {editable && <AddLineButton onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+
+      <Sheet open={Boolean(l)} onClose={close} icon={RiFileList3Line} title={l ? (open?.isNew ? 'New line' : `Line ${at + 1}`) : ''}
+        footer={l && (
+          <>
+            {!locked && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(at); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && c && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item" hint={locked ? 'Goods have come in against this line, so the item stays.' : undefined}>
+              <Lookup<Item> endpoint="/masters/items/" params={{ is_active: 'true' }} value={l.item} size="medium" disabled={locked}
+                display={(r) => `${r.code} - ${r.name}`} onChange={(iid, rec) => pickItem(at, iid, rec)} aria-label="Item" />
+            </Field>
+            <Field label="Type">
+              <Select value={l.line_type} options={LINE_TYPES} onChange={(v) => setLine(at, { line_type: v as PurchaseOrderLine['line_type'] })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={l.uom ? `Quantity (${l.uom})` : 'Quantity'}>
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.qty} onChange={(v) => setLine(at, { qty: v })} />
+              </Field>
+              <Field label="Converted qty">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.conv_qty} onChange={(v) => setLine(at, { conv_qty: v })} />
+              </Field>
+              <Field label="Rate (₹)">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" disabled={l.line_type === 'F'}
+                  value={l.line_type === 'F' ? '0' : l.rate} onChange={(v) => setLine(at, { rate: v })} />
+              </Field>
+              <Field label="Discount %">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.discount_pct} onChange={(v) => setLine(at, { discount_pct: v })} />
+              </Field>
+              <Field label="Delivery days">
+                <TextInput size="medium" align="right" type="number" inputMode="numeric" placeholder="0" value={l.delivery_days || ''} onChange={(v) => setLine(at, { delivery_days: Number(v) || 0 })} />
+              </Field>
+              <Field label="Expected arrival">
+                <TextInput size="medium" type="date" value={l.eta} onChange={(v) => setLine(at, { eta: v || null })} />
+              </Field>
+            </div>
+            <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-2xl bg-bg-white-0 p-4 text-paragraph-md ring-1 ring-inset ring-stroke-soft-200">
+              <dt className="text-text-sub-600">HSN · GST</dt>
+              <dd className="m-0 text-right tabular-nums">{c.hsn_code ? `${c.hsn_code}${c.gst_rate != null ? ` · ${Number(c.gst_rate)}%` : ''}` : '–'}</dd>
+              <dt className="text-text-sub-600">GST amount</dt>
+              <dd className="m-0 text-right tabular-nums">{c.taxable_value != null ? `₹${money(sumTax(c))}` : '–'}</dd>
+              <dt className="text-label-md text-text-strong-950">Taxable value</dt>
+              <dd className="m-0 text-right text-label-md tabular-nums text-text-strong-950">{c.taxable_value != null ? `₹${money(c.taxable_value)}` : '–'}</dd>
+            </dl>
+            {showReceived && Number(l.received_qty ?? 0) > 0 && <p className="m-0 text-paragraph-md text-text-sub-600">Received so far: {qty(l.received_qty)} {l.uom}</p>}
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

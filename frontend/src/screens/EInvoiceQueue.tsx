@@ -2,6 +2,8 @@ import { NewEinvoiceMenu } from './EInvoiceNew'
 import { ShareMenu } from '../components/ShareMenu'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
 import { QrBox } from '../components/QrBox'
+import { CardList, Cards, ListCard, useLoadMore } from '../components/CardList'
+import { useIsPhone } from '../platform/screen'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RiArrowLeftLine, RiArrowRightLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiCodeSSlashLine,
@@ -52,11 +54,14 @@ export function EInvoiceQueue() {
   const [status, setStatus] = useParamState('status')
   // From the dashboard's "e-way bills end today" row: the bills whose e-way bill (made with the e-invoice) ends today.
   const [endsToday, setEndsToday] = useParamState('ends_today')
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<EInvoiceRow>('/gst/einvoices/', { search: debounced, status, ends_today: endsToday }, isPhone)
   const list = useQuery({
     queryKey: ['/gst/einvoices', debounced, status, endsToday],
     queryFn: () => api<Page<EInvoiceRow>>(`/gst/einvoices/${qs({ search: debounced, status, ends_today: endsToday })}`),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
+    enabled: !isPhone,
   })
   const useCount = (s: string) => useQuery({
     queryKey: ['/gst/einvoices', 'count', s],
@@ -179,6 +184,23 @@ export function EInvoiceQueue() {
           <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
         </Notice>
       )}
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="Invoice, party, IRN, e-way bill" aria-label="Search" value={search} onChange={setSearch} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All statuses" onChange={setStatus}
+              options={tiles.map((t) => ({ value: t.key, label: t.label }))} />
+          </div>
+          <CardList list={cards} noun="e-invoices" getKey={(r) => r.id} empty="No e-invoices here."
+            onOpen={(r) => navigate(`/gst/einvoices/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.document_number} right={`₹${money(r.amount)}`} subtitle={r.party_name}
+                meta={r.status === 'FAILED' && r.error ? <span className="text-error-base">{r.error}</span>
+                  : <>{date(r.document_date)}{r.ewb_no ? ` · EWB ${r.ewb_no}` : ''}</>}
+                status={<EinvChip r={r} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="Invoice, party, IRN, e-way bill" aria-label="Search" value={search} onChange={setSearch} />
@@ -201,6 +223,7 @@ export function EInvoiceQueue() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -247,6 +270,7 @@ export function EInvoiceDetail() {
   const { can } = useSession()
   const [err, setErr] = useState<unknown>(null)
   const [qrCopied, setQrCopied] = useState(false)
+  const isPhone = useIsPhone()
   const q = useQuery({ queryKey: ['/gst/einvoices', id], queryFn: () => api<EInvoiceRow>(`/gst/einvoices/${id}/`) })
   const [cancelling, setCancelling] = useState(false)
   const cancel = useMutation({
@@ -302,7 +326,7 @@ export function EInvoiceDetail() {
           {made || cancelled ? (
             <div className="flex flex-wrap items-start gap-6 px-5 py-5">
               <QrBox path={`/gst/einvoices/${r.id}/qr/`} alt="Signed QR code" />
-              <div className="flex min-w-0 flex-1 flex-col gap-4">
+              <div className="flex min-w-0 flex-1 basis-64 flex-col gap-4">
                 <div>
                   <div className="text-paragraph-xs text-text-sub-600">IRN</div>
                   <div className="flex items-start gap-1">
@@ -311,7 +335,7 @@ export function EInvoiceDetail() {
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-4">
-                  {tile('Ack no.', <span className="font-mono">{r.ack_no}</span>)}
+                  {tile('Ack no.', <span className="break-all font-mono">{r.ack_no}</span>)}
                   {tile('Ack date', dateTime(r.ack_date))}
                   {tile('Amount', `₹ ${money(r.amount)}`)}
                   {cancelled
@@ -399,6 +423,13 @@ export function EInvoiceDetail() {
         {/* Items and values */}
         <Card title={`Items · ${items.length}`} icon={RiFileTextLine} flush>
           <div className="p-2">
+            {isPhone ? (
+              <Cards items={items.map((it, i) => ({ it, i }))} getKey={({ i }) => i} empty="No items in the request." render={({ it }) => (
+                <ListCard title={it.PrdDesc} right={`₹${money(it.TotItemVal)}`}
+                  subtitle={`${qty(it.Qty)} ${it.Unit ?? ''} × ₹${money(it.UnitPrice)} · GST ${it.GstRt ?? 0}%`}
+                  meta={`HSN ${it.HsnCd ?? '—'} · taxable ₹${money(it.AssAmt)}`} />
+              )} />
+            ) : (
             <Table>
               <thead><tr><Th>#</Th><Th>Item</Th><Th>HSN</Th><Th align="right">Qty</Th><Th align="right">Rate (₹)</Th><Th align="right">Taxable (₹)</Th><Th align="right">GST (₹)</Th><Th align="right">Total (₹)</Th></tr></thead>
               <tbody>
@@ -417,6 +448,7 @@ export function EInvoiceDetail() {
                 {items.length === 0 && <EmptyRow colSpan={8} icon={RiFileTextLine}>No items in the request.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </div>
           <div className="flex flex-wrap justify-end gap-x-8 gap-y-2 border-t border-stroke-soft-200 px-5 py-4 text-paragraph-sm">
             {tile('Taxable', `₹ ${money(v.AssVal)}`)}

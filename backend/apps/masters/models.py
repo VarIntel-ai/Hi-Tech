@@ -194,6 +194,8 @@ class Item(CompanyModel):
         help_text="The home screen warns when total stock falls below this quantity; 0 = no warning",
     )
     needs_inspection = models.BooleanField(default=False, help_text="Production or purchase receipts of this item wait in the QC store until inspected")
+    plating_type = models.CharField(max_length=60, blank=True, help_text="Finish printed on the PDI sheet, e.g. Zinc alkaline")
+    colour = models.CharField(max_length=40, blank=True, help_text="Colour of the finish on the PDI sheet, e.g. Yellow passivation")
     is_active = models.BooleanField(default=True)
 
     class Meta:

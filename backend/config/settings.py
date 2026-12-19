@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 
+from corsheaders.defaults import default_headers as default_cors_headers
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -153,6 +155,9 @@ REST_FRAMEWORK = {
 
 # A sign-in lasts this many hours (0 = never expires).
 AUTH_TOKEN_HOURS = int(env("AUTH_TOKEN_HOURS", "12"))
+# The phone app stays signed in longer than the website: 30 days. The phone itself is locked by its owner, and
+# a password change or a switched-off user still ends the app's sign-in at once.
+APP_AUTH_TOKEN_HOURS = int(env("APP_AUTH_TOKEN_HOURS", str(30 * 24)))
 
 # Behind HTTPS (set SECURE_HTTPS=1 on the server once the site has a certificate).
 if env_bool("SECURE_HTTPS", False):
@@ -162,7 +167,17 @@ if env_bool("SECURE_HTTPS", False):
     SECURE_HSTS_SECONDS = 31536000
     SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", False)
 
-CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
+# The Android app (Capacitor) loads its screens from https://localhost on the phone and calls this server from there.
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,https://localhost,capacitor://localhost")
+# The app sends the chosen company in X-Company; browsers only let it through when the server allows that header.
+CORS_ALLOW_HEADERS = (*default_cors_headers, "x-company")
+# Lets the app read a PDF's file name when it downloads one.
+CORS_EXPOSE_HEADERS = ["Content-Disposition"]
+
+# Android app versions (see GET /api/app/version/). An app older than APP_MIN_VERSION is asked to update
+# before it can be used; one older than APP_LATEST_VERSION only gets a gentle note.
+APP_MIN_VERSION = env("APP_MIN_VERSION", "1.0.0")
+APP_LATEST_VERSION = env("APP_LATEST_VERSION", "1.0.0")
 
 # Email: console in development; set EMAIL_BACKEND/EMAIL_HOST etc. for real delivery.
 EMAIL_BACKEND = env("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")

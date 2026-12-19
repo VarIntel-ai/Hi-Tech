@@ -21,6 +21,9 @@ import {
 } from '../components/ui'
 import { date, dateTime, fromNow, money, stillOpen } from '../format'
 import { CancelDialog, MODES, VehicleDialog } from './EwayBill'
+import { CardList, Cards, ListCard, useLoadMore } from '../components/CardList'
+import { AddLineButton, Sheet, useLineSheet } from '../components/Sheet'
+import { useIsPhone } from '../platform/screen'
 
 const SUB_TYPES = [
   [1, 'Supply'], [2, 'Import'], [3, 'Export'], [4, 'Job work'], [5, 'For own use'], [6, 'Job work returns'], [7, 'Sales return'],
@@ -91,6 +94,7 @@ function EwbChip({ d }: { d: Pick<EwayBillDoc, 'status' | 'valid_until'> }) {
 }
 
 function EwbSummary({ d, stateName, justMade, onAddVehicle, actions }: { d: EwayBillDoc; stateName: (id: number | null) => string; justMade?: boolean; onAddVehicle?: () => void; actions?: ReactNode }) {
+  const isPhone = useIsPhone()
   const { can } = useSession()
   const [copied, setCopied] = useState(false)
   const live = d.status === 'GENERATED'
@@ -203,6 +207,12 @@ function EwbSummary({ d, stateName, justMade, onAddVehicle, actions }: { d: Eway
       </div>
 
       <Card title="Goods" icon={RiShoppingCart2Line} bodyClassName="p-3" description={d.remarks || undefined}>
+        {isPhone ? (
+          <Cards items={d.lines} getKey={(l) => `${l.product_name}-${l.hsn_code}-${l.taxable_value}`} render={(l) => (
+            <ListCard title={l.product_name} right={`₹${money(l.taxable_value)}`} subtitle={l.product_desc || undefined}
+              meta={`HSN ${l.hsn_code} · ${n(l.qty)} ${l.unit} · ${n(l.igst_rate) ? `IGST ${n(l.igst_rate)}%` : `GST ${n(l.cgst_rate) + n(l.sgst_rate)}%`}`} />
+          )} />
+        ) : (
         <Table dense>
           <thead><tr>
             <Th>Product</Th><Th>HSN</Th><Th align="right">Qty</Th><Th align="right">{jobWork ? "Value of parts" : 'Taxable value'}</Th><Th align="right">GST %</Th>
@@ -219,6 +229,7 @@ function EwbSummary({ d, stateName, justMade, onAddVehicle, actions }: { d: Eway
             ))}
           </tbody>
         </Table>
+        )}
         <div className="ml-auto mt-3 w-full max-w-sm px-2">
           <Facts className="[&_dd]:text-right [&_dd]:tabular-nums" items={[
             [jobWork ? "Customer's parts" : 'Taxable value', money(d.total_value)],
@@ -270,10 +281,13 @@ export function EwayBillList() {
   // From the dashboard's "e-way bills end today" row.
   const [endsToday, setEndsToday] = useParamState('ends_today')
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<EwayBillDoc>('/gst/eway-bills/', { search: debounced, status, ends_today: endsToday }, isPhone)
   const list = useQuery({
     queryKey: ['/gst/eway-bills', debounced, status, endsToday],
     queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`),
     placeholderData: keepPreviousData,
+    enabled: !isPhone,
   })
   // E-way bills made with the e-invoice are listed in the e-invoice queue; say so when some of those end today too.
   const withEinvoice = useQuery({
@@ -389,6 +403,26 @@ export function EwayBillList() {
           <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
         </Notice>
       )}
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="E-way bill, document, party, vehicle" aria-label="Search" value={search} onChange={setSearch} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus}
+              options={[{ value: 'DRAFT', label: 'Draft' }, { value: 'GENERATED', label: 'Generated' }, { value: 'CANCELLED', label: 'Cancelled' }]} />
+          </div>
+          <CardList list={cards} noun="e-way bills" getKey={(r) => r.id} empty="No e-way bills here."
+            onOpen={(r) => navigate(`/gst/eway-bills/${r.id}`)}
+            render={(r) => (
+              <ListCard
+                title={r.ewb_no ? <span className="font-mono">{r.ewb_no}</span> : <span className="font-normal text-text-sub-600">Not generated</span>}
+                right={`₹${money(r.total_inv_value)}`}
+                subtitle={<>{r.doc_no} · {r.to_name}</>}
+                meta={<>{r.vehicle_no || date(r.doc_date)}{r.status === 'GENERATED' && r.valid_until ? ` · ends ${fromNow(r.valid_until)}` : ''}</>}
+                status={<EwbChip d={r} />}
+              />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="E-way bill, document, party, vehicle" aria-label="Search" value={search} onChange={setSearch} />
@@ -411,6 +445,7 @@ export function EwayBillList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -437,6 +472,7 @@ export function EwayBillEditor() {
   const [notice, setNotice] = useState('')
   const [justMade, setJustMade] = useState(false)
   const [printError, setPrintError] = useState<unknown>(null)
+  const isPhone = useIsPhone()
 
   const doc = useQuery({ queryKey: ['/gst/eway-bills', id], queryFn: () => api<EwayBillDoc>(`/gst/eway-bills/${id}/`), enabled: !isNew })
   const invoiceId = params.get('invoice')
@@ -611,8 +647,15 @@ export function EwayBillEditor() {
 
         <PortalSection n={3} title="Item details" bodyClassName="p-0"
           note={form.invoice && form.remarks ? form.remarks : 'At least one line must be goods (HSN not starting 99)'}
-          actions={editable ? <Button size="xsmall" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add item</Button> : undefined}>
+          actions={editable && !isPhone ? <Button size="xsmall" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add item</Button> : undefined}>
           {fieldError(err, 'lines') && <p className="m-0 px-5 pt-3 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <div className="p-3">
+              <EwbPhoneLines lines={form.lines} editable={editable} setLine={setLine}
+                removeLine={(i) => set({ lines: form.lines.filter((_, j) => j !== i) })}
+                addLine={() => { set({ lines: [...form.lines, blankLine()] }); return form.lines.length }} />
+            </div>
+          ) : (
           <div className="p-3">
             <Table dense>
               <thead><tr>
@@ -640,6 +683,7 @@ export function EwayBillEditor() {
               </tbody>
             </Table>
           </div>
+          )}
           {/* The portal's totals strip under the items */}
           <div className="border-t border-stroke-soft-200 bg-bg-weak-50 px-5 py-4">
             <div className="mb-3 flex items-center justify-between gap-3">
@@ -703,6 +747,55 @@ export function EwayBillEditor() {
 }
 
 /** Stand-alone e-way bills of a posted invoice, with a button to make one (job work invoices). */
+/** E-way bill items on a phone: a card per item; a tap opens the item's fields in a sheet. */
+function EwbPhoneLines({ lines, editable, setLine, removeLine, addLine }: {
+  lines: EwayBillLine[]; editable: boolean; setLine: (i: number, patch: Partial<EwayBillLine>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.product_name && !lines[i]?.hsn_code, removeLine)
+  const l = open ? lines[open.i] : undefined
+  const ro = !editable
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ i }) => i} empty="No items yet. Add an item."
+        onOpen={({ i }) => setOpen({ i, isNew: false })}
+        render={({ x }) => (
+          <ListCard title={x.product_name || <span className="text-text-sub-600">Name the product</span>} right={`₹${money(x.taxable_value)}`}
+            subtitle={x.product_desc || undefined}
+            meta={[x.hsn_code ? `HSN ${x.hsn_code}` : 'No HSN', `${x.qty} ${x.unit}`,
+              n(x.igst_rate) ? `IGST ${n(x.igst_rate)}%` : n(x.cgst_rate) + n(x.sgst_rate) ? `GST ${n(x.cgst_rate) + n(x.sgst_rate)}%` : ''].filter(Boolean).join(' · ')}
+            status={!x.hsn_code ? <span className="text-label-sm text-error-base">HSN needed</span> : undefined} />
+        )} />
+      {editable && <AddLineButton label="Add item" onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiShoppingCart2Line} title={open?.isNew ? 'New item' : l?.product_name || `Item ${(open?.i ?? 0) + 1}`}
+        footer={l && (
+          <>
+            {editable && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(open!.i); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <fieldset disabled={ro} className="m-0 flex flex-col gap-4 border-0 p-0 pb-2">
+            <Field label="Product name"><TextInput size="medium" value={l.product_name} maxLength={100} onChange={(v) => setLine(open.i, { product_name: v })} /></Field>
+            <Field label="Description"><TextInput size="medium" value={l.product_desc} maxLength={100} onChange={(v) => setLine(open.i, { product_desc: v })} /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="HSN" required><TextInput size="medium" className="font-mono" inputMode="numeric" value={l.hsn_code} maxLength={8} hasError={!l.hsn_code}
+                onChange={(v) => setLine(open.i, { hsn_code: v.replace(/\D/g, '') })} /></Field>
+              <Field label="Taxable value (₹)" required><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.taxable_value} onChange={(v) => setLine(open.i, { taxable_value: v })} /></Field>
+              <Field label="Quantity"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.qty} onChange={(v) => setLine(open.i, { qty: v })} /></Field>
+              <Field label="Unit"><TextInput size="medium" value={l.unit} maxLength={3} onChange={(v) => setLine(open.i, { unit: v.toUpperCase() })} /></Field>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="CGST %"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.cgst_rate} onChange={(v) => setLine(open.i, { cgst_rate: v })} /></Field>
+              <Field label="SGST %"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.sgst_rate} onChange={(v) => setLine(open.i, { sgst_rate: v })} /></Field>
+              <Field label="IGST %"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.igst_rate} onChange={(v) => setLine(open.i, { igst_rate: v })} /></Field>
+            </div>
+          </fieldset>
+        )}
+      </Sheet>
+    </div>
+  )
+}
+
 export function InvoiceEwayBills({ invoiceId, liveElsewhere }: { invoiceId: number; liveElsewhere?: boolean }) {
   const { can } = useSession()
   const list = useQuery({

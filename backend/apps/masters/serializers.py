@@ -162,7 +162,7 @@ class ItemSerializer(CompanyScopedSerializer):
         model = Item
         fields = [
             "id", "code", "name", "item_type", "item_type_display", "uom", "uom_code", "hsn", "hsn_code",
-            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "is_active",
+            "drawing_no", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level", "needs_inspection", "plating_type", "colour", "is_active",
         ]
 
 

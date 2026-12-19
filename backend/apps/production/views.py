@@ -2,6 +2,7 @@ from decimal import Decimal, InvalidOperation
 
 import django_filters
 from django.core.exceptions import ValidationError
+from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import mixins, viewsets
@@ -300,9 +301,35 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
             accepted=_qty(request.data.get("accepted_qty"), "accepted_qty"), rejected=_qty(request.data.get("rejected_qty"), "rejected_qty"),
             hold=_qty(request.data.get("hold_qty"), "hold_qty"), reject_reason=reason, hold_reason=hold_reason,
             form_no=request.data.get("form_no") or "", remarks=request.data.get("remarks") or "",
-            readings=request.data.get("readings") or [], user=request.user, request=request,
+            readings=request.data.get("readings") or [], challan_no=str(request.data.get("challan_no") or ""),
+            plating_type=_text_or_none(request.data, "plating_type"), colour=_text_or_none(request.data, "colour"),
+            user=request.user, request=request,
         )
         return Response(self.get_serializer(insp).data, status=201)
+
+    @action(detail=True, methods=["post"], url_path="sheet-details")
+    def sheet_details(self, request, pk=None):
+        """Challan / invoice no., plating type and colour of the PDI sheet: often known only at dispatch, so editable later."""
+        require_perm(request, "production.add_inspection")
+        insp = self.get_object()
+        if insp.is_cancelled:
+            raise ValidationError("This inspection is cancelled.")
+        for field, size in (("challan_no", 60), ("plating_type", 60), ("colour", 40)):
+            if field in request.data:
+                setattr(insp, field, str(request.data.get(field) or "").strip()[:size])
+        insp.save(update_fields=["challan_no", "plating_type", "colour"])
+        return Response(self.get_serializer(insp).data)
+
+    @action(detail=True, url_path="pdf")
+    def pdf(self, request, pk=None):
+        """The PDI sheet (pre-despatch inspection report) of this inspection."""
+        from .pdf import render_pdi
+
+        insp = self.get_object()
+        response = HttpResponse(render_pdi(insp), content_type="application/pdf")
+        name = insp.production_line.item.code.replace("/", "-").replace('"', "")
+        response["Content-Disposition"] = f'inline; filename="PDI-{name}-{insp.date:%d-%m-%Y}.pdf"'
+        return response
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -338,6 +365,7 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
         plan = InspectionPlan.current(line.item)
         wo = line.wo_line.work_order
         return Response({
+            "plating_type": line.item.plating_type, "colour": line.item.colour, "challans": _open_challans(company, wo.party_id, line),
             "lot": {"production_line": line.pk, "entry": line.entry_id, "entry_number": line.entry.number, "date": line.entry.date,
                     "wo_number": wo.number, "lot_no": wo.lot_no, "party_name": wo.party.name if wo.party_id else "",
                     "item_code": line.item.code, "item_name": line.item.name, "uom": line.item.uom.code, "ok_qty": str(line.ok_qty),
@@ -348,6 +376,28 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
                 "parameters": [s.InspectionParameterSerializer(p).data for p in plan.parameters.all()],
             },
         })
+
+
+def _text_or_none(data, key):
+    """A text field the client may leave out (None: use the default) or send empty on purpose."""
+    return None if key not in data or data.get(key) is None else str(data.get(key))
+
+
+def _open_challans(company, party_id, line):
+    """The customer's job work challans still open for this part, to pick the PDI sheet's challan no. from."""
+    if not party_id:
+        return []
+    from apps.gate.services import pending_challans
+
+    items = {line.item_id, *line.bom.lines.filter(is_customer_supplied=True).values_list("component_id", flat=True)}
+    rows = [r for item in items for r in pending_challans(company, party=party_id, item=item)]
+    seen, out = set(), []
+    for r in sorted(rows, key=lambda r: r["receipt_date"], reverse=True):
+        no = r["challan_no"] or r["f57_no"]
+        if no and no not in seen:
+            seen.add(no)
+            out.append({"challan_no": no, "date": r["challan_date"] or r["receipt_date"], "balance": r["balance_qty"]})
+    return out[:8]
 
 
 # ---------------------------------------------------------------- reports

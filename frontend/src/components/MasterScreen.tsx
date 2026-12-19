@@ -5,8 +5,11 @@ import type { State } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
 import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
-import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
+import { RiAddLine, RiArrowLeftLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { MENU } from '../menu'
+import { BACK_EVENT } from '../platform/NativeBridge'
+import { useIsPhone } from '../platform/screen'
+import { CardList, Cards, ListCard, useLoadMore } from './CardList'
 import {
   Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
   TextInput, Th, Tr, useDebounced, useParamState,
@@ -52,6 +55,24 @@ export interface MasterConfig<T extends { id: number }> {
   extra?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void, error: unknown) => ReactNode
   paginated?: boolean
   filters?: Record<string, string>
+  /** How a record shows as a card on a phone. Without it the first column is the title, the second the line under it. */
+  card?: (row: T) => PhoneCard
+}
+
+export interface PhoneCard { title: ReactNode; subtitle?: ReactNode; right?: ReactNode; meta?: ReactNode; status?: ReactNode }
+
+const filled = (v: ReactNode) => v !== null && v !== undefined && v !== '' && v !== false
+
+/** A phone card from the table columns: first column, second column, the first right-aligned one, the rest labelled. */
+function cardFromColumns<T>(columns: Column<T>[], row: T): PhoneCard {
+  const right = columns.slice(2).find((c) => c.align === 'right')
+  const rest = columns.slice(2).filter((c) => c !== right).map((c) => [c.label, c.render(row)] as const).filter(([, v]) => filled(v))
+  return {
+    title: columns[0]?.render(row),
+    subtitle: columns[1]?.render(row),
+    right: right && filled(right.render(row)) ? <span className="text-paragraph-sm text-text-sub-600">{right.label} <b className="text-text-strong-950">{right.render(row)}</b></span> : undefined,
+    meta: rest.length ? rest.map(([label, v], i) => <Fragment key={label}>{i > 0 && ' · '}{label}: {v}</Fragment>) : undefined,
+  }
 }
 
 export function useStates() {
@@ -73,8 +94,12 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const searchRef = useRef<HTMLInputElement>(null)
   const debounced = useDebounced(search, 300)
   const paginated = config.paginated !== false
+  const isPhone = useIsPhone()
+  // On a phone a paged list loads 30 cards at a time as you scroll; short lists come whole.
+  const cards = useLoadMore<T>(config.endpoint, { search: debounced, ...config.filters }, isPhone && paginated)
 
   const list = useQuery({
+    enabled: !(isPhone && paginated),
     queryKey: [config.endpoint, 'list', debounced, page, config.filters],
     queryFn: async () => {
       const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, page: paginated ? page : undefined, ...config.filters })}`)
@@ -102,6 +127,15 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     },
   })
 
+  // On a phone the form fills the screen, so the phone's Back closes it (as it closes the slide-in menu).
+  const formOpen = isPhone && editing !== null
+  useEffect(() => {
+    if (!formOpen) return
+    const onBack = (e: Event) => { e.preventDefault(); setEditing(null) }
+    window.addEventListener(BACK_EVENT, onBack)
+    return () => window.removeEventListener(BACK_EVENT, onBack)
+  }, [formOpen])
+
   const screenActive = useScreenActive()
   const screenActiveRef = useRef(screenActive)
   screenActiveRef.current = screenActive
@@ -124,6 +158,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     save.reset()
     remove.reset()
     setEditing(row ? { ...(row as Record<string, any>) } : { ...config.blank })
+    if (isPhone) window.scrollTo(0, 0)
   }
 
   function move(step: number) {
@@ -134,6 +169,111 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   }
 
   const icon = MENU.flatMap((g) => g.items).find((i) => i.code === config.code)?.icon
+  const cardOf = (r: T) => {
+    const c = config.card ? config.card(r) : cardFromColumns(config.columns, r)
+    return <ListCard title={c.title} subtitle={c.subtitle} right={c.right} meta={c.meta} status={c.status} />
+  }
+
+  const formCard = editing && (
+          <form
+            className="xl:sticky xl:top-8"
+            onSubmit={(e) => {
+              e.preventDefault()
+              save.mutate(editing)
+            }}
+          >
+            <Card
+              title={editing.id ? (isPhone ? 'Edit' : 'Edit record') : `New ${config.title.toLowerCase().replace(/s$/, '')}`}
+              actions={
+                <>
+                  {editing.id && (
+                    <>
+                      <IconButton icon={RiArrowLeftSLine} label="Previous record" onClick={() => move(-1)} />
+                      <IconButton icon={RiArrowRightSLine} label="Next record" onClick={() => move(1)} />
+                    </>
+                  )}
+                  <IconButton icon={RiCloseLine} label="Close" onClick={() => setEditing(null)} />
+                </>
+              }
+              bodyClassName="xl:max-h-[calc(100vh-180px)] xl:overflow-y-auto"
+            >
+              <ErrorBanner error={save.error ?? remove.error} />
+              {save.isSuccess && !save.isPending && <Notice tone="success">Saved.</Notice>}
+              <fieldset disabled={editing.id ? !canChange : !canAdd} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 sm:grid-cols-2">
+                {config.fields.map((f, i) => (
+                  <Fragment key={f.name}>
+                    {f.section && (
+                      <h3 className={cn('col-span-full m-0 text-label-xs uppercase tracking-wide text-text-soft-400', i > 0 && 'mt-3 border-t border-stroke-soft-200 pt-5')}>{f.section}</h3>
+                    )}
+                    <FieldControl
+                      def={f}
+                      value={editing[f.name]}
+                      record={editing}
+                      error={f.type === 'address' ? [fieldError(save.error, 'address1'), fieldError(save.error, 'address2')].filter(Boolean).join(' ') || undefined : fieldError(save.error, f.name)}
+                      onChange={(v) => setEditing((prev) => ({ ...prev!, [f.name]: v, ...(f.derive ? f.derive(v, prev!, states.data ?? []) : {}) }))}
+                      onRecord={(patch) => setEditing((prev) => ({ ...prev!, ...patch }))}
+                    />
+                  </Fragment>
+                ))}
+              </fieldset>
+              {config.extra?.(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })), save.error)}
+              <div className={cn('mt-6 flex flex-wrap gap-3 border-t border-stroke-soft-200 pt-5',
+                isPhone && 'sticky bottom-0 z-10 -mx-5 rounded-b-2xl bg-bg-white-0 px-5 pb-4')}>
+                {(editing.id ? canChange : canAdd) && (
+                  <Button tone="primary" type="submit" disabled={save.isPending}>
+                    {save.isPending ? 'Saving…' : 'Save'}
+                  </Button>
+                )}
+                <Button onClick={() => setEditing(null)}>{isPhone ? 'Back' : 'Cancel'}</Button>
+                {editing.id && canDelete && (
+                  <Button
+                    tone="danger"
+                    icon={RiDeleteBinLine}
+                    className="ml-auto"
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      if (window.confirm('Delete this record? This cannot be undone.')) remove.mutate(editing.id)
+                    }}
+                  >
+                    Delete
+                  </Button>
+                )}
+              </div>
+            </Card>
+          </form>
+  )
+
+  // Phone, a record open: only its form, with a way back to the list.
+  if (isPhone && editing) {
+    return (
+      <div>
+        <button type="button" onClick={() => setEditing(null)}
+          className="mb-3 flex min-h-11 items-center gap-1.5 text-label-md text-text-sub-600 active:text-primary-base">
+          <RiArrowLeftLine className="size-5" aria-hidden /> {config.title}
+        </button>
+        {formCard}
+      </div>
+    )
+  }
+
+  // Phone, the list: one card per record.
+  if (isPhone) {
+    return (
+      <div>
+        <PageHeader title={config.title} code={config.code} icon={icon}>
+          {canAdd && <Button tone="primary" icon={RiAddLine} onClick={() => open(null)}>Add</Button>}
+        </PageHeader>
+        <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Find" aria-label="Find" value={search}
+          onChange={(v) => { setSearch(v); setPage(1) }} />
+        <ErrorBanner error={list.error} />
+        {paginated ? (
+          <CardList list={cards} getKey={(r) => r.id} onOpen={open} render={cardOf} noun="records" />
+        ) : (
+          <Cards items={rows} getKey={(r) => r.id} onOpen={open} render={cardOf} empty={list.isLoading ? 'Loading…' : 'Nothing found.'} />
+        )}
+      </div>
+    )
+  }
 
   return (
     <div>
@@ -186,73 +326,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
             <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} />
           )}
         </Card>
-        {editing && (
-          <form
-            className="xl:sticky xl:top-8"
-            onSubmit={(e) => {
-              e.preventDefault()
-              save.mutate(editing)
-            }}
-          >
-            <Card
-              title={editing.id ? 'Edit record' : `New ${config.title.toLowerCase().replace(/s$/, '')}`}
-              actions={
-                <>
-                  {editing.id && (
-                    <>
-                      <IconButton icon={RiArrowLeftSLine} label="Previous record" onClick={() => move(-1)} />
-                      <IconButton icon={RiArrowRightSLine} label="Next record" onClick={() => move(1)} />
-                    </>
-                  )}
-                  <IconButton icon={RiCloseLine} label="Close" onClick={() => setEditing(null)} />
-                </>
-              }
-              bodyClassName="xl:max-h-[calc(100vh-180px)] xl:overflow-y-auto"
-            >
-              <ErrorBanner error={save.error ?? remove.error} />
-              {save.isSuccess && !save.isPending && <Notice tone="success">Saved.</Notice>}
-              <fieldset disabled={editing.id ? !canChange : !canAdd} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 sm:grid-cols-2">
-                {config.fields.map((f, i) => (
-                  <Fragment key={f.name}>
-                    {f.section && (
-                      <h3 className={cn('col-span-full m-0 text-label-xs uppercase tracking-wide text-text-soft-400', i > 0 && 'mt-3 border-t border-stroke-soft-200 pt-5')}>{f.section}</h3>
-                    )}
-                    <FieldControl
-                      def={f}
-                      value={editing[f.name]}
-                      record={editing}
-                      error={f.type === 'address' ? [fieldError(save.error, 'address1'), fieldError(save.error, 'address2')].filter(Boolean).join(' ') || undefined : fieldError(save.error, f.name)}
-                      onChange={(v) => setEditing((prev) => ({ ...prev!, [f.name]: v, ...(f.derive ? f.derive(v, prev!, states.data ?? []) : {}) }))}
-                      onRecord={(patch) => setEditing((prev) => ({ ...prev!, ...patch }))}
-                    />
-                  </Fragment>
-                ))}
-              </fieldset>
-              {config.extra?.(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })), save.error)}
-              <div className="mt-6 flex flex-wrap gap-3 border-t border-stroke-soft-200 pt-5">
-                {(editing.id ? canChange : canAdd) && (
-                  <Button tone="primary" type="submit" disabled={save.isPending}>
-                    {save.isPending ? 'Saving…' : 'Save'}
-                  </Button>
-                )}
-                <Button onClick={() => setEditing(null)}>Cancel</Button>
-                {editing.id && canDelete && (
-                  <Button
-                    tone="danger"
-                    icon={RiDeleteBinLine}
-                    className="ml-auto"
-                    disabled={remove.isPending}
-                    onClick={() => {
-                      if (window.confirm('Delete this record? This cannot be undone.')) remove.mutate(editing.id)
-                    }}
-                  >
-                    Delete
-                  </Button>
-                )}
-              </div>
-            </Card>
-          </form>
-        )}
+        {formCard}
       </div>
     </div>
   )
@@ -265,6 +339,14 @@ interface ControlProps {
   error?: string
   onChange: (value: unknown) => void
   onRecord: (patch: Record<string, unknown>) => void
+}
+
+/** The right phone keyboard for a text field, from its name: digits for a PIN code, the dial pad for a phone number. */
+function phoneKeyboard(name: string): { inputMode?: 'numeric' | 'tel' | 'email'; type?: string; autoComplete?: string } {
+  if (/pincode|pin_code/.test(name)) return { inputMode: 'numeric', autoComplete: 'postal-code' }
+  if (/phone|mobile/.test(name)) return { type: 'tel', inputMode: 'tel', autoComplete: 'tel' }
+  if (/email/.test(name)) return { type: 'email', inputMode: 'email', autoComplete: 'email' }
+  return {}
 }
 
 export function FieldControl({ def, value, record, error, onChange, onRecord }: ControlProps) {
@@ -318,7 +400,7 @@ export function FieldControl({ def, value, record, error, onChange, onRecord }: 
       control = <TextInput type="date" value={value} onChange={(v) => onChange(v || null)} disabled={disabled} />
       break
     default:
-      control = <TextInput value={value} onChange={onChange} disabled={disabled} maxLength={def.maxLength} />
+      control = <TextInput value={value} onChange={onChange} disabled={disabled} maxLength={def.maxLength} {...phoneKeyboard(def.name)} />
   }
   return (
     <Field label={def.label} error={error} wide={def.wide || def.type === 'textarea'} hint={def.hint}>

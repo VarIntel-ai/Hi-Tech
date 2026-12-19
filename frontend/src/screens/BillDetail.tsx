@@ -18,6 +18,8 @@ import * as Tooltip from '../alignui/tooltip'
 import { Button, Card, cn, Facts, Modal, Notice, Table, Td, Th, Tr } from '../components/ui'
 import { date, dateTime, fromNow, money, qty } from '../format'
 import { Totals } from './InvoiceEditor'
+import { CardFigures, Cards } from '../components/CardList'
+import { useIsPhone } from '../platform/screen'
 
 type StepState = 'done' | 'waiting' | 'none'
 
@@ -25,6 +27,7 @@ export function BillDetail({ invoice, onShowForm, onOpened }: { invoice: SalesIn
   const { can } = useSession()
   const [copied, setCopied] = useState(false)
   const [editing, setEditing] = useState(false)
+  const isPhone = useIsPhone()
   const posted = invoice.status === 'P'
   const ewbs = invoice.ewb_numbers ?? []
   const einv = invoice.einvoice
@@ -143,6 +146,24 @@ export function BillDetail({ invoice, onShowForm, onOpened }: { invoice: SalesIn
       </div>
 
       <Card title={`Items · ${invoice.lines.length}`} icon={RiShoppingCart2Line} bodyClassName="p-2">
+        {isPhone ? (
+          <Cards items={invoice.lines} getKey={(l) => l.id ?? `${l.line_no}`} render={(l) => (
+            <span className="flex min-w-0 flex-col gap-1 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{l.description || l.item_code}</span>
+                <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹ {money(l.line_total ?? 0)}</span>
+              </span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">
+                {l.item_code}{l.customer_item_code ? ` · Part ${l.customer_item_code}` : ''}{l.hsn_code ? ` · HSN ${l.hsn_code}` : ''}
+              </span>
+              <CardFigures items={[
+                ['Qty', `${qty(l.qty)} ${l.uqc ?? ''}`],
+                ['Rate', money(l.rate)],
+                [`GST ${Number(l.gst_rate ?? 0)}%`, money(Number(l.cgst_amount ?? 0) + Number(l.sgst_amount ?? 0) + Number(l.igst_amount ?? 0))],
+              ]} />
+            </span>
+          )} />
+        ) : (
         <Table>
           <thead><tr><Th>#</Th><Th>Item</Th><Th>HSN</Th><Th align="right">Qty</Th><Th align="right">Rate (₹)</Th><Th align="right">Taxable (₹)</Th><Th align="right">GST (₹)</Th><Th align="right">Total (₹)</Th></tr></thead>
           <tbody>
@@ -161,6 +182,7 @@ export function BillDetail({ invoice, onShowForm, onOpened }: { invoice: SalesIn
             ))}
           </tbody>
         </Table>
+        )}
       </Card>
 
       <div className="grid items-stretch gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">

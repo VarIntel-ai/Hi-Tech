@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The ERP's light background and blue (frontend/src/index.css, favicon.svg). -->
+    <color name="splash_background">#F3F7F6</color>
+    <color name="splash_icon_background">#2547D0</color>
+</resources>

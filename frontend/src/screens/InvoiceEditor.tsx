@@ -21,11 +21,13 @@ import { CancelDialog, EwayBillPanel, VehicleDialog } from './EwayBill'
 import { EWB_PORTAL_PRINT, InvoiceEwayBills } from './EwayBills'
 import * as ACheckbox from '../alignui/checkbox'
 import {
-  Button, ButtonLink, Card, Checkbox, cn, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, TextArea,
+  InlineField, Button, ButtonLink, Card, Checkbox, cn, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, TextArea,
   StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
 import { useScreenActive } from '../components/Tabs'
+import { CardFigures, Cards } from '../components/CardList'
+import { useIsPhone } from '../platform/screen'
 
 export const INVOICE_TYPES = [
   { value: 'B2B', label: 'Regular (B2B)' },
@@ -378,6 +380,8 @@ export function InvoiceEditor() {
       lines: [...existing, ...added],
       order: form.order ?? first?.order ?? null,
       customer_po_no: form.customer_po_no || first?.customer_po_no || '',
+      // The PO date comes with the PO number, unless one was already typed in.
+      customer_po_date: form.customer_po_no ? form.customer_po_date : first?.customer_po_date ?? null,
     })
     setPicking(false)
   }
@@ -577,7 +581,7 @@ export function InvoiceEditor() {
             <span aria-hidden className="hidden sm:inline">·</span>
             <span className="hidden sm:inline">GST <span className="tabular-nums text-text-strong-950">{money(Number(totals?.cgst_amount ?? 0) + Number(totals?.sgst_amount ?? 0) + Number(totals?.igst_amount ?? 0))}</span></span>
             <span aria-hidden className="hidden sm:inline">·</span>
-            <span>Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹ {money(totals?.grand_total ?? 0)}</strong></span>
+            <span className="whitespace-nowrap">Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹&nbsp;{money(totals?.grand_total ?? 0)}</strong></span>
           </>}>
             <Button icon={RiSaveLine} onClick={saveDraft} disabled={busy}>Save draft</Button>
             {can('sales.post_salesinvoice') && (
@@ -595,7 +599,7 @@ export function InvoiceEditor() {
           return (
             <StepFooter status={<>
               <RiCheckboxCircleFill className="size-5 text-success-base" />
-              <span>Bill posted · Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹ {money(inv.grand_total)}</strong></span>
+              <span>Bill posted · <span className="whitespace-nowrap">Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹&nbsp;{money(inv.grand_total)}</strong></span></span>
             </>}>
               <Button tone="primary" icon={RiArrowRightLine} onClick={() => setStage(toEwb ? 'transport' : 'irn')}>
                 {toEwb ? 'Next: E-way bill' : 'Next: IRN'}</Button>
@@ -772,6 +776,7 @@ function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
   const goods = rows.reduce((sum, r) => sum + Number(r.value), 0)
   const [picking, setPicking] = useState(false)
   const canPick = editable && (rows.length > 0 || (invoice.job_work_short ?? []).length > 0)
+  const isPhone = useIsPhone()
   return (
     <Card title="Job work annexure" icon={RiInboxArchiveLine}
       description={!editable ? "Customer's challans this invoice returns parts against"
@@ -790,7 +795,20 @@ function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
           challan is received at the gate (job work receipt) or the quantity is reduced.
         </Notice>
       ))}
-      {rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : (
+      {rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : isPhone ? (
+        <Cards items={rows} getKey={(r) => `${r.receipt_line}-${r.invoice_line_no}`} render={(r) => (
+          <span className="flex min-w-0 flex-col gap-1 text-left">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.uom}</span></span>
+              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.qty)} <span className="text-paragraph-xs font-normal text-text-sub-600">₹ {money(r.value)}</span></span>
+            </span>
+            <CardFigures items={[['Received', qty(r.received_qty)], ['Sent before', qty(r.previous_qty)], ['Balance', qty(r.balance_qty)]]} />
+            <span className="text-paragraph-xs text-text-sub-600">
+              57F4 {r.f57_no} · {fmtDate(r.f57_date)} · {r.receipt_number}{r.chosen && <span className="font-medium text-primary-base"> · picked by hand</span>}
+            </span>
+          </span>
+        )} />
+      ) : (
         <Table dense>
           <thead><tr>
             <Th>57F4 no. / date</Th><Th>Receipt</Th><Th>Item</Th><Th align="right">Received</Th><Th align="right">Received value</Th>
@@ -914,6 +932,7 @@ const thousandths = (v: string | number | undefined) => Math.round(Number(v || 0
 /** Pick which of the customer's challans this draft sends each item's parts back against. */
 function ChallanPicker({ invoiceId, onClose, onSaved }: { invoiceId: number; onClose: () => void; onSaved: (saved: SalesInvoice) => void }) {
   const url = `/sales/invoices/${invoiceId}/job-work-challans/`
+  const isPhone = useIsPhone()
   const options = useQuery({ queryKey: ['job-work-challans', invoiceId], queryFn: () => api<JobWorkChallanOption[]>(url), gcTime: 0 })
   const [picks, setPicks] = useState<Record<string, string>>({})
   const key = (item: number, line: number) => `${item}-${line}`
@@ -977,6 +996,28 @@ function ChallanPicker({ invoiceId, onClose, onSaved }: { invoiceId: number; onC
                 <Button size="xsmall" className="ml-auto" disabled={reset.isPending} onClick={() => reset.mutate(o.item)}>Back to oldest first</Button>
               )}
             </div>
+            {isPhone ? (
+            <div className="flex flex-col gap-2">
+              {o.challans.map((c) => {
+                const k = key(o.item, c.receipt_line)
+                const over = thousandths(picks[k]) > thousandths(c.balance_qty)
+                return (
+                  <div key={c.receipt_line} className={cn('list-card', thousandths(picks[k]) > 0 && 'is-picked')}>
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">57F4 {c.f57_no}</span>
+                      <span className="shrink-0 text-paragraph-sm tabular-nums text-text-sub-600">Left {qty(c.balance_qty)}</span>
+                    </span>
+                    <span className="block text-paragraph-sm text-text-sub-600">{fmtDate(c.f57_date)} · {c.receipt_number} · received {qty(c.received_qty)}</span>
+                    <InlineField label="Send back now" className="mt-2">
+                      <TextInput aria-label={`Send back from challan ${c.f57_no}`} size="medium" align="right" className="w-full" type="number" inputMode="decimal"
+                        step="any" min="0" hasError={over} value={picks[k] ?? ''} onChange={(v) => setPicks((p) => ({ ...p, [k]: v }))} />
+                    </InlineField>
+                  </div>
+                )
+              })}
+              {o.challans.length === 0 && <p className="py-6 text-center text-paragraph-sm text-text-sub-600">This customer has no open challans for this item.</p>}
+            </div>
+            ) : (
             <Table dense>
               <thead><tr>
                 <Th>57F4 no. / date</Th><Th>Receipt</Th><Th align="right">Received</Th><Th align="right">Left on challan</Th><Th align="right">Send back now</Th>
@@ -1003,6 +1044,7 @@ function ChallanPicker({ invoiceId, onClose, onSaved }: { invoiceId: number; onC
                 )}
               </tbody>
             </Table>
+            )}
             <p className={cn('mt-2 px-1 text-paragraph-xs', done === need ? 'text-success-base' : 'text-error-base')}>
               Picked {qty(String(done / 1000))} of {qty(o.qty)}
               {done !== need && (done < need ? ` · ${qty(String((need - done) / 1000))} more to pick` : ` · ${qty(String((done - need) / 1000))} too many`)}
@@ -1021,6 +1063,13 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
   })
   const [chosen, setChosen] = useState<Set<number>>(new Set())
   const rows = pending.data ?? []
+  const isPhone = useIsPhone()
+  const toggle = (id: number, on: boolean) => {
+    const next = new Set(chosen)
+    if (on) next.add(id)
+    else next.delete(id)
+    setChosen(next)
+  }
   return (
     <Modal
       title="Pending customer order lines"
@@ -1038,7 +1087,21 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
       }
     >
       <ErrorBanner error={pending.error} />
-      {pending.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open order lines for this customer.</p> : (
+      {pending.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open order lines for this customer.</p> : isPhone ? (
+        <Cards items={rows} getKey={(r) => r.order_line} picked={(r) => chosen.has(r.order_line)} onOpen={(r) => toggle(r.order_line, !chosen.has(r.order_line))}
+          render={(r) => (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+              <CardFigures items={[
+                ['Ordered', r.open_ended ? 'Open' : qty(r.ordered_qty)],
+                ['Balance', r.open_ended ? 'No limit' : qty(r.balance_qty)],
+                ['Rate', money(r.rate)],
+              ]} />
+              <span className="truncate text-paragraph-sm text-text-sub-600">{[r.order_number, fmtDate(r.order_date), r.customer_po_no && `PO ${r.customer_po_no}`].filter(Boolean).join(' · ')}</span>
+            </span>
+          )} />
+      ) : (
         <Table dense>
           <thead><tr><Th className="w-8" /><Th>Order</Th><Th>PO</Th><Th>Item</Th><Th align="right">Ordered</Th><Th align="right">Balance</Th><Th align="right">Rate</Th></tr></thead>
           <tbody>
@@ -1152,7 +1215,7 @@ function StepFooter({ back, status, children }: { back?: { label: string; onClic
   return (
     <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-3 rounded-2xl bg-bg-white-0/90 px-5 py-3 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 backdrop-blur">
       {back && <Button icon={RiArrowLeftLine} onClick={back.onClick}>{back.label}</Button>}
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-paragraph-sm text-text-sub-600">{status}</div>
+      <div className="flex min-w-0 flex-1 max-sm:basis-full flex-wrap items-center gap-x-3 gap-y-1 text-paragraph-sm text-text-sub-600">{status}</div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
@@ -1544,7 +1607,7 @@ function TransportStep({ invoice, locked, addressFixed, onSaved, onNext, onBack,
             </div>
           </div>
           {/* Generating happens only on the last page (Gate details), after every page has been seen. */}
-          <span className="text-paragraph-xs text-text-sub-600">
+          <span className="text-paragraph-xs text-text-sub-600 max-sm:basis-full max-sm:pl-8">
             {page === 'check' ? 'Generate it below' : <>Route → Vehicle → Gate details, then generate</>}
           </span>
         </div>

@@ -3,7 +3,7 @@ import {
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, downloadFile, qs } from '../../api/client'
 import type { LedgerAccount } from '../../api/types'
 import { useSession } from '../../auth/session'
@@ -13,6 +13,8 @@ import {
 } from '../../components/ui'
 import { date, money, today } from '../../format'
 import { useBooks } from './Vouchers'
+import { CardFigures, Cards } from '../../components/CardList'
+import { useIsPhone } from '../../platform/screen'
 
 const num = (v: string | number | null | undefined) => Number(v || 0)
 /** Debit-positive balance shown the accountant's way: 1,000.00 Dr / 500.00 Cr. */
@@ -57,10 +59,11 @@ export function LedgerStatement() {
     enabled: Boolean(ledger),
   })
   const rows = st.data?.rows ?? []
+  const isPhone = useIsPhone()
   return (
     <div>
       <PageHeader title="Ledger statement" icon={RiBookletLine} description="Every entry on one account, with the running balance.">
-        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `ledger-${ledger}-${from}-${to}.csv`)}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `ledger-${ledger}-${from}-${to}.csv`)}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={st.error} />
       <Card flush>
@@ -69,6 +72,24 @@ export function LedgerStatement() {
             onChange={(id) => { setLedger(id); setParams(id ? { ledger: String(id) } : {}, { replace: true }) }} /></div>
           <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
         </FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            {!ledger ? <p className="py-8 text-center text-paragraph-sm text-text-sub-600">Choose an account.</p> : st.data && <>
+              <p className="mb-3 flex justify-between gap-3 px-1 text-label-md text-text-strong-950"><span className="text-text-sub-600">Opening balance</span><span className="tabular-nums">{drcr(st.data.opening)}</span></p>
+              <Cards items={rows.map((r, i) => ({ r, i }))} getKey={({ i }) => i} empty="No entries in this period." render={({ r }) => (
+                <span className="flex min-w-0 flex-col gap-1 text-left">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{r.number}</span>
+                  <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{num(r.debit) ? `Dr ${money(r.debit)}` : `Cr ${money(r.credit)}`}</span>
+                </span>
+                <span className="truncate text-paragraph-sm text-text-sub-600">{date(r.date)} · {r.voucher_type}{r.narration ? ` · ${r.narration}` : ''}</span>
+                <span className="text-paragraph-xs text-text-sub-600">Balance <span className="tabular-nums text-text-strong-950">{drcr(r.balance)}</span></span>
+                </span>
+              )} />
+              <p className="mt-3 flex justify-between gap-3 px-1 text-label-md text-text-strong-950"><span className="text-text-sub-600">Closing balance</span><span className="tabular-nums">{drcr(st.data.closing)}</span></p>
+            </>}
+          </div>
+        ) : (
         <div className="p-2">
           <Table>
             <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
@@ -96,6 +117,7 @@ export function LedgerStatement() {
             )}
           </Table>
         </div>
+        )}
       </Card>
     </div>
   )
@@ -180,14 +202,37 @@ export function TrialBalance() {
   const groups = [...new Set(rows.map((r) => r.group))]
   const sum = (k: keyof TbRow, sign?: 1 | -1) => rows.reduce((s, r) => s + (sign ? Math.max(0, sign * num(r[k])) : num(r[k])), 0)
   const link = (r: TbRow) => `/accounts/ledger?ledger=${r.account}`
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
   return (
     <div>
       <PageHeader title="Trial balance" code="S7036" icon={RiScales2Line} description="Opening balance, movement in the period and closing balance of every account. Total debit must equal total credit.">
-        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `trial-balance-${from}-${to}.csv`)}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `trial-balance-${from}-${to}.csv`)}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={tb.error} />
       <Card flush>
         <FilterBar><Period from={from} to={to} setFrom={setFrom} setTo={setTo} /></FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            {groups.map((g) => (
+              <div key={g} className="mb-3">
+                <p className="m-0 px-1 pb-1 pt-2 text-label-xs uppercase tracking-wide text-text-soft-400">{g}</p>
+                <Cards items={rows.filter((r) => r.group === g)} getKey={(r) => r.account} onOpen={(r) => navigate(link(r))} render={(r) => (
+                  <span className="flex min-w-0 flex-col gap-1 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{r.name}</span>
+                  <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{drcr(r.closing)}</span>
+                </span>
+                  <CardFigures items={[['Opening', drcr(r.opening)], ['Debit', num(r.debit) ? money(r.debit) : '–'], ['Credit', num(r.credit) ? money(r.credit) : '–']]} />
+                  </span>
+                )} />
+              </div>
+            ))}
+            {!tb.isLoading && rows.length === 0 && <p className="py-8 text-center text-paragraph-sm text-text-sub-600">No balances.</p>}
+            {rows.length > 0 && Math.abs(sum('closing')) > 0.005 && <Notice tone="warning" className="mt-3">Debit and credit differ by ₹ {money(Math.abs(sum('closing')))}.</Notice>}
+            {rows.length > 0 && <p className="mt-3 flex justify-between gap-3 px-1 text-label-md text-text-strong-950"><span className="text-text-sub-600">Closing Dr / Cr</span><span className="tabular-nums">{money(sum('closing', 1))} / {money(sum('closing', -1))}</span></p>}
+          </div>
+        ) : (
         <div className="p-2">
           <Table dense>
             <thead><tr><Th>Account</Th><Th align="right">Opening</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Closing Dr</Th><Th align="right">Closing Cr</Th></tr></thead>
@@ -221,6 +266,7 @@ export function TrialBalance() {
           </Table>
           {rows.length > 0 && Math.abs(sum('closing')) > 0.005 && <Notice tone="warning" className="mt-3">Debit and credit differ by ₹ {money(Math.abs(sum('closing')))}. Check the opening balances in the ledger master.</Notice>}
         </div>
+        )}
       </Card>
     </div>
   )
@@ -329,6 +375,7 @@ export function BankReconciliation() {
   const d = reco.data
   const rows = (d?.rows ?? []).filter((r) => !pendingOnly || r.pending)
   const editable = can('accounts.reconcile_accountvoucher')
+  const isPhone = useIsPhone()
   return (
     <div>
       <PageHeader title="Bank reconciliation" icon={RiBankLine}
@@ -356,6 +403,28 @@ export function BankReconciliation() {
             <Select aria-label="Show" className="w-44" value={pendingOnly ? '1' : '0'} onChange={(v) => setPendingOnly(v === '1')}
               options={[{ value: '1', label: 'Not cleared only' }, { value: '0', label: 'All entries' }]} />
           </FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            {!bookId && !books.isLoading ? <p className="py-8 text-center text-paragraph-sm text-text-sub-600">No bank account. Add one in Ledger accounts under the group “Bank Accounts”.</p> : (
+              <Cards items={rows.map((r, i) => ({ r, i }))} getKey={({ r, i }) => `${r.number}-${i}`}
+                empty={pendingOnly ? 'Everything up to this date is cleared.' : 'No bank entries.'} render={({ r }) => (
+                <span className="flex min-w-0 flex-col gap-1.5 text-left">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{r.number}</span>
+                  <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{num(r.debit) ? <span className="text-success-base">+{money(r.debit)}</span> : <span className="text-error-base">−{money(r.credit)}</span>}</span>
+                </span>
+                <span className="truncate text-paragraph-sm text-text-sub-600">{date(r.date)} · {r.voucher_type}{r.cheque_no ? ` · chq ${r.cheque_no}` : ''}{r.narration ? ` · ${r.narration}` : ''}</span>
+                {r.account_voucher && editable ? (
+                  <InlineField label="Cleared on">
+                    <TextInput size="medium" type="date" className="w-full" aria-label={`Cleared date for ${r.number}`} value={r.cleared_on ?? ''}
+                      onChange={(v) => clear.mutate({ id: r.account_voucher as number, on: v })} />
+                  </InlineField>
+                ) : <span className="text-paragraph-xs text-text-sub-600">{r.cleared_on ? `Cleared ${date(r.cleared_on)}` : r.account_voucher ? 'Not cleared' : ''}</span>}
+                </span>
+              )} />
+            )}
+          </div>
+        ) : (
           <div className="p-2">
             <Table dense>
               <thead><tr><Th>Date</Th><Th>Number</Th><Th>Narration</Th><Th>Cheque</Th><Th align="right">Deposit</Th><Th align="right">Withdrawal</Th><Th>Cleared on</Th></tr></thead>
@@ -379,6 +448,7 @@ export function BankReconciliation() {
               </tbody>
             </Table>
           </div>
+        )}
       </Card>
     </div>
   )

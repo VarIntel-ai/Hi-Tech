@@ -204,6 +204,8 @@ export interface Item {
   is_stocked: boolean
   reorder_level?: Decimal
   needs_inspection?: boolean
+  plating_type?: string
+  colour?: string
   is_active: boolean
 }
 
@@ -525,6 +527,7 @@ export interface PendingOrderLine {
   order_number: string
   order_date: string
   customer_po_no: string
+  customer_po_date: string | null
   item: number
   item_code: string
   item_name: string

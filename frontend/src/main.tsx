@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import { ApiError } from './api/client'
+import { AppGate } from './components/AppGate'
+import { NativeBridge } from './platform/NativeBridge'
 import { SessionProvider } from './auth/session'
 import * as Tooltip from './alignui/tooltip'
 import { ThemeProvider } from './theme'
@@ -18,16 +20,21 @@ const queryClient = new QueryClient({
   },
 })
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!
+// index.html blocks the app on a phone whose web viewer is too old, and shows an "update" note instead.
+if (root.dataset.blocked !== 'old-webview') createRoot(root).render(
   <StrictMode>
     <ThemeProvider>
       <Tooltip.Provider delayDuration={300}>
         <QueryClientProvider client={queryClient}>
-          <BrowserRouter>
-            <SessionProvider>
-              <App />
-            </SessionProvider>
-          </BrowserRouter>
+          <AppGate>
+            <BrowserRouter>
+              <NativeBridge />
+              <SessionProvider>
+                <App />
+              </SessionProvider>
+            </BrowserRouter>
+          </AppGate>
         </QueryClientProvider>
       </Tooltip.Provider>
     </ThemeProvider>

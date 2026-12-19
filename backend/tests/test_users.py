@@ -7,7 +7,7 @@ from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase
-from rest_framework.authtoken.models import Token
+from apps.core.models import SessionToken as Token
 from rest_framework.test import APIClient
 
 from apps.core.models import AuditLog, Company, CompanyMembership

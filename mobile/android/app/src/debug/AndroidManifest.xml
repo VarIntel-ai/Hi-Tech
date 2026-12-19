@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test builds only (merged into the app for debug builds, never for staff or Google Play).
+     Android 17 lets an app reach computers on the local network, such as the test server on the Mac
+     (http://10.0.2.2:8081 from the virtual phone), only with this permission. mobile/build.sh grants it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+</manifest>

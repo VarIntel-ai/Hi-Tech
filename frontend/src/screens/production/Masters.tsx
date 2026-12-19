@@ -9,6 +9,9 @@ import type { Item, Location } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import { MasterScreen, type MasterConfig } from '../../components/MasterScreen'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Notice, PageHeader,
   Pager, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
@@ -96,7 +99,7 @@ export function ProductionSettings() {
   })
   if (!form) return <Loading />
   const editable = can('production.change_qualitysettings')
-  const pick = (k: keyof QualitySettings, label: string, hint: string) => (
+  const pick = (k: Exclude<keyof QualitySettings, 'pdi_doc_ref'>, label: string, hint: string) => (
     <Field label={label} hint={hint} error={fieldError(save.error, k)}>
       <Select value={form[k] ?? ''} placeholder="Not set" disabled={!editable} options={locOptions(locs.data)}
         onChange={(v) => { setSaved(false); setForm({ ...form, [k]: v ? Number(v) : null }) }} />
@@ -115,6 +118,9 @@ export function ProductionSettings() {
           {pick('finished_location', 'Finished goods store', 'Accepted parts go here unless the BOM names another store.')}
           {pick('rejection_location', 'Rejection store', 'Parts rejected in production or at inspection.')}
           {pick('rework_location', 'Rework store', 'Held parts sent for rework.')}
+          <Field label="PDI sheet document no." wide hint="Printed in the top corner of the PDI sheet, e.g. QA-F-005 Rev 01 dt 07.01.2022" error={fieldError(save.error, 'pdi_doc_ref')}>
+            <TextInput value={form.pdi_doc_ref ?? ''} maxLength={150} disabled={!editable} onChange={(v) => { setSaved(false); setForm({ ...form, pdi_doc_ref: v }) }} />
+          </Field>
         </FormGrid>
       </Card>
     </div>
@@ -130,10 +136,13 @@ export function BomList() {
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<Bom>('/production/boms/', { search: debounced, status }, isPhone)
   const list = useQuery({
     queryKey: ['/production/boms', debounced, status, page],
     queryFn: () => api<Page<Bom>>(`/production/boms/${qs({ search: debounced, status, page })}`),
     placeholderData: keepPreviousData,
+    enabled: !isPhone,
   })
   const rows = list.data?.results ?? []
   return (
@@ -145,9 +154,19 @@ export function BomList() {
       <ErrorBanner error={list.error} />
       <Card flush>
         <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Item or process" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" options={[{ value: 'D', label: 'Draft' }, { value: 'A', label: 'Approved' }]} onChange={(v) => { setStatus(v); setPage(1) }} />
+          <TextInput icon={RiSearchLine} className="w-72 max-md:w-full" aria-label="Search" placeholder="Item or process" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
+          <Select aria-label="Status" className="w-40 max-md:w-full" value={status} placeholder="All" options={[{ value: 'D', label: 'Draft' }, { value: 'A', label: 'Approved' }]} onChange={(v) => { setStatus(v); setPage(1) }} />
         </FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            <CardList list={cards} noun="BOMs" getKey={(r) => r.id} empty="No BOM yet." onOpen={(r) => navigate(`/production/boms/${r.id}`)} render={(r) => (
+              <ListCard title={r.item_code} right={<span className="text-paragraph-sm text-text-sub-600">{r.location_code} · rev {r.rev_no}</span>}
+                subtitle={r.item_name}
+                meta={[r.lines.map((l) => l.component_code).join(', '), r.is_jobwork ? 'job work' : ''].filter(Boolean).join(' · ')}
+                status={<StatusBadge status={r.status} label={r.status_display} />} />
+            )} />
+          </div>
+        ) : (
         <div className="p-2">
           <Table>
             <thead><tr><Th>Item</Th><Th>Process</Th><Th align="right">Rev.</Th><Th>Rev. date</Th><Th>Materials</Th><Th align="right">Cycle (sec)</Th><Th>Job work</Th><Th>Status</Th></tr></thead>
@@ -168,7 +187,8 @@ export function BomList() {
             </tbody>
           </Table>
         </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="BOMs" />}
+        )}
+        {!isPhone && list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="BOMs" />}
       </Card>
     </div>
   )
@@ -184,6 +204,7 @@ export function BomEditor() {
   const queryClient = useQueryClient()
   const { can } = useSession()
   const locs = useLocations()
+  const isPhone = useIsPhone()
   const [form, setForm] = useState<BomForm>({ rev_date: today(), cycle_time_sec: '0', is_jobwork: false, remarks: '', output_location: null, lines: [blankLine()] })
   const [notice, setNotice] = useState('')
   const bom = useQuery({ queryKey: ['/production/boms', id], queryFn: () => api<Bom>(`/production/boms/${id}/`), enabled: !isNew })
@@ -243,8 +264,13 @@ export function BomEditor() {
           </FormGrid>
         </Card>
         <Card title="Materials per piece" bodyClassName="p-3"
-          actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add material</Button> : undefined}>
+          actions={editable && !isPhone ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add material</Button> : undefined}>
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <BomPhoneLines lines={form.lines} editable={editable} locations={locs.data ?? []} setLine={setLine}
+              removeLine={(i) => set({ lines: form.lines.filter((_, j) => j !== i) })}
+              addLine={() => { set({ lines: [...form.lines, blankLine()] }); return form.lines.length }} />
+          ) : (
           <Table dense>
             <thead><tr><Th className="w-8">#</Th><Th className="min-w-[280px]">Material</Th><Th align="right">Qty per piece</Th><Th align="right">Waste %</Th><Th>Taken from</Th><Th>Customer's</Th>{editable && <Th />}</tr></thead>
             <tbody>
@@ -266,8 +292,69 @@ export function BomEditor() {
               {form.lines.length === 0 && <EmptyRow colSpan={7} icon={RiNodeTree}>Add the materials used for one piece.</EmptyRow>}
             </tbody>
           </Table>
+          )}
         </Card>
       </div>
+    </div>
+  )
+}
+
+/** BOM materials on a phone: a card per material; a tap opens it in a sheet with every column of the table. */
+function BomPhoneLines({ lines, editable, locations, setLine, removeLine, addLine }: {
+  lines: BomLine[]; editable: boolean; locations: Location[]
+  setLine: (i: number, patch: Partial<BomLine>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.component, removeLine)
+  const at = open?.i ?? -1
+  const l = at >= 0 ? lines[at] : undefined
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="Add the materials used for one piece."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => (
+          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="truncate text-label-md text-text-strong-950">{x.component ? (x.component_code || 'Material picked') : <span className="text-text-sub-600">Pick a material</span>}</span>
+            <span className="truncate text-paragraph-sm text-text-sub-600">{x.component ? x.component_name : 'Tap to choose the material'}</span>
+            {x.component && (
+              <CardFigures items={[
+                ['Per piece', `${Number(x.qty) || 0} ${x.uom ?? ''}`],
+                ['Waste', `${Number(x.waste_pct) || 0}%`],
+                ['From', x.issue_location_code || locations.find((loc) => loc.id === x.issue_location)?.code || 'entry'],
+              ]} />
+            )}
+            {x.is_customer_supplied && <span className="text-paragraph-sm text-primary-base">Customer's material</span>}
+          </span>
+        )} />
+      {editable && <AddLineButton label="Add material" onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiNodeTree} title={l ? (open?.isNew ? 'New material' : `Material ${at + 1}`) : ''}
+        footer={l && (
+          <>
+            <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(at); setOpen(null) }}>Remove</Button>
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Material">
+              <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.component} display={(it) => `${it.code} - ${it.name}`} aria-label="Material"
+                onChange={(v, rec) => setLine(at, { component: v, component_code: rec?.code, component_name: rec?.name, uom: rec?.uom_code })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={`Quantity per piece${l.uom ? ` (${l.uom})` : ''}`}>
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.qty} onChange={(v) => setLine(at, { qty: v })} />
+              </Field>
+              <Field label="Waste %">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.waste_pct} onChange={(v) => setLine(at, { waste_pct: v })} />
+              </Field>
+            </div>
+            <Field label="Taken from" hint="Blank = the store chosen on the production entry">
+              <Select value={l.issue_location ?? ''} placeholder="Store on the entry" options={locOptions(locations)}
+                onChange={(v) => setLine(at, { issue_location: v ? Number(v) : null, issue_location_code: locations.find((loc) => String(loc.id) === v)?.code })} />
+            </Field>
+            <Checkbox label="Customer's material (job work: taken from the job work store)" checked={l.is_customer_supplied} onChange={(v) => setLine(at, { is_customer_supplied: v })} />
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }
@@ -326,6 +413,7 @@ export function CheckSheetEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
+  const isPhone = useIsPhone()
   const [form, setForm] = useState<SheetForm>({ rev_date: today(), remarks: '', parameters: [blankParam()] })
   const [notice, setNotice] = useState('')
   const sheet = useQuery({ queryKey: ['/production/check-sheets', id], queryFn: () => api<CheckSheet>(`/production/check-sheets/${id}/`), enabled: !isNew })
@@ -381,8 +469,13 @@ export function CheckSheetEditor() {
             <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
           </FormGrid>
         </Card>
-        <Card title="Checks" bodyClassName="p-3" actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ parameters: [...form.parameters, blankParam()] })}>Add check</Button> : undefined}>
+        <Card title="Checks" bodyClassName="p-3" actions={editable && !isPhone ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ parameters: [...form.parameters, blankParam()] })}>Add check</Button> : undefined}>
           {(fieldError(err, 'parameters') || fieldError(err, 'lsl')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'parameters') ?? fieldError(err, 'lsl')}</p>}
+          {isPhone ? (
+            <ParamPhoneLines params={form.parameters} editable={editable} setP={setP}
+              removeParam={(i) => set({ parameters: form.parameters.filter((_, j) => j !== i) })}
+              addParam={() => { set({ parameters: [...form.parameters, blankParam()] }); return form.parameters.length }} />
+          ) : (
           <Table dense>
             <thead><tr><Th className="w-8">#</Th><Th>Check</Th><Th>Method</Th><Th>Specification</Th><Th>Instrument</Th><Th align="right">Lower limit</Th><Th align="right">Upper limit</Th><Th align="right">Samples</Th>{editable && <Th />}</tr></thead>
             <tbody>
@@ -402,8 +495,65 @@ export function CheckSheetEditor() {
               {form.parameters.length === 0 && <EmptyRow colSpan={9} icon={RiListCheck3}>Add the checks QC does.</EmptyRow>}
             </tbody>
           </Table>
+          )}
         </Card>
       </div>
+    </div>
+  )
+}
+
+/** Check sheet checks on a phone: a card per check with its limits; a tap opens every column in a sheet. */
+function ParamPhoneLines({ params, editable, setP, removeParam, addParam }: {
+  params: InspectionParameter[]; editable: boolean
+  setP: (i: number, patch: Partial<InspectionParameter>) => void; removeParam: (i: number) => void; addParam: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !params[i]?.parameter.trim(), removeParam)
+  const at = open?.i ?? -1
+  const p = at >= 0 ? params[at] : undefined
+  const limits = (x: InspectionParameter) => (x.lsl != null && x.lsl !== '') || (x.usl != null && x.usl !== '')
+    ? `${x.lsl != null && x.lsl !== '' ? Number(x.lsl) : '–'} to ${x.usl != null && x.usl !== '' ? Number(x.usl) : '–'}` : 'OK / not OK'
+  const text = (k: 'parameter' | 'method' | 'specification' | 'instrument', label: string) => (
+    <Field label={label}><TextInput size="medium" value={p?.[k] ?? ''} onChange={(v) => setP(at, { [k]: v })} /></Field>
+  )
+  return (
+    <div>
+      <Cards items={params.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="Add the checks QC does."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x, i }) => (
+          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="truncate text-label-md text-text-strong-950">{x.parameter.trim() ? `${i + 1}. ${x.parameter}` : <span className="text-text-sub-600">Name the check</span>}</span>
+            {(x.specification || x.method || x.instrument) && <span className="truncate text-paragraph-sm text-text-sub-600">{[x.specification, x.method, x.instrument].filter(Boolean).join(' · ')}</span>}
+            {x.parameter.trim() && <CardFigures items={[['Limits', limits(x)], ['Samples', x.sample_size || 1], ['', '']]} />}
+          </span>
+        )} />
+      {editable && <AddLineButton label="Add check" onClick={() => setOpen({ i: addParam(), isNew: true })} />}
+      <Sheet open={Boolean(p)} onClose={close} icon={RiListCheck3} title={p ? (open?.isNew ? 'New check' : `Check ${at + 1}`) : ''}
+        footer={p && (
+          <>
+            <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeParam(at); setOpen(null) }}>Remove</Button>
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {p && (
+          <div className="flex flex-col gap-4 pb-2">
+            {text('parameter', 'Check')}
+            {text('specification', 'Specification')}
+            <div className="grid grid-cols-2 gap-3">
+              {text('method', 'Method')}
+              {text('instrument', 'Instrument')}
+              <Field label="Lower limit" hint="Blank for a visual check">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={p.lsl ?? ''} onChange={(v) => setP(at, { lsl: v })} />
+              </Field>
+              <Field label="Upper limit">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={p.usl ?? ''} onChange={(v) => setP(at, { usl: v })} />
+              </Field>
+              <Field label="Samples">
+                <TextInput size="medium" align="right" type="number" inputMode="numeric" value={String(p.sample_size ?? 1)} onChange={(v) => setP(at, { sample_size: Number(v) || 1 })} />
+              </Field>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

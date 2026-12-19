@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { NumberSeries, Party } from '../../api/types'
-import { cn } from '../../components/ui'
+import { RiSearchLine } from '@remixicon/react'
+import type { ReactNode } from 'react'
+import { cn, InlineField, Select, TextInput } from '../../components/ui'
 import { money } from '../../format'
 
 export const PO_TYPES = [
@@ -69,3 +71,30 @@ export function TotalsList({ rows, empty = 'Totals appear as you add items.' }: 
 
 export const sumTax = (l: { cgst_amount?: string; sgst_amount?: string; igst_amount?: string; cess_amount?: string }) =>
   Number(l.cgst_amount ?? 0) + Number(l.sgst_amount ?? 0) + Number(l.igst_amount ?? 0) + Number(l.cess_amount ?? 0)
+
+/**
+ * The filters above a phone list, stacked full width: search, then From / To side by side, then status.
+ * Leave out onFrom / onStatus for a list without dates or status.
+ */
+export function PhoneFilters({ search, onSearch, placeholder, from, to, onFrom, onTo, status, onStatus, statuses, statusPlaceholder = 'All statuses', children }: {
+  search: string; onSearch: (v: string) => void; placeholder: string
+  from?: string; to?: string; onFrom?: (v: string) => void; onTo?: (v: string) => void
+  status?: string; onStatus?: (v: string) => void; statuses?: { value: string; label: string }[]; statusPlaceholder?: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="mb-3 flex flex-col gap-2">
+      <TextInput icon={RiSearchLine} className="w-full" placeholder={placeholder} aria-label="Search" value={search} onChange={onSearch} />
+      {onFrom && onTo && (
+        <div className="grid grid-cols-2 gap-2">
+          <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={onFrom} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={onTo} /></InlineField>
+        </div>
+      )}
+      {onStatus && statuses && (
+        <Select aria-label="Status" className="w-full" value={status ?? ''} placeholder={statusPlaceholder} options={statuses} onChange={onStatus} />
+      )}
+      {children}
+    </div>
+  )
+}

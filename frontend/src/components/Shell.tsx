@@ -2,7 +2,7 @@ import {
   RiApps2Line,
   RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine,
+  RiMenuLine, RiMoonLine, RiSearchLine, RiSunLine, RiArrowLeftDoubleLine, RiUser3Line,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
@@ -11,6 +11,8 @@ import * as Dropdown from '../alignui/dropdown'
 import * as Kbd from '../alignui/kbd'
 import { useSession } from '../auth/session'
 import { findMenuItem, MODULES, type MenuItem } from '../menu'
+import { BACK_EVENT } from '../platform/NativeBridge'
+import { isNativeApp } from '../platform/server'
 import { KeepAliveOutlet, TabBar, TabsProvider } from './Tabs'
 import { useTheme, type ThemeMode } from '../theme'
 import { ChangePasswordForm } from '../screens/auth/Login'
@@ -38,6 +40,14 @@ export function Shell() {
   // Close the mobile menu after navigating.
   useEffect(() => { setMenuOpen(false) }, [location.pathname])
 
+  // The phone's back gesture closes the slide-in menu first (platform/NativeBridge.tsx).
+  useEffect(() => {
+    if (!menuOpen) return
+    const onBack = (e: Event) => { e.preventDefault(); setMenuOpen(false) }
+    window.addEventListener(BACK_EVENT, onBack)
+    return () => window.removeEventListener(BACK_EVENT, onBack)
+  }, [menuOpen])
+
   // Ctrl/⌘+K opens the menu search, like the old "type a menu code" box.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -52,41 +62,34 @@ export function Shell() {
 
   return (
     <TabsProvider>
-    <div className={cn('min-h-screen transition-[padding] duration-200', !collapsed && 'lg:pl-[272px]')}>
-      {/* Mobile top bar */}
-      <header className="app-sidebar no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 lg:hidden">
-        <button
-          type="button"
-          className="flex size-9 items-center justify-center rounded-lg text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200"
-          onClick={() => setMenuOpen(true)}
-          aria-label="Open menu"
-        >
-          <RiMenuLine className="size-5" />
-        </button>
+    <div className={cn('min-h-screen transition-[padding] duration-200', !collapsed && 'md:pl-[272px]')}>
+      {/* Phone top bar: the company. The menu, search and account sit in the bottom bar, where a thumb reaches. */}
+      <header className="phone-top app-sidebar no-print sticky top-0 z-30 flex items-center gap-3 border-b border-stroke-soft-200 bg-bg-white-0 px-4 md:hidden">
+        <div className="side-logo">{initials(company?.code ?? 'ERP')}</div>
         <span className="truncate text-label-md">{company?.name ?? 'ERP'}</span>
       </header>
 
-      {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+      {menuOpen && <div className="menu-shade fixed inset-0 z-40 bg-overlay md:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
 
       <aside
         className={cn(
-          'app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200',
-          collapsed ? 'lg:-translate-x-full' : 'lg:translate-x-0',
+          'app-sidebar app-drawer no-print fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-stroke-soft-200 bg-bg-white-0 transition-transform duration-200',
+          collapsed ? 'md:-translate-x-full' : 'md:translate-x-0',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
         )}
         aria-label="Main menu"
       >
         <div className="flex items-center gap-1 p-3">
           <CompanySwitcher />
-          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps"
+          <button type="button" onClick={() => navigate('/apps')} title="All apps" aria-label="All apps" hidden={isNativeApp()}
             className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
             <RiApps2Line className="size-5" />
           </button>
           <button type="button" onClick={() => setCollapsed(true)} title="Hide menu" aria-label="Hide menu"
-            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 lg:flex">
+            className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950 md:flex">
             <RiArrowLeftDoubleLine className="size-5" />
           </button>
-          <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600 lg:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+          <button type="button" className="flex size-10 items-center justify-center rounded-lg text-text-sub-600 md:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <RiCloseLine className="size-5" />
           </button>
         </div>
@@ -94,19 +97,22 @@ export function Shell() {
           <button type="button" onClick={() => setSearchOpen(true)} className="side-search">
             <RiSearchLine className="size-[18px] shrink-0" />
             <span className="flex-1 truncate">Search menu or code</span>
-            <Kbd.Root className="side-kbd">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>
+            <Kbd.Root className="side-kbd max-md:hidden">{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} K</Kbd.Root>
           </button>
         </div>
         <Navigation />
-        <div className="border-t border-stroke-soft-200 p-2">
+        {/* On phones the account menu is in the bottom bar instead. */}
+        <div className="border-t border-stroke-soft-200 p-2 max-md:hidden">
           <UserMenu />
         </div>
       </aside>
 
       <TabBar onShowMenu={collapsed ? () => setCollapsed(false) : undefined} />
-      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="app-main mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
         {company ? <KeepAliveOutlet key={company.id} /> : <NoCompany />}
       </main>
+
+      <BottomBar menuOpen={menuOpen} searchOpen={searchOpen} onMenu={() => setMenuOpen((o) => !o)} onSearch={() => setSearchOpen(true)} />
 
       <MenuSearch open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
@@ -312,14 +318,14 @@ function CompanySwitcher() {
   )
 }
 
-function UserMenu() {
+function UserMenu({ compact }: { compact?: boolean } = {}) {
   const { user, logout, can } = useSession()
   const { mode, setMode } = useTheme()
   const navigate = useNavigate()
   const themes: { value: ThemeMode; label: string; icon: MenuItem['icon'] }[] = [
     { value: 'light', label: 'Light', icon: RiSunLine },
     { value: 'dark', label: 'Dark', icon: RiMoonLine },
-    { value: 'system', label: "Auto (this computer's setting)", icon: RiComputerLine },
+    { value: 'system', label: "Auto (this device's setting)", icon: RiComputerLine },
   ]
   const [changing, setChanging] = useState(false)
   const [changed, setChanged] = useState(false)
@@ -334,6 +340,12 @@ function UserMenu() {
     )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
+        {compact ? (
+          <button type="button" className="bottom-tab">
+            <span className="bottom-ico"><RiUser3Line className="size-[22px]" /></span>
+            <span>Account</span>
+          </button>
+        ) : (
         <button type="button" className="flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50">
           <div className="side-avatar">
             {initials(name || '?')}
@@ -344,8 +356,15 @@ function UserMenu() {
           </div>
           <RiExpandUpDownLine className="size-5 shrink-0 text-text-sub-600" />
         </button>
+        )}
       </Dropdown.Trigger>
-      <Dropdown.Content align="start" side="top" className="w-[248px]">
+      <Dropdown.Content align={compact ? 'end' : 'start'} side="top" className="w-[248px]">
+        {compact && (
+          <>
+            <Dropdown.Label>{name}</Dropdown.Label>
+            <Dropdown.Separator />
+          </>
+        )}
         <Dropdown.Item onSelect={() => { setChanged(false); setChanging(true) }}>
           <Dropdown.ItemIcon as={RiLockPasswordLine} />
           Change my password
@@ -373,6 +392,33 @@ function UserMenu() {
       </Dropdown.Content>
     </Dropdown.Root>
     </>
+  )
+}
+
+/**
+ * Phone bottom bar: the four things people reach for most, under the thumb. Hidden from tablet
+ * width up, where the side menu is always there.
+ */
+function BottomBar({ menuOpen, searchOpen, onMenu, onSearch }: { menuOpen: boolean; searchOpen: boolean; onMenu: () => void; onSearch: () => void }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const onHome = location.pathname === '/'
+  return (
+    <nav className="bottom-bar no-print md:hidden" aria-label="Phone menu">
+      <button type="button" className={cn('bottom-tab', onHome && !menuOpen && !searchOpen && 'is-active')} aria-current={onHome ? 'page' : undefined} onClick={() => navigate('/')}>
+        <span className="bottom-ico"><RiHome5Line className="size-[22px]" /></span>
+        <span>Home</span>
+      </button>
+      <button type="button" className={cn('bottom-tab', menuOpen && 'is-active')} aria-expanded={menuOpen} onClick={onMenu}>
+        <span className="bottom-ico"><RiMenuLine className="size-[22px]" /></span>
+        <span>Menu</span>
+      </button>
+      <button type="button" className={cn('bottom-tab', searchOpen && 'is-active')} onClick={onSearch}>
+        <span className="bottom-ico"><RiSearchLine className="size-[22px]" /></span>
+        <span>Search</span>
+      </button>
+      <UserMenu compact />
+    </nav>
   )
 }
 

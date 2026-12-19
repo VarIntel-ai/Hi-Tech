@@ -8,7 +8,7 @@
  */
 import { RiArrowRightDoubleLine, RiCloseLine, RiHome5Line, RiLock2Line } from '@remixicon/react'
 import { Component, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { NavigationType, UNSAFE_LocationContext as LocationContext, useLocation, useNavigate, useOutlet, type Location } from 'react-router-dom'
+import { NavigationType, UNSAFE_LocationContext as LocationContext, useLocation, useNavigate, useNavigationType, useOutlet, type Location } from 'react-router-dom'
 import { useSession } from '../auth/session'
 import { findMenuItem } from '../menu'
 import { cn } from './ui'
@@ -109,11 +109,11 @@ export function TabBar({ onShowMenu }: { onShowMenu?: () => void }) {
   const onDashboard = location.pathname === '/'
 
   return (
-    <div className="app-tabs no-print sticky top-14 z-20 border-b border-stroke-soft-200 lg:top-0">
+    <div className="app-tabs no-print sticky top-[var(--phone-top)] z-20 border-b border-stroke-soft-200 md:top-0">
       <div className="mx-auto flex max-w-[1440px] items-center gap-1 overflow-x-auto px-4 py-2 [scrollbar-width:none] sm:px-6 lg:px-8" role="tablist" aria-label="Open screens">
         {onShowMenu && (
           <button type="button" onClick={onShowMenu} title="Show menu" aria-label="Show menu"
-            className="mr-1 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-bg-white-0 text-text-sub-600 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition hover:text-text-strong-950 lg:flex">
+            className="mr-1 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-bg-white-0 text-text-sub-600 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 transition hover:text-text-strong-950 md:flex">
             <RiArrowRightDoubleLine className="size-5" />
           </button>
         )}
@@ -206,6 +206,21 @@ export function KeepAliveOutlet() {
   const keep = new Set([current, '/', ...tabs.map((t) => t.code)])
   for (const k of [...cache.current.keys()]) if (!keep.has(k)) cache.current.delete(k)
 
+  // Phones: the screen slides in when you move to another page (from the right going forward, from the left going back).
+  // Only the motion is CSS (index.css, .screen-in-*), so it is off on wide screens and for "reduce motion".
+  const navType = useNavigationType()
+  const holders = useRef(new Map<string, HTMLDivElement | null>())
+  const lastPath = useRef(location.pathname)
+  useLayoutEffect(() => {
+    if (lastPath.current === location.pathname) return
+    lastPath.current = location.pathname
+    const el = holders.current.get(current)
+    if (!el) return
+    el.classList.remove('screen-in-fwd', 'screen-in-back')
+    void el.offsetWidth // restart the animation
+    el.classList.add(navType === NavigationType.Pop ? 'screen-in-back' : 'screen-in-fwd')
+  }, [location.pathname, current, navType])
+
   // Each tab remembers how far down you had scrolled.
   const scrolls = useRef(new Map<string, number>())
   const shown = useRef(current)
@@ -223,7 +238,8 @@ export function KeepAliveOutlet() {
   return (
     <>
       {[...cache.current.entries()].map(([k, kept]) => (
-        <div key={k} hidden={k !== current}>
+        <div key={k} hidden={k !== current} ref={(el) => { holders.current.set(k, el) }}
+          onAnimationEnd={(e) => { if (e.target === e.currentTarget) e.currentTarget.classList.remove('screen-in-fwd', 'screen-in-back') }}>
           <ScreenActiveContext.Provider value={k === current}>
             <LocationContext.Provider value={kept.ctx}>
               <ScreenErrorBoundary resetKey={kept.ctx.location.key}>{kept.element}</ScreenErrorBoundary>

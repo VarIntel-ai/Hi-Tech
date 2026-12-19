@@ -1,9 +1,9 @@
 import type { Hsn, HsnRate, Item, Location, NumberSeries, Party, PartyAddress, Plant, Transporter, Uom, Vehicle } from '../api/types'
 import { MasterScreen, useStates, type MasterConfig } from '../components/MasterScreen'
 import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import { Button, Field, fieldError, HintText, IconButton, Select, Table, Td, TextInput, Th, Tr } from '../components/ui'
+import { Button, Field, fieldError, HintText, IconButton, Select, StatusBadge, Table, Td, TextInput, Th, Tr } from '../components/ui'
 import { AddressBox } from '../components/AddressBox'
-import { date, money } from '../format'
+import { date, money, today } from '../format'
 import { NextYearCard } from './NextYear'
 
 const code = (r: { code: string; name: string }) => `${r.code} - ${r.name}`
@@ -109,6 +109,12 @@ const parties: MasterConfig<Party> = {
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
   blank: { party_type: 'C', registration: 'REG', credit_days: 30, credit_limit: '0', is_active: true, addresses: [], state: null },
+  card: (r) => ({
+    title: r.name,
+    subtitle: [r.code, r.party_type_display].filter(Boolean).join(' · '),
+    meta: [r.gstin || r.registration_display, [r.city, r.state_name].filter(Boolean).join(', '), `${r.credit_days ?? 0} days credit`].filter(Boolean).join(' · '),
+    status: r.is_active === false ? <StatusBadge status="X" label="inactive" /> : undefined,
+  }),
   extra: (form, set, error) => <AddressGrid rows={form.addresses ?? []} onChange={(addresses) => set({ addresses })} error={error} party={form} />,
 }
 
@@ -144,9 +150,18 @@ const items: MasterConfig<Item> = {
     { name: 'is_stocked', label: 'Maintain stock', type: 'checkbox' },
     { name: 'reorder_level', label: 'Reorder level (home screen warns below this)', type: 'number', hint: '0 = no warning' },
     { name: 'needs_inspection', label: 'Production needs QC inspection', type: 'checkbox' },
+    { name: 'plating_type', label: 'Plating type', maxLength: 60, hint: 'Printed on the PDI sheet, e.g. Zinc alkaline' },
+    { name: 'colour', label: 'Colour', maxLength: 40, hint: 'Printed on the PDI sheet, e.g. Yellow passivation' },
     { name: 'is_active', label: 'Active', type: 'checkbox' },
   ],
-  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, is_active: true, uom: null, hsn: null },
+  card: (r) => ({
+    title: r.code,
+    right: Number(r.sale_rate) ? `₹${money(r.sale_rate)}` : undefined,
+    subtitle: r.name,
+    meta: [r.item_type_display, r.uom_code, r.hsn_code && `HSN ${r.hsn_code}`].filter(Boolean).join(' · '),
+    status: r.is_active === false ? <StatusBadge status="X" label="inactive" /> : undefined,
+  }),
+  blank: { item_type: 'FG', sale_rate: '0', weight_kg: '0', pack_qty: '0', is_stocked: true, reorder_level: '0', needs_inspection: false, plating_type: '', colour: '', is_active: true, uom: null, hsn: null },
 }
 
 function RateGrid({ rows, onChange, error }: { rows: HsnRate[]; onChange: (rows: HsnRate[]) => void; error: unknown }) {
@@ -222,7 +237,14 @@ const rateList: MasterConfig<any> = {
     { name: 'discount_pct', label: 'Discount %', type: 'number' },
     { name: 'valid_from', label: 'Valid from', type: 'date' },
   ],
-  blank: { party: null, item: null, discount_pct: '0', rate: '0' },
+  // A new rate applies from today unless changed (a getter, so the date is fresh each time the form opens).
+  get blank() { return { party: null, item: null, discount_pct: '0', rate: '0', valid_from: today() } },
+  card: (r) => ({
+    title: `${r.item_code} - ${r.item_name}`,
+    right: `₹${money(r.rate)}`,
+    subtitle: r.party_name,
+    meta: [r.customer_item_code && `their part ${r.customer_item_code}`, Number(r.discount_pct) ? `${Number(r.discount_pct)}% off` : '', r.valid_from && `from ${date(r.valid_from)}`].filter(Boolean).join(' · ') || undefined,
+  }),
 }
 
 // GST unit quantity codes (same list as the backend's masters.models.GST_UQC)

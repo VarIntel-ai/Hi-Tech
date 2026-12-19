@@ -10,6 +10,8 @@ import {
   useDebounced,
 } from '../components/ui'
 import { dateTime } from '../format'
+import { CardList, ListCard, useLoadMore } from '../components/CardList'
+import { useIsPhone } from '../platform/screen'
 
 export { Login } from './auth/Login'
 
@@ -98,7 +100,9 @@ export function AuditLog() {
   const [search, setSearch] = useState('')
   const [action, setAction] = useState('')
   const debounced = useDebounced(search, 300)
-  const log = useQuery({ queryKey: ['/audit-logs', debounced, action], queryFn: () => api<Page<AuditEntry>>(`/audit-logs/${qs({ search: debounced, action })}`) })
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<AuditEntry>('/audit-logs/', { search: debounced, action }, isPhone)
+  const log = useQuery({ queryKey: ['/audit-logs', debounced, action], queryFn: () => api<Page<AuditEntry>>(`/audit-logs/${qs({ search: debounced, action })}`), enabled: !isPhone })
   const rows = log.data?.results ?? []
   return (
     <div>
@@ -106,10 +110,19 @@ export function AuditLog() {
       <ErrorBanner error={log.error} />
       <Card flush>
         <div className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3">
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="User, record, model" aria-label="Search" value={search} onChange={setSearch} />
+          <TextInput icon={RiSearchLine} className="w-72 max-md:w-full" placeholder="User, record, model" aria-label="Search" value={search} onChange={setSearch} />
           <Select aria-label="Action" className="w-44" value={action} placeholder="All actions" onChange={setAction}
             options={['CREATE', 'UPDATE', 'DELETE', 'POST', 'CANCEL', 'EINVOICE', 'EMAIL', 'LOGIN'].map((a) => ({ value: a, label: a[0] + a.slice(1).toLowerCase() }))} />
         </div>
+        {isPhone ? (
+          <div className="p-2">
+            <CardList list={cards} noun="entries" getKey={(e) => e.id} empty="No entries." render={(e) => (
+              <ListCard title={e.object_repr || e.model} right={<span className="text-label-sm capitalize text-text-sub-600">{e.action.toLowerCase()}</span>}
+                subtitle={`${e.user_name || 'system'} · ${e.model}`}
+                meta={[dateTime(e.created_at), e.ip_address].filter(Boolean).join(' · ')} />
+            )} />
+          </div>
+        ) : (
         <div className="p-2">
           <Table>
             <thead><tr><Th>When</Th><Th>User</Th><Th>Action</Th><Th>Record</Th><Th>Details</Th><Th>IP</Th></tr></thead>
@@ -130,6 +143,7 @@ export function AuditLog() {
             </tbody>
           </Table>
         </div>
+        )}
       </Card>
     </div>
   )

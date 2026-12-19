@@ -352,7 +352,7 @@ def pending_inspection(company):
 
 @transaction.atomic
 def inspect(company, *, line, when, accepted, rejected, hold, reject_reason=None, hold_reason="", form_no="", remarks="",
-            readings=(), user=None, request=None):
+            readings=(), challan_no="", plating_type=None, colour=None, user=None, request=None):
     line = ProductionLine.objects.select_for_update().select_related("entry", "item", "to_location").get(pk=line.pk)
     if line.entry.company_id != company.pk or line.entry.status != ProductionEntry.Status.POSTED or not line.needs_qc:
         raise ValidationError("This production lot is not waiting for inspection.")
@@ -386,7 +386,10 @@ def inspect(company, *, line, when, accepted, rejected, hold, reject_reason=None
     insp = Inspection.objects.create(
         company=company, production_line=line, plan=plan, date=when, form_no=form_no[:30], accepted_qty=accepted, rejected_qty=rejected,
         hold_qty=hold, reject_reason=reject_reason if rejected else None, hold_reason=hold_reason if hold else "", result=result,
-        remarks=remarks[:200], inspected_by=user,
+        remarks=remarks[:200], inspected_by=user, challan_no=(challan_no or "").strip()[:60],
+        # The finish comes from the item unless the inspector changed it for this lot.
+        plating_type=(line.item.plating_type if plating_type is None else plating_type).strip()[:60],
+        colour=(line.item.colour if colour is None else colour).strip()[:40],
     )
     for row in rows:
         row.inspection = insp

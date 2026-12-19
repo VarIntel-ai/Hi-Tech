@@ -1,6 +1,7 @@
 import { EInvoiceNew } from './screens/EInvoiceNew'
 import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useSession } from './auth/session'
+import { isNativeApp } from './platform/server'
 import { Card, Loading } from './components/ui'
 import { Shell } from './components/Shell'
 import { EInvoiceDetail, EInvoiceQueue } from './screens/EInvoiceQueue'
@@ -11,7 +12,8 @@ import { DailyStockRegister, JobWorkRegister, JobWorkStockRegister } from './scr
 import { IssueEditor, IssueList, MergeEditor, MergeList } from './screens/gate/StockDocs'
 import { ReceiptEditor, ReceiptList } from './screens/gate/Receipt'
 import { AuditLog, CompanySettings, Login } from './screens/Home'
-import { Landing } from './screens/home/Landing'
+import { HomeScreen } from './screens/home/Landing'
+import { AppWelcome, resetWelcome, shouldWelcome } from './screens/home/AppWelcome'
 import { ForcedPasswordChange } from './screens/auth/Login'
 import { Launcher } from './screens/launcher/Launcher'
 import { AppPreview } from './screens/launcher/Preview'
@@ -46,10 +48,19 @@ import { DespatchPlanning, SchedulePerformance } from './screens/despatch/Report
 import { DiEditor, DiList, ScheduleEditor, ScheduleList } from './screens/despatch/Schedules'
 import { Gstr1Report, Outstanding, SalesRegister, StockSummary } from './screens/reports/Reports'
 
+/** Home. In the Android app, the first visit after it starts (or after signing in) opens the welcome dashboard first.
+ *  Decided here, as Home renders, so it sees the "already welcomed" mark set by the welcome screen's Enter button. */
+function HomeIndex() {
+  const { user } = useSession()
+  if (isNativeApp() && user && shouldWelcome(user.id)) return <Navigate to="/welcome" replace />
+  return <HomeScreen />
+}
+
 export default function App() {
   const { user, loading, can } = useSession()
   if (loading) return <Loading />
   if (!user) {
+    resetWelcome()
     return (
       <Routes>
         <Route path="*" element={<Login />} />
@@ -60,11 +71,14 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/apps" replace />} />
-      <Route path="/apps" element={<Launcher />} />
-      <Route path="/apps/:key" element={<AppPreview />} />
+      {/* The Android app is only the ERP: no app launcher. */}
+      <Route path="/apps" element={isNativeApp() ? <Navigate to="/" replace /> : <Launcher />} />
+      <Route path="/apps/:key" element={isNativeApp() ? <Navigate to="/" replace /> : <AppPreview />} />
+      {/* The Android app opens on its welcome dashboard after sign-in; the website never goes there. */}
+      <Route path="/welcome" element={<AppWelcome />} />
       <Route path="/management" element={isManagement(user, can) ? <ManagementDashboard /> : <Navigate to="/apps" replace />} />
       <Route element={<Shell />}>
-        <Route index element={<Landing />} />
+        <Route index element={<HomeIndex />} />
         <Route path="masters/parties" element={<PartiesScreen />} />
         <Route path="masters/items" element={<ItemsScreen />} />
         <Route path="masters/hsn" element={<HsnScreen />} />

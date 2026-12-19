@@ -7,7 +7,10 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { GateEntry, JobWorkReceipt, Location, NumberSeries, ReceiptLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { Sheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, InlineField, Loading, Notice, PageHeader,
   ReasonDialog, Select, StatusBadge, Table, Td, Tf, Th, TextInput, Tr, useDebounced, useParamState,
@@ -23,7 +26,10 @@ export function ReceiptList() {
   const [from, setFrom] = useState(status ? '' : firstOfMonth())
   const [to, setTo] = useState(status ? '' : today())
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<JobWorkReceipt>('/gate/job-work-receipts/', { search: debounced, status, date_from: from, date_to: to }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/gate/job-work-receipts', debounced, status, from, to],
     queryFn: () => api<Page<JobWorkReceipt>>(`/gate/job-work-receipts/${qs({ search: debounced, status, date_from: from, date_to: to })}`),
     placeholderData: keepPreviousData,
@@ -34,6 +40,25 @@ export function ReceiptList() {
         {can('gate.add_jobworkreceipt') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/receipts/new">New receipt</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" placeholder="Receipt, party, challan / F57, gate entry" aria-label="Search" value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            </div>
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus}
+              options={[{ value: 'D', label: 'Awaiting authorisation' }, { value: 'A', label: 'Authorised' }, { value: 'X', label: 'Cancelled' }]} />
+          </div>
+          <CardList list={cards} noun="receipts" getKey={(r) => r.id} empty="No receipts for these dates." onOpen={(r) => navigate(`/gate/receipts/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.number} right={`₹${money(r.total_value)}`} subtitle={r.party_name}
+                meta={`${date(r.date)} · ${r.f57_no || r.challan_no ? `challan ${r.f57_no || r.challan_no}` : r.gate_entry_number}`}
+                status={<StatusBadge status={r.status} label={r.status_display} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" placeholder="Receipt, party, challan / F57, gate entry" aria-label="Search" value={search} onChange={setSearch} />
@@ -59,6 +84,7 @@ export function ReceiptList() {
           </Table>
         </div>
       </Card>
+      )}
     </div>
   )
 }
@@ -75,6 +101,8 @@ export function ReceiptEditor() {
   const [form, setForm] = useState<Form>({ date: today(), lines: [], f57_no: '', rrgr_no: '', road_permit_no: '', rel_no: '', transporter: '', vehicle_no: '', job_work: '', remarks: '', total_cases: 0, rrgr_date: null, f57_date: null })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<number | null>(null)
 
   const receipt = useQuery({ queryKey: ['/gate/job-work-receipts', id], queryFn: () => api<JobWorkReceipt>(`/gate/job-work-receipts/${id}/`), enabled: !isNew })
   const series = useQuery({ queryKey: ['/number-series', 'JR'], queryFn: () => api<NumberSeries[]>('/number-series/?doc_type=JR&is_active=true') })
@@ -213,6 +241,30 @@ export function ReceiptEditor() {
               <RiInboxArchiveLine className="size-8 text-text-disabled-300" />
               Pick the gate entry to bring its items here.
             </div>
+          ) : isPhone ? (
+            <div className="px-1 pt-1">
+              <Cards items={form.lines.map((l, i) => ({ l, i }))} getKey={({ l }) => l.gate_line} onOpen={editable ? ({ i }) => setOpenLine(i) : undefined}
+                render={({ l }) => {
+                  const short = Number(l.received_qty || 0) + Number(l.rejected_qty || 0) !== Number(l.challan_qty)
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                        <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(Number(l.received_qty || 0) * Number(l.rate || 0))}</span>
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+                      <CardFigures items={[
+                        ['On challan', `${qty(l.challan_qty)} ${l.uom ?? ''}`],
+                        ['Received', <span key="v" className={short ? 'text-warning-base' : ''}>{qty(l.received_qty)}</span>],
+                        ['Store', `${locations.data?.results.find((x) => x.id === l.location)?.code ?? l.location_code ?? '–'}${l.rack ? ` / ${l.rack}` : ''}`],
+                      ]} />
+                    </span>
+                  )
+                }} />
+              <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950"><span>Total value</span><span className="tabular-nums">₹{money(totalValue)}</span></p>
+              <ReceiptLineSheet line={openLine != null ? form.lines[openLine] : undefined} locations={locations.data?.results ?? []}
+                onChange={(patch) => openLine != null && setLine(openLine, patch)} onClose={() => setOpenLine(null)} />
+            </div>
           ) : (
             <Table dense>
               <thead><tr><Th>Item code</Th><Th>Item name</Th><Th>Unit</Th><Th align="right">Chl. qty</Th><Th align="right">Rec. qty</Th><Th align="right">Rejected</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th></tr></thead>
@@ -243,5 +295,46 @@ export function ReceiptEditor() {
       </div>
       {cancelling && <ReasonDialog title="Cancel this receipt?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
+  )
+}
+
+/** One received item on a phone: how many came in good, how many rejected, the rate, and where it is stored. */
+function ReceiptLineSheet({ line: l, locations, onChange, onClose }: {
+  line?: ReceiptLine; locations: Location[]; onChange: (patch: Partial<ReceiptLine>) => void; onClose: () => void
+}) {
+  const off = l ? Number(l.challan_qty) - Number(l.received_qty || 0) - Number(l.rejected_qty || 0) : 0
+  return (
+    <Sheet open={Boolean(l)} onClose={onClose} icon={RiInboxArchiveLine} title={l?.item_code ?? ''}
+      footer={l && <Button tone="primary" onClick={onClose}>Done</Button>}>
+      {l && (
+        <div className="flex flex-col gap-4 pb-2">
+          <p className="m-0 text-paragraph-md text-text-sub-600">{l.item_name}<br />On the challan: {qty(l.challan_qty)} {l.uom}</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Received (good)">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.received_qty} onChange={(v) => onChange({ received_qty: v })} />
+            </Field>
+            <Field label="Rejected">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rejected_qty} onChange={(v) => onChange({ rejected_qty: v })} />
+            </Field>
+            <Field label="Rate (₹)">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rate} onChange={(v) => onChange({ rate: v })} />
+            </Field>
+            <Field label="Rack"><TextInput size="medium" value={l.rack} onChange={(v) => onChange({ rack: v })} /></Field>
+          </div>
+          <Field label="Store">
+            <Select value={l.location ?? ''} placeholder="Select" onChange={(v) => onChange({ location: v ? Number(v) : null })}
+              options={locations.map((loc) => ({ value: loc.id, label: `${loc.code} - ${loc.name}` }))} />
+          </Field>
+          {off !== 0 && (
+            <p className="m-0 text-paragraph-md text-warning-base">
+              {off > 0 ? `${qty(off)} fewer than the challan.` : `${qty(-off)} more than the challan.`} Check the count before saving.
+            </p>
+          )}
+          <p className="m-0 flex justify-between rounded-2xl bg-bg-white-0 p-4 text-label-md text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+            <span className="text-text-sub-600">Value</span><span className="tabular-nums">₹{money(Number(l.received_qty || 0) * Number(l.rate || 0))}</span>
+          </p>
+        </div>
+      )}
+    </Sheet>
   )
 }

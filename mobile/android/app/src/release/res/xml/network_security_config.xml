@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Release builds (staff and Google Play): secure (https) connections only, whatever test settings
+     the main folder holds. Replaces src/main/res/xml/network_security_config.xml in release builds. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

@@ -5,11 +5,13 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
+import { CardList, ListCard, useLoadMore } from '../components/CardList'
 import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
 import { ButtonLink, Card, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Pager, Select, StatusBadge, Table, Td, Tf, TextInput, Th, Tr, useDebounced, useParamState } from '../components/ui'
 import { date, firstOfMonth, money, today } from '../format'
 import * as Tooltip from '../alignui/tooltip'
 import { cn } from '../alignui/utils/cn'
+import { useIsPhone } from '../platform/screen'
 
 interface Props {
   kind: 'invoices' | 'notes'
@@ -98,16 +100,48 @@ export function DocumentList({ kind }: Props) {
   }
   const beforeTotal = shownKeys.indexOf('total')
 
+  // Phones get cards, 30 at a time as you scroll; tablets and computers keep the table with pages.
+  const isPhone = useIsPhone()
+  const filters = { search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, ordering: '-date' }
+  const cards = useLoadMore<SalesInvoice | SalesNote>(`/sales/${kind}/`, filters, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/sales/' + kind, debounced, status, stage, ewb, from, to, page],
     queryFn: () =>
       api<Page<SalesInvoice | SalesNote>>(
-        `/sales/${kind}/${qs({ search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page, ordering: '-date' })}`,
+        `/sales/${kind}/${qs({ ...filters, page })}`,
       ),
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.results ?? []
   const total = rows.filter((r) => r.status === 'P').reduce((s, r) => s + Number(r.grand_total), 0)
+
+  const statusSelect = (className: string) => (
+    <Select
+      aria-label="Status"
+      className={className}
+      value={stage || status}
+      placeholder="All statuses"
+      options={[
+        { value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' },
+        ...(isInvoice ? [{ value: 'waiting_ewb', label: 'Waiting for e-way bill' }] : []),
+        { value: 'waiting_irn', label: 'Waiting for IRN' },
+        { value: 'done', label: 'All steps done' },
+      ]}
+      // A stage looks at every date: a bill still waiting from last month must show up.
+      onChange={(v) => {
+        const isStage = v.startsWith('waiting_') || v === 'done'
+        setStatus(isStage ? '' : v); setStage(isStage ? v : '')
+        if (isStage) { setFrom(''); setTo('') }
+        setPage(1)
+      }}
+    />
+  )
+  const ewbChip = ewb === 'missing' && (
+    <button type="button" onClick={() => { setEwb(''); setPage(1) }} className="flex items-center gap-1.5 rounded-lg bg-error-lighter px-2.5 py-1.5 text-label-xs text-error-base ring-1 ring-inset ring-error-light" title="Remove this filter">
+      Posted invoices without an e-way bill <RiCloseLine className="size-3.5" />
+    </button>
+  )
 
   return (
     <div>
@@ -142,6 +176,31 @@ export function DocumentList({ kind }: Props) {
           <CountTile key={t.key} kind={kind} tile={t} onClick={() => { if (t.on) { setStatus(''); setStage('') } else t.pick(); setPage(1) }} />
         ))}
       </div>
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Number, party, GSTIN, PO, vehicle" value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            </div>
+            {statusSelect('w-full')}
+            {ewbChip}
+          </div>
+          <CardList list={cards} noun={isInvoice ? 'bills' : 'notes'} getKey={(r) => r.id}
+            empty={isInvoice ? 'No bills for these dates.' : 'No notes for these dates.'}
+            onOpen={(r) => navigate(`/sales/${kind}/${r.id}`)}
+            render={(r) => (
+              <ListCard
+                title={r.number || <span className="font-normal text-text-sub-600">Draft #{r.id}</span>}
+                right={`₹${money(r.grand_total)}`}
+                subtitle={isInvoice ? r.party_name : `${(r as SalesNote).note_type_display} · ${r.party_name}`}
+                meta={date(r.date)}
+                status={<PhoneStatus doc={r} invoice={isInvoice} />}
+              />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, party, GSTIN, PO, vehicle" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -151,30 +210,8 @@ export function DocumentList({ kind }: Props) {
           <InlineField label="To">
             <TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} />
           </InlineField>
-          <Select
-            aria-label="Status"
-            className="w-44"
-            value={stage || status}
-            placeholder="All statuses"
-            options={[
-              { value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' },
-              ...(isInvoice ? [{ value: 'waiting_ewb', label: 'Waiting for e-way bill' }] : []),
-              { value: 'waiting_irn', label: 'Waiting for IRN' },
-              { value: 'done', label: 'All steps done' },
-            ]}
-            // A stage looks at every date: a bill still waiting from last month must show up.
-            onChange={(v) => {
-              const isStage = v.startsWith('waiting_') || v === 'done'
-              setStatus(isStage ? '' : v); setStage(isStage ? v : '')
-              if (isStage) { setFrom(''); setTo('') }
-              setPage(1)
-            }}
-          />
-          {ewb === 'missing' && (
-            <button type="button" onClick={() => { setEwb(''); setPage(1) }} className="flex items-center gap-1.5 rounded-lg bg-error-lighter px-2.5 py-1.5 text-label-xs text-error-base ring-1 ring-inset ring-error-light" title="Remove this filter">
-              Posted invoices without an e-way bill <RiCloseLine className="size-3.5" />
-            </button>
-          )}
+          {statusSelect('w-44')}
+          {ewbChip}
           <span className="flex-1" />
           <ColumnsMenu columns={columns} />
         </FilterBar>
@@ -210,8 +247,19 @@ export function DocumentList({ kind }: Props) {
           <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="documents" />
         )}
       </Card>
+      )}
     </div>
   )
+}
+
+/** A bill's status in words for a phone card (no hover there): what is still to be done, in amber; otherwise where it stands. */
+function PhoneStatus({ doc, invoice }: { doc: SalesInvoice | SalesNote; invoice: boolean }) {
+  const st = doc.status === 'P' ? (doc.stage as Stage | null | undefined) : undefined
+  const left = st ? [invoice && st.ewb === 'waiting' && 'e-way bill', st.irn === 'waiting' && 'IRN'].filter(Boolean) : []
+  if (left.length) {
+    return <span className="shrink-0 text-label-sm text-warning-base">{`${left.join(' and ')} pending`.replace(/^./, (c) => c.toUpperCase())}</span>
+  }
+  return <StatusBadge status={doc.status} label={doc.status_display} />
 }
 
 /** A table cell that opens its own page wherever it is clicked, instead of the row's. Empty: a dash, and on hover what a click does. */

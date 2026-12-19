@@ -9,12 +9,15 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { Location, Party, PackingLineT, PackingList, PackPendingLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { Sheet } from '../../components/Sheet'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, InlineField, Loading, Notice, PageHeader,
   Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { date, firstOfMonth, localInput, money, qty, today } from '../../format'
+import { useIsPhone } from '../../platform/screen'
 import { useParty, useSeries } from '../purchase/common'
 
 export const PACK_TYPES = [
@@ -44,7 +47,10 @@ export function PackingListList() {
   const [to, setTo] = useState(today())
   const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
+  const isPhone = useIsPhone()
+  const cards = useLoadMore<PackingList>('/despatch/packing-lists/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/despatch/packing-lists', debounced, status, from, to, page],
     queryFn: () => api<Page<PackingList>>(`/despatch/packing-lists/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
     placeholderData: keepPreviousData,
@@ -57,6 +63,24 @@ export function PackingListList() {
         {can('despatch.add_packinglist') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/packing-lists/new">New packing list</ButtonLink>}
       </PageHeader>
       <ErrorBanner error={list.error} />
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Number, customer, vehicle, DI no." value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            </div>
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" options={[{ value: 'A', label: 'Active' }, { value: 'X', label: 'Cancelled' }]} onChange={setStatus} />
+          </div>
+          <CardList list={cards} noun="packing lists" getKey={(r) => r.id} empty="No packing lists for these dates."
+            onOpen={(r) => navigate(`/despatch/packing-lists/${r.id}`)}
+            render={(r) => (
+              <ListCard title={r.number} right={`₹${money(r.total_value)}`} subtitle={r.party_name}
+                meta={`${date(r.date)} · ${qty(r.total_qty)} pcs · ${r.total_packets} packets`} status={<BillingBadge packing={r} />} />
+            )} />
+        </>
+      ) : (
       <Card flush>
         <FilterBar>
           <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, customer, vehicle, DI no." value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
@@ -78,7 +102,7 @@ export function PackingListList() {
                   <Td align="right" className="tabular-nums">{r.total_packets}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.gross_weight_kg)}</Td>
                   <Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
-                  <Td>{r.status === 'X' ? <StatusBadge status="X" label="Cancelled" /> : <StatusBadge status={BILLING[r.billing][0] === 'completed' ? 'P' : BILLING[r.billing][0] === 'disabled' ? 'C' : 'D'} label={BILLING[r.billing][1]} />}</Td>
+                  <Td><BillingBadge packing={r} /></Td>
                 </Tr>
               ))}
               {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiArchive2Line}>No packing lists in this period.</EmptyRow>}
@@ -87,8 +111,15 @@ export function PackingListList() {
         </div>
         {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="packing lists" />}
       </Card>
+      )}
     </div>
   )
+}
+
+function BillingBadge({ packing: r }: { packing: PackingList }) {
+  if (r.status === 'X') return <StatusBadge status="X" label="Cancelled" />
+  const [tone, label] = BILLING[r.billing]
+  return <StatusBadge status={tone === 'completed' ? 'P' : tone === 'disabled' ? 'C' : 'D'} label={label} />
 }
 
 type Pick = { qty: string; di_line: number | null; pack_qty: string; id?: number }
@@ -113,6 +144,8 @@ export function PackingListEditor() {
   const [cancelling, setCancelling] = useState(false)
   const [fileError, setFileError] = useState<unknown>(null)
   const [quick, setQuick] = useState<{ item: string; qty: string }>({ item: '', qty: '' })
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<number | null>(null)
 
   const packing = useQuery({ queryKey: ['/despatch/packing-lists', id], queryFn: () => api<PackingList>(`/despatch/packing-lists/${id}/`), enabled: !isNew })
   const series = useSeries('PK')
@@ -258,7 +291,7 @@ export function PackingListEditor() {
         {editable ? (
           <Card title="Open order lines" icon={RiFileList3Line} bodyClassName="p-3"
             description={form.party ? 'Type the quantity packed against each order line. Packets = quantity ÷ quantity per packet, rounded up.' : 'Pick the customer and the despatch location first.'}
-            actions={items.length > 0 ? (
+            actions={items.length > 0 && !isPhone ? (
               <div className="flex items-center gap-2">
                 <Select size="xsmall" className="w-56" aria-label="Item to fill" value={quick.item} placeholder="Fill one item oldest order first…"
                   options={items.map((r) => ({ value: String(r.item), label: `${r.item_code} - ${r.item_name}` }))} onChange={(v) => setQuick({ ...quick, item: v })} />
@@ -267,6 +300,50 @@ export function PackingListEditor() {
               </div>
             ) : undefined}>
             {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+            {isPhone ? (
+              <>
+                {items.length > 0 && (
+                  <div className="mb-3 flex flex-col gap-2 rounded-2xl bg-bg-weak-50 p-3">
+                    <span className="text-paragraph-sm text-text-sub-600">Fill one item, oldest order first</span>
+                    <Select className="w-full" aria-label="Item to fill" value={quick.item} placeholder="Pick the item"
+                      options={items.map((r) => ({ value: String(r.item), label: `${r.item_code} - ${r.item_name}` }))} onChange={(v) => setQuick({ ...quick, item: v })} />
+                    <div className="flex gap-2">
+                      <TextInput className="flex-1" align="right" type="number" inputMode="decimal" step="any" aria-label="Quantity to fill" placeholder="Quantity" value={quick.qty} onChange={(v) => setQuick({ ...quick, qty: v })} />
+                      <Button tone="soft" icon={RiMagicLine} disabled={!quick.item || !quick.qty} onClick={fillFifo}>Fill</Button>
+                    </div>
+                  </div>
+                )}
+                <Cards items={rows} getKey={(r) => r.order_line} onOpen={(r) => setOpenLine(r.order_line)}
+                  marked={(r) => Number(picks[r.order_line]?.qty || 0) > 0}
+                  empty={form.party ? (pending.isLoading ? 'Loading…' : 'This customer has no open order lines with balance. Add a customer order first.') : 'Pick the customer first.'}
+                  render={(r) => {
+                    const pk = picks[r.order_line]
+                    return (
+                      <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                        <span className="flex items-baseline justify-between gap-3">
+                          <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                          {Number(pk?.qty || 0) > 0 && <span className="shrink-0 text-label-md tabular-nums text-primary-base">Packing {qty(pk.qty)}</span>}
+                        </span>
+                        <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+                        <span className="text-paragraph-sm text-text-sub-600">{r.order_number} · {date(r.order_date)}{r.customer_po_no ? ` · ${r.customer_po_no}` : ''}</span>
+                        <CardFigures items={[
+                          ['Balance', r.open_ended ? 'Open order' : qty(r.balance_qty)],
+                          ['Free stock', <span key="v" className={Number(r.free_stock) <= 0 ? 'text-error-base' : ''}>{qty(r.free_stock)}</span>],
+                          ['Packets', pk?.qty ? packets(pk.qty, pk.pack_qty || r.pack_qty) : '–'],
+                        ]} />
+                      </span>
+                    )
+                  }} />
+                {chosen.length > 0 && (
+                  <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+                    <span>{chosen.length} line{chosen.length === 1 ? '' : 's'} · {totalPackets} packet{totalPackets === 1 ? '' : 's'}</span>
+                    <span className="tabular-nums">{qty(totalQty)} pcs</span>
+                  </p>
+                )}
+                <PackLineSheet row={rows.find((r) => r.order_line === openLine) ?? null} pick={openLine != null ? picks[openLine] : undefined}
+                  onChange={(patch) => openLine != null && setPick(openLine, patch)} onClose={() => setOpenLine(null)} />
+              </>
+            ) : (
             <Table dense>
               <thead><tr>
                 <Th>Order</Th><Th className="min-w-[180px]">Item</Th><Th>Cust. part</Th><Th align="right">Rate</Th><Th align="right">Balance</Th><Th align="right">Free stock</Th>
@@ -306,6 +383,7 @@ export function PackingListEditor() {
                 </tr></tfoot>
               )}
             </Table>
+            )}
           </Card>
         ) : p && <SavedLines packing={p} />}
       </div>
@@ -314,7 +392,83 @@ export function PackingListEditor() {
   )
 }
 
+/** One open order line on a phone: how much to pack now, per packet, and against which DI. */
+function PackLineSheet({ row: r, pick, onChange, onClose }: {
+  row: PackPendingLine | null; pick?: Pick; onChange: (patch: Partial<Pick>) => void; onClose: () => void
+}) {
+  const over = r && pick && !r.open_ended && Number(pick.qty || 0) > Number(r.balance_qty)
+  return (
+    <Sheet open={Boolean(r)} onClose={onClose} title={r?.item_code ?? ''} icon={RiArchive2Line}
+      footer={r && (
+        <>
+          <Button onClick={() => { onChange({ qty: '' }); onClose() }}>Not packing</Button>
+          <Button tone="primary" onClick={onClose}>Done</Button>
+        </>
+      )}>
+      {r && (
+        <div className="flex flex-col gap-4 pb-2">
+          <p className="m-0 text-paragraph-md text-text-sub-600">{r.item_name}<br />{r.order_number} · {date(r.order_date)}{r.customer_item_code ? ` · part ${r.customer_item_code}` : ''}</p>
+          <div className="rounded-2xl bg-bg-white-0 px-4 pb-4 pt-3 ring-1 ring-inset ring-stroke-soft-200">
+            <CardFigures items={[
+              ['Balance', r.open_ended ? 'Open' : qty(r.balance_qty)],
+              ['Free stock', <span key="v" className={Number(r.free_stock) <= 0 ? 'text-error-base' : ''}>{qty(r.free_stock)}</span>],
+              ['Rate', `₹${money(r.rate)}`],
+            ]} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Pack quantity" error={over ? 'More than the order balance' : undefined}>
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0" hasError={Boolean(over)}
+                value={pick?.qty ?? ''} onChange={(v) => onChange({ qty: v })} />
+            </Field>
+            <Field label="Per packet">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={pick?.pack_qty || r.pack_qty} onChange={(v) => onChange({ pack_qty: v })} />
+            </Field>
+          </div>
+          {r.di_lines.length > 0 && (
+            <Field label="Against DI">
+              <Select value={pick?.di_line ?? ''} placeholder="No DI"
+                options={r.di_lines.map((d) => ({ value: d.di_line, label: `${d.di_no} · ${date(d.di_date)} · balance ${qty(d.balance_qty)}` }))}
+                onChange={(v) => onChange({ di_line: v ? Number(v) : null })} />
+            </Field>
+          )}
+          <p className="m-0 flex justify-between rounded-2xl bg-bg-white-0 p-4 text-label-md text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+            <span className="text-text-sub-600">Packets</span>
+            <span className="tabular-nums">{pick?.qty ? packets(pick.qty, pick.pack_qty || r.pack_qty) : '–'}</span>
+          </p>
+        </div>
+      )}
+    </Sheet>
+  )
+}
+
 function SavedLines({ packing }: { packing: PackingList }) {
+  const navigate = useNavigate()
+  const isPhone = useIsPhone()
+  if (isPhone) {
+    return (
+      <Card title="Packed items" icon={RiArchive2Line} bodyClassName="p-3">
+        <Cards items={packing.lines} getKey={(l) => l.id ?? `n${l.line_no}`}
+          render={(l: PackingLineT) => (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(l.qty)} {l.uom}</span>
+              </span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+              <span className="text-paragraph-sm text-text-sub-600">{l.order_number}{l.di_no ? ` · DI ${l.di_no}` : ''}</span>
+              <CardFigures items={[['Packets', l.packets], ['Net wt', `${qty(l.net_weight_kg)} kg`], ['Invoice',
+                l.expired_at ? 'Expired' : l.invoice
+                  ? <button type="button" className="text-primary-base" onClick={() => navigate(`/sales/invoices/${l.invoice}`)}>{l.invoice_number}</button>
+                  : 'Not billed']]} />
+            </span>
+          )} />
+        <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+          <span>{packing.total_packets} packets · gross {qty(packing.gross_weight_kg)} kg</span>
+          <span className="tabular-nums">{qty(packing.total_qty)} pcs</span>
+        </p>
+      </Card>
+    )
+  }
   return (
     <Card title="Packed items" icon={RiArchive2Line} bodyClassName="p-3">
       <Table dense>

@@ -153,7 +153,7 @@ function UpdatedButton({ at, fetching, failed, onRefresh }: { at: number; fetchi
   )
 }
 
-const TONE_ICON: Record<Tone, { icon: typeof RiAlertFill; color: string }> = {
+export const TONE_ICON: Record<Tone, { icon: typeof RiAlertFill; color: string }> = {
   error: { icon: RiAlertFill, color: 'var(--dash-over)' },
   warning: { icon: RiTimeFill, color: 'var(--dash-warn)' },
   information: { icon: RiRecordCircleLine, color: 'var(--text-soft-400)' },
@@ -360,7 +360,7 @@ function MadeHero({ production, today }: { production: ProductionSection; today:
 
 /* ------------------------------------------------------------- needs attention */
 
-function AttentionRow({ item }: { item: AttentionItem }) {
+export function AttentionRow({ item }: { item: AttentionItem }) {
   const tone = TONE_ICON[item.tone] ?? TONE_ICON.information
   const Icon = tone.icon
   return (

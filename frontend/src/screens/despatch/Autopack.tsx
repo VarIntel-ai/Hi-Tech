@@ -5,7 +5,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { BillableLine, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
 } from '../../components/ui'
@@ -24,6 +26,7 @@ function LineTable({ rows, picked, toggle, toggleAll, showParty }: {
   rows: BillableLine[]; picked: Set<number>; toggle: (id: number) => void; toggleAll: (on: boolean) => void; showParty?: boolean
 }) {
   const sel = rows.filter((r) => picked.has(r.id))
+  if (useIsPhone()) return <LineCards rows={rows} picked={picked} toggle={toggle} toggleAll={toggleAll} showParty={showParty} />
   return (
     <Table dense>
       <thead><tr>
@@ -62,6 +65,44 @@ function LineTable({ rows, picked, toggle, toggleAll, showParty }: {
   )
 }
 
+/** The same lines on a phone: one card each, a tap ticks it; the ticked total sits under the list. */
+function LineCards({ rows, picked, toggle, toggleAll, showParty }: {
+  rows: BillableLine[]; picked: Set<number>; toggle: (id: number) => void; toggleAll: (on: boolean) => void; showParty?: boolean
+}) {
+  if (!rows.length) return null
+  const sel = rows.filter((r) => picked.has(r.id))
+  const all = sel.length === rows.length
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between px-1">
+        <span className="text-paragraph-sm text-text-sub-600">{sel.length ? `${sel.length} of ${rows.length} ticked` : `${rows.length} line${rows.length === 1 ? '' : 's'}, tap to tick`}</span>
+        <Button tone="ghost" onClick={() => toggleAll(!all)}>{all ? 'Untick all' : 'Tick all'}</Button>
+      </div>
+      <Cards items={rows} getKey={(r) => r.id} picked={(r) => picked.has(r.id)} onOpen={(r) => toggle(r.id)}
+        render={(r) => (
+          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(r.value)}</span>
+            </span>
+            <span className="truncate text-paragraph-sm text-text-sub-600">{showParty ? r.party_name : r.item_name}</span>
+            <span className="text-paragraph-sm text-text-sub-600">{r.packing_number} · {date(r.packing_date)} · {r.location_code}</span>
+            <CardFigures items={[
+              ['Qty', `${qty(r.qty)} ${r.uom}`], ['Packets', r.packets],
+              ['Age', <span key="v" className={r.age_days > 7 ? 'text-warning-base' : ''}>{r.age_days} day{r.age_days === 1 ? '' : 's'}</span>],
+            ]} />
+          </span>
+        )} />
+      {sel.length > 0 && (
+        <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+          <span>{qty(sel.reduce((s, r) => s + Number(r.qty), 0))} pcs · {sel.reduce((s, r) => s + r.packets, 0)} packets</span>
+          <span className="tabular-nums">₹{money(sel.reduce((s, r) => s + Number(r.value), 0))}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
 function usePicked(rows: BillableLine[]) {
   const [picked, setPicked] = useState<Set<number>>(new Set())
   useEffect(() => { setPicked((p) => new Set([...p].filter((id) => rows.some((r) => r.id === id)))) }, [rows])
@@ -97,6 +138,7 @@ export function Autopack() {
     const pick = (openChallans.data.length > 0 ? bj : normal) ?? normal
     if (pick) setSeriesId(pick.id)
   }, [openChallans.data, series.data])
+  const isPhone = useIsPhone()
   const locations = new Set(rows.filter((r) => picked.has(r.id)).map((r) => r.location))
   const make = useMutation({
     mutationFn: () => api<{ invoice: number; grand_total: string }>('/despatch/autopack/', {
@@ -121,9 +163,9 @@ export function Autopack() {
       {locations.size > 1 && <Notice tone="warning">The ticked lines are packed at different locations. One invoice can despatch from one location only.</Notice>}
       <Card flush>
         <FilterBar>
-          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="Pick the customer" /></div>
+          <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="Pick the customer" /></div>
           <InlineField label="Invoice date"><TextInput type="date" className="w-40" value={when} onChange={setWhen} /></InlineField>
-          <Select aria-label="Invoice series" className="w-56" value={seriesId} onChange={(v) => setSeriesId(Number(v))}
+          <Select aria-label="Invoice series" className="w-56 max-md:w-full" value={seriesId} onChange={(v) => setSeriesId(Number(v))}
             options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
         </FilterBar>
         <div className="p-2">
@@ -135,11 +177,21 @@ export function Autopack() {
           ) : <EmptyState>Pick the customer to see their packing lists waiting for an invoice.</EmptyState>}
         </div>
       </Card>
+      {/* On a phone the button also waits at the bottom, under the thumb, once something is ticked. */}
+      {isPhone && picked.size > 0 && can('sales.add_salesinvoice') && (
+        <div className="sticky bottom-0 z-10 mt-4 rounded-2xl bg-bg-white-0/90 p-3 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 backdrop-blur">
+          <Button tone="primary" icon={RiMagicLine} className="w-full" disabled={!seriesId || locations.size > 1 || make.isPending} onClick={() => make.mutate()}>
+            {make.isPending ? 'Making invoice…' : `Make invoice from ${picked.size} line${picked.size === 1 ? '' : 's'}`}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
 
 function EmptyState({ children }: { children: React.ReactNode }) {
+  const isPhone = useIsPhone()
+  if (isPhone) return <p className="px-4 py-10 text-center text-paragraph-sm text-text-sub-600">{children}</p>
   return <Table><tbody><EmptyRow colSpan={1} icon={RiCheckboxMultipleLine}>{children}</EmptyRow></tbody></Table>
 }
 
@@ -152,6 +204,7 @@ export function PackingExpire() {
   const billable = useBillable(partyId)
   const rows = useMemo(() => billable.data ?? [], [billable.data])
   const { picked, toggle, toggleAll, clear } = usePicked(rows)
+  const isPhone = useIsPhone()
   const history = useQuery({
     queryKey: ['/despatch/expired', partyId],
     queryFn: () => api<{ id: number; packing_number: string; packing_date: string; party_name: string; item_code: string; item_name: string; qty: string; expired_at: string; expired_by: string }[]>(`/despatch/expired/${qs({ party: partyId })}`),
@@ -179,7 +232,7 @@ export function PackingExpire() {
       <div className="flex flex-col gap-6">
         <Card flush>
           <FilterBar>
-            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
+            <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
           </FilterBar>
           <div className="p-2">
             <LineTable rows={rows} picked={picked} toggle={toggle} toggleAll={toggleAll} showParty />
@@ -187,6 +240,19 @@ export function PackingExpire() {
           </div>
         </Card>
         <Card title="Expired earlier" icon={RiHistoryLine} bodyClassName="p-3">
+          {isPhone ? (
+            <Cards items={history.data ?? []} getKey={(h) => h.id} empty="Nothing expired yet."
+              render={(h) => (
+                <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{h.item_code}</span>
+                    <span className="shrink-0 text-label-md tabular-nums">{qty(h.qty)}</span>
+                  </span>
+                  <span className="truncate text-paragraph-sm text-text-sub-600">{h.party_name} · {h.packing_number}</span>
+                  <span className="text-paragraph-sm text-text-sub-600">{dateTime(h.expired_at)} · {h.expired_by}</span>
+                </span>
+              )} />
+          ) : (
           <Table dense>
             <thead><tr><Th>Packing list</Th><Th>Customer</Th><Th>Item</Th><Th align="right">Qty</Th><Th>Expired</Th></tr></thead>
             <tbody>
@@ -202,8 +268,16 @@ export function PackingExpire() {
               {!history.isLoading && !history.data?.length && <EmptyRow colSpan={5} icon={RiHistoryLine}>Nothing expired yet.</EmptyRow>}
             </tbody>
           </Table>
+          )}
         </Card>
       </div>
+      {isPhone && picked.size > 0 && can('despatch.expire_packingline') && (
+        <div className="sticky bottom-0 z-10 mt-4 rounded-2xl bg-bg-white-0/90 p-3 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 backdrop-blur">
+          <Button tone="danger" icon={RiCalendarCloseLine} className="w-full" disabled={expire.isPending} onClick={() => expire.mutate()}>
+            Expire {picked.size} line{picked.size === 1 ? '' : 's'}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

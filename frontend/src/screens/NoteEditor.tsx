@@ -1,6 +1,6 @@
 import { ShareMenu } from '../components/ShareMenu'
 import {
-  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
+  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileCopyLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -53,7 +53,7 @@ export function NoteEditor() {
   // A note is issued under the GSTIN of the invoice it corrects (else its store's): offer only that GSTIN's series.
   const againstInvoice = useQuery({
     queryKey: ['/sales/invoices', form.against_invoice],
-    queryFn: () => api<{ seller_gstin?: string }>(`/sales/invoices/${form.against_invoice}/`),
+    queryFn: () => api<SalesInvoice & { seller_gstin?: string }>(`/sales/invoices/${form.against_invoice}/`),
     enabled: Boolean(form.against_invoice),
   })
   const sellerGstin = (form.against_invoice ? againstInvoice.data?.seller_gstin : undefined)
@@ -71,6 +71,17 @@ export function NoteEditor() {
 
   const editable = status === 'D' && (isNew ? can('sales.add_salesnote') : can('sales.change_salesnote'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
+  // A full return or a rate correction usually covers the bill's own items: copy them in to edit, not retype.
+  const copyBillLines = () => {
+    const bill = againstInvoice.data
+    if (!bill) return
+    set({
+      lines: bill.lines.filter((l) => l.item).map((l) => ({
+        ...blankLine(), item: l.item, item_code: l.item_code, description: l.description, qty: l.qty,
+        rate: form.reason === 'RATE' ? '0' : l.rate, discount_pct: l.discount_pct || '0',
+      })),
+    })
+  }
 
   const payload = () => ({
     ...form,
@@ -138,6 +149,14 @@ export function NoteEditor() {
                   display={(i) => `${i.number} · ${fmtDate(i.date)} · ₹${money(i.grand_total)}`}
                   onChange={(iid) => set({ against_invoice: iid })} aria-label="Against invoice" />
               </Field>
+              {editable && form.against_invoice && (
+                <div className="col-span-full flex flex-wrap items-center gap-2">
+                  <Button icon={RiFileCopyLine} onClick={copyBillLines} disabled={!againstInvoice.data}>Copy the bill's items</Button>
+                  <span className="text-paragraph-xs text-text-sub-600">
+                    {form.reason === 'RATE' ? 'Quantities come over; enter the rate difference on each line.' : 'Items, quantities and rates come over; change what differs.'}
+                  </span>
+                </div>
+              )}
               <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
             </FormGrid>
           </Card>

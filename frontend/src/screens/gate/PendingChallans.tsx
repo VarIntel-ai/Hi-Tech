@@ -2,10 +2,12 @@ import { ShareMenu } from '../../components/ShareMenu'
 import { useQuery } from '@tanstack/react-query'
 import { RiFileExcel2Line, RiTimeLine } from '@remixicon/react'
 import { useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { Item, Party, PendingChallanRow } from '../../api/types'
+import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { useIsPhone } from '../../platform/screen'
 import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
 import { date, qty, today } from '../../format'
 
@@ -50,6 +52,8 @@ export function PendingChallans() {
     return [...byParty.entries()]
   }, [rows])
   const sum = (list: PendingChallanRow[], k: 'received_qty' | 'dispatched_qty' | 'rejected_qty' | 'balance_qty') => list.reduce((s, r) => s + Number(r[k]), 0)
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
 
   return (
     <div>
@@ -62,10 +66,10 @@ export function PendingChallans() {
         <FilterBar className="no-print">
           <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
           <InlineField label="Up to"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
-          <div className="w-60">
+          <div className="w-60 max-md:w-full">
             <Lookup<Party> endpoint="/masters/parties/" value={party} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id)} placeholder="All parties" aria-label="Party" />
           </div>
-          <div className="w-60">
+          <div className="w-60 max-md:w-full">
             <Lookup<Item> endpoint="/masters/items/" value={item} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id)} placeholder="All items" aria-label="Item" />
           </div>
           <Select aria-label="Show" className="w-36" value={show} onChange={setShow}
@@ -76,6 +80,39 @@ export function PendingChallans() {
           <HintText>Dispatches on posted sales invoices to the same party for the same item are set against the oldest challan first. Under GST, material received for job work must go back within one year; challans older than 300 days are highlighted.</HintText>
         </div>
         <div className="p-2">
+          {isPhone ? (
+            <div className="flex flex-col gap-5 px-1">
+              {groups.map(([code, p]) => {
+                const all = [...p.items.values()].flat()
+                return (
+                  <section key={code}>
+                    <h2 className="mb-2 flex items-baseline justify-between gap-3 px-1 text-label-md text-text-strong-950">
+                      <span className="truncate">{p.name}</span><span className="shrink-0 tabular-nums">{qty(sum(all, 'balance_qty'))} left</span>
+                    </h2>
+                    <Cards items={all} getKey={(r) => `${r.receipt_id}-${r.item}`} onOpen={(r) => navigate(`/gate/receipts/${r.receipt_id}`)}
+                      render={(r) => {
+                        const overdue = r.age_days > 300 && Number(r.balance_qty) > 0
+                        return (
+                          <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                            <span className="flex items-baseline justify-between gap-3">
+                              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.balance_qty)} left</span>
+                            </span>
+                            <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+                            <span className="text-paragraph-sm text-text-sub-600">{r.receipt_number} · F57 {r.f57_no || r.challan_no} · {date(r.f57_date || r.challan_date)}</span>
+                            <CardFigures items={[
+                              ['Received', qty(r.received_qty)], ['Sent back', qty(r.dispatched_qty)],
+                              ['Age', <span key="v" className={overdue ? 'text-error-base' : ''}>{r.age_days} days</span>],
+                            ]} />
+                          </span>
+                        )
+                      }} />
+                  </section>
+                )
+              })}
+              {!report.isLoading && !rows.length && <p className="py-10 text-center text-paragraph-sm text-text-sub-600">Nothing pending for these filters.</p>}
+            </div>
+          ) : (
           <Table dense>
             <thead>
               <tr><Th>Entry no.</Th><Th>F57 no. & date</Th><Th>PO no.</Th><Th>Challan no. & date</Th><Th align="right">Rec. qty</Th><Th align="right">Desp. qty</Th><Th align="right">Rej./scrap</Th><Th align="right">Bal. qty</Th><Th align="right">Age (days)</Th></tr>
@@ -103,6 +140,7 @@ export function PendingChallans() {
             ))}
             {!report.isLoading && !rows.length && <tbody><EmptyRow colSpan={9} icon={RiTimeLine}>Nothing pending for these filters.</EmptyRow></tbody>}
           </Table>
+          )}
         </div>
       </Card>
     </div>

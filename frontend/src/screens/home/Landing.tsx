@@ -11,10 +11,17 @@ import { Reveal } from '../../components/motion'
 import { ButtonLink, cn } from '../../components/ui'
 import { today as localToday } from '../../format'
 import { APPS, ErpIcon } from '../launcher/apps'
+import { useIsPhone } from '../../platform/screen'
+import { PhoneHome } from './PhoneHome'
 import { GlobalSearch } from './search'
 import { greeting, longDate } from './story'
 
 const ERP = APPS.find((a) => a.key === 'erp')!
+
+/** Home at "/": the phone version on phones, the landing page on tablets and computers. */
+export function HomeScreen() {
+  return useIsPhone() ? <PhoneHome /> : <Landing />
+}
 
 export function Landing() {
   const { user, company, can } = useSession()

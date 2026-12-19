@@ -2,7 +2,8 @@ from decimal import Decimal
 
 import django_filters
 from django.core.exceptions import ValidationError
-from django.db.models import F, Q, Sum
+from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Greatest, NullIf
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -11,8 +12,9 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
+from apps.core.grid import CHOICE, DATE, NUMBER, Col
 from apps.core.models import FinancialYear
 from apps.core.permissions import require_perm
 from apps.masters.models import Party
@@ -20,7 +22,8 @@ from apps.masters.models import Party
 from . import reports
 from . import serializers as s
 from . import vouchers as voucher_services
-from .models import AccountGroup, AccountVoucher, Adjustment, LedgerAccount, OpenItem, Voucher, VoucherLine
+from .models import AccountGroup, AccountVoucher, AccountVoucherLine, Adjustment, LedgerAccount, OpenItem, TdsSection, Voucher, VoucherLine
+from .setup import ensure_tds_sections
 
 
 class AccountGroupViewSet(CompanyScopedViewSet):
@@ -33,11 +36,13 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
     queryset = LedgerAccount.objects.select_related("group")
     serializer_class = s.LedgerAccountSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "group": "group__name", "system": "system_key", "opening": "opening_balance"}
     filterset_fields = ["group", "is_active"]
 
     @action(detail=True)
     def statement(self, request, pk=None):
         """Ledger statement with running balance (debit positive)."""
+        # One unit only: a ledger is one unit's book of account (books are kept per PAN).
         account = self.get_object()
         start = parse_date(request.query_params.get("from", "")) or None
         end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
@@ -49,13 +54,18 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
             lines = lines.filter(voucher__date__gte=start)
         balance = opening
         rows = []
-        for line in lines.select_related("voucher").order_by("voucher__date", "voucher_id"):
+        lines = list(lines.select_related("voucher").order_by("voucher__date", "voucher_id", "id"))
+        other_side = {}
+        for start_at in range(0, len(lines), 500):  # the other side of each voucher (legacy VDATA.PARTICULAR)
+            other_side.update(reports.particulars(lines[start_at:start_at + 500]))
+        for line in lines:
             balance += line.debit - line.credit
             rows.append(
                 {
                     "date": line.voucher.date,
                     "voucher_type": line.voucher.get_voucher_type_display(),
                     "number": line.voucher.number,
+                    "particulars": other_side[line.pk],
                     "narration": line.narration or line.voucher.narration,
                     "debit": str(line.debit),
                     "credit": str(line.credit),
@@ -65,6 +75,18 @@ class LedgerAccountViewSet(CompanyScopedViewSet):
         return Response({"account": str(account), "opening": str(opening), "closing": str(balance), "rows": rows})
 
 
+class TdsSectionViewSet(CompanyScopedViewSet):
+    """TDS sections (194C, 194J, 194I, 194Q ...) with their rates and payable ledger. Seeded on first use."""
+
+    queryset = TdsSection.objects.select_related("ledger")
+    serializer_class = s.TdsSectionSerializer
+    pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        ensure_tds_sections(self.get_company())
+        return super().list(request, *args, **kwargs)
+
+
 class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     queryset = Voucher.objects.prefetch_related("lines__account")
     serializer_class = s.VoucherSerializer
@@ -72,7 +94,13 @@ class VoucherViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     search_fields = ["number", "narration"]
 
     def get_queryset(self):
-        return super().get_queryset().filter(company=get_company(self.request))
+        return super().get_queryset().filter(company__in=get_companies(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Voucher)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Voucher)
 
 
 class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
@@ -85,13 +113,18 @@ class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 
     def get_queryset(self):
         side = OpenItem.Side.PAYABLE if self.request.query_params.get("side") == "P" else OpenItem.Side.RECEIVABLE
-        qs = super().get_queryset().filter(company=get_company(self.request), side=side, is_cancelled=False)
+        qs = super().get_queryset().filter(company__in=get_companies(self.request), side=side, is_cancelled=False).billwise()
         if self.request.query_params.get("all") != "1":
             qs = qs.exclude(amount=F("settled"))
         return qs
 
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, OpenItem)
+
     @action(detail=False)
     def ageing(self, request):
+        companies = get_companies(request)
+        codes = {c.pk: c.code for c in companies} if len(companies) > 1 else None
         today = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
         buckets = [("not_due", None, 0), ("0_30", 1, 30), ("31_60", 31, 60), ("61_90", 61, 90), ("over_90", 91, None)]
         result = {}
@@ -99,6 +132,8 @@ class OpenItemViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
             row = result.setdefault(
                 item.party_id, {"party": item.party_id, "party_name": item.party.name, **{b[0]: Decimal(0) for b in buckets}, "total": Decimal(0)}
             )
+            if codes:
+                row.update(_unit=item.company_id, _unit_code=codes[item.company_id])
             days = (today - item.due_date).days
             for key, low, high in buckets:
                 if (low is None and days <= 0) or (low is not None and days >= low and (high is None or days <= high)):
@@ -121,6 +156,20 @@ class AccountVoucherFilter(django_filters.FilterSet):
         fields = ["kind", "status", "book", "series", "is_pdc"]
 
 
+_DEC = DecimalField(max_digits=16, decimal_places=2)
+
+
+def _line_total(field):
+    """A voucher's total debit or credit, as a sub-query so a search through its lines cannot multiply it."""
+    total = (AccountVoucherLine.objects.filter(voucher=OuterRef("pk")).order_by().values("voucher")
+             .annotate(t=Sum(field)).values("t"))
+    return Coalesce(Subquery(total, output_field=_DEC), Value(Decimal(0)), output_field=_DEC)
+
+
+# Into the cash or bank book (received) less out of it (paid), as the list shows it.
+_BOOK_IN = _line_total("credit") - _line_total("debit")
+
+
 class AccountVoucherViewSet(CompanyScopedViewSet):
     """Cash voucher (legacy S7003), bank voucher (S7004), journal voucher (S7002)."""
 
@@ -130,6 +179,19 @@ class AccountVoucherViewSet(CompanyScopedViewSet):
     filterset_class = AccountVoucherFilter
     search_fields = ["number", "narration", "cheque_no", "utr_no", "lines__account__name"]
     ordering_fields = ["date", "number"]
+    # The voucher lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "book": Col("book__name"),
+        "accounts": Col("lines__account__name", many=True),
+        "narration": Col("narration"),
+        "cheque": Col("grid_cheque", annotate=Coalesce(NullIf("cheque_no", Value("")), "utr_no")),
+        "amount": Col("grid_amount", NUMBER, annotate=Greatest(_line_total("debit"), _line_total("credit"), output_field=_DEC)),
+        "received": Col("grid_received", NUMBER, annotate=Greatest(_BOOK_IN, Value(Decimal(0)), output_field=_DEC)),
+        "paid": Col("grid_paid", NUMBER, annotate=Greatest(Value(Decimal(0)) - _BOOK_IN, Value(Decimal(0)), output_field=_DEC)),
+        "status": Col("status", CHOICE),
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -184,6 +246,7 @@ def _item_row(i):
 @api_view(["GET"])
 def party_bills(request):
     """Open bills of the party behind a ledger (?ledger=) or a party (?party=), both sides, for adjusting."""
+    # One unit only: picks bills into a voucher or adjustment of the working unit.
     require_perm(request, "accounts.view_openitem")
     company = get_company(request)
     party = None
@@ -193,16 +256,21 @@ def party_bills(request):
         party = Party.objects.filter(company=company, pk=request.query_params["party"]).first()
     if party is None:
         return Response({"party": None, "bills": []})
+    billwise = party.ledger.billwise if party.ledger_id else True
+    info = {"id": party.pk, "name": party.name, "party_type": party.party_type, "billwise": billwise}
+    if not billwise:
+        return Response({"party": info, "bills": []})  # not kept bill by bill: nothing to adjust
     items = OpenItem.objects.filter(company=company, party=party, is_cancelled=False).exclude(amount=F("settled"))
     if request.query_params.get("side") in ("R", "P"):
         items = items.filter(side=request.query_params["side"])
-    return Response({"party": {"id": party.pk, "name": party.name, "party_type": party.party_type},
+    return Response({"party": info,
                      "bills": [_item_row(i) for i in items.order_by("doc_date", "id")]})
 
 
 @api_view(["GET"])
 def books(request):
     """Cash and bank ledgers, with today's balance."""
+    # One unit only: cash and bank books are books of account, kept per PAN.
     require_perm(request, "accounts.view_voucher")
     company = get_company(request)
     qs = LedgerAccount.objects.filter(company=company, is_active=True).filter(
@@ -220,7 +288,16 @@ class AdjustmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
     filterset_fields = ["party", "side", "is_cancelled"]
 
     def get_queryset(self):
+        # Reading may cover every ticked unit; cancelling works in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=get_company(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Adjustment)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Adjustment)
 
     def create(self, request):
         require_perm(request, "accounts.add_adjustment")
@@ -248,6 +325,8 @@ class AdjustmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
 
 
 # ---------------------------------------------------------------- books of account
+# One unit only for everything below: books of account (trial balance, P&L, balance sheet, day book, bank
+# reconciliation, Tally export) are kept per PAN, and the financial year is the working unit's.
 
 
 def _period(request):
@@ -299,6 +378,44 @@ def bank_reco(request):
         raise ValidationError({"book": "Choose a bank account."})
     as_on = parse_date(request.query_params.get("as_on", "")) or timezone.localdate()
     return Response({"book": book.name, "as_on": as_on, **reports.bank_reconciliation(book, as_on)})
+
+
+@api_view(["GET"])
+def tds_register(request):
+    require_perm(request, "purchase.view_purchasebill")
+    company, start, end = _period(request)
+    return Response({"from": start, "to": end, **reports.tds_register(company, start, end, request.query_params.get("section") or None)})
+
+
+def _year(request, value):
+    company = get_company(request)
+    if value:
+        fy = FinancialYear.objects.filter(company=company, pk=value).first()
+        if fy is None:
+            raise ValidationError({"year": "Choose a financial year of this unit."})
+        return company, fy
+    return company, FinancialYear.for_date(company, timezone.localdate())
+
+
+@api_view(["GET"])
+def depreciation_schedule(request):
+    """Year-end depreciation of fixed assets on the written-down value (?year=<financial year id>, default this year)."""
+    require_perm(request, "accounts.view_voucher")
+    from . import depreciation
+
+    company, fy = _year(request, request.query_params.get("year"))
+    return Response(depreciation.schedule(company, fy))
+
+
+@api_view(["POST"])
+def depreciation_journal(request):
+    """Draft the year's depreciation journal voucher (debit Depreciation, credit each asset)."""
+    require_perm(request, "accounts.add_accountvoucher")
+    from . import depreciation
+
+    company, fy = _year(request, request.data.get("year"))
+    voucher = depreciation.make_journal(company, fy, user=request.user)
+    return Response({"id": voucher.pk, "status": voucher.status}, status=201)
 
 
 @api_view(["GET"])

@@ -1,23 +1,27 @@
 import {
   RiAddLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiFileTextLine,
-  RiInboxArchiveLine, RiSaveLine, RiSearchLine, RiTimeLine, RiTruckLine, RiUser3Line,
+  RiInboxArchiveLine, RiSaveLine, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { GateEntry, Location, MaterialReceipt, MaterialReceiptLine, Party, PendingPoLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import { Sheet, SheetTotal } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useParamState, useDebounced,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { PhoneFilters, SupplierStrip, useParty, useSeries } from './common'
+import { UnitTag } from '../../components/UnitTag'
+import { ProcessChain } from '../../components/ProcessChain'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting authorisation' },
@@ -25,7 +29,63 @@ const STATUSES = [
   { value: 'X', label: 'Cancelled' },
 ]
 
+const RECEIPT_COLUMNS: GridColumn<MaterialReceipt>[] = [
+  { key: 'number', label: 'MRN no.', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'party', label: 'Supplier', width: 240, filter: 'text', text: (r) => r.party_name,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'gate_entry', label: 'Gate entry', width: 130, filter: 'text', text: (r) => r.gate_entry_number, cell: (r) => <span className="text-text-sub-600">{r.gate_entry_number}</span> },
+  { key: 'challan', label: 'Challan', width: 130, filter: 'text', text: (r) => r.challan_no, cell: (r) => <span className="text-text-sub-600">{r.challan_no}</span> },
+  { key: 'bill', label: 'Supplier bill', width: 170, filter: 'text', text: (r) => `${r.bill_no}${r.bill_date ? ` · ${date(r.bill_date)}` : ''}`,
+    cell: (r) => <span className="text-text-sub-600">{r.bill_no}{r.bill_date ? ` · ${date(r.bill_date)}` : ''}</span> },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.total_value, cell: (r) => money(r.total_value) },
+  { key: 'status', label: 'Status', width: 170, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function MaterialReceiptList() {
+  return useIsPhone() ? <MaterialReceiptListPhone /> : <MaterialReceiptListGrid />
+}
+
+function MaterialReceiptListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [params] = useSearchParams()
+  const anyDate = params.has('status') || params.has('f_status')
+  const grid = useGrid(RECEIPT_COLUMNS, { status: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, status, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/purchase/receipts', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = can('purchase.add_materialreceipt')
+    ? [{ label: 'New receipt', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/receipts/new') }] : []
+  return (
+    <div>
+      <PageHeader title="Material receipts (MRN)" code="S3003" icon={RiInboxArchiveLine}
+        description="Goods received against authorised purchase orders. Authorising a receipt adds the accepted quantity to stock." />
+      <DataGrid listKey="purchase-receipts" title="Material receipts" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/receipts/${r.id}`)} actions={actions} noun="receipts"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No receipts match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
+        </>} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function MaterialReceiptListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
@@ -33,74 +93,38 @@ export function MaterialReceiptList() {
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
   const [from, setFrom] = useState(status ? '' : firstOfMonth())
   const [to, setTo] = useState(status ? '' : today())
-  const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<MaterialReceipt>('/purchase/receipts/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/purchase/receipts', debounced, status, from, to, page],
-    queryFn: () => api<Page<MaterialReceipt>>(`/purchase/receipts/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<MaterialReceipt>('/purchase/receipts/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
   return (
     <div>
       <PageHeader title="Material receipts (MRN)" code="S3003" icon={RiInboxArchiveLine}
         description="Goods received against authorised purchase orders. Authorising a receipt adds the accepted quantity to stock.">
         {can('purchase.add_materialreceipt') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/receipts/new">New receipt</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="MRN, supplier, challan, bill"
-            from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
-          <CardList list={cards} noun="receipts" getKey={(r) => r.id} empty="No receipts in this period." onOpen={(r) => navigate(`/purchase/receipts/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.number} right={`₹${money(r.total_value)}`} subtitle={r.party_name}
-                meta={[date(r.date), r.challan_no && `challan ${r.challan_no}`, r.bill_no && `bill ${r.bill_no}`].filter(Boolean).join(' · ')}
-                status={<StatusBadge status={r.status} label={r.status_display} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="MRN, supplier, challan, bill" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-52" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>MRN no.</Th><Th>Date</Th><Th>Supplier</Th><Th>Gate entry</Th><Th>Challan</Th><Th>Supplier bill</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/receipts/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td muted>{r.gate_entry_number}</Td>
-                  <Td muted>{r.challan_no}</Td>
-                  <Td muted>{r.bill_no}{r.bill_date ? ` · ${date(r.bill_date)}` : ''}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.total_value)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiInboxArchiveLine}>No receipts in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="receipts" />}
-      </Card>
-      )}
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="MRN, supplier, challan, bill"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="receipts" getKey={(r) => r.id} empty="No receipts in this period." onOpen={(r) => navigate(`/purchase/receipts/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number} right={`₹${money(r.total_value)}`} subtitle={r.party_name}
+            meta={[date(r.date), r.challan_no && `challan ${r.challan_no}`, r.bill_no && `bill ${r.bill_no}`].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
     </div>
   )
 }
 
 type Form = Omit<Partial<MaterialReceipt>, 'lines'> & { lines: MaterialReceiptLine[] }
 
+const RECEIPT_TYPES = [{ value: 'N', label: 'Normal (purchase)' }, { value: 'R', label: 'Returnable (back from a returnable issue)' }]
+
+/** Goods out on returnable issues to this party, still to come back (pending RGP). */
+interface PendingReturn {
+  issue_line: number; issue: number; number: string; date: string; item: number; item_code: string; item_name: string; uom: string
+  qty: string; returned_qty: string; balance_qty: string; rate: string; purpose: string; expected_return_date: string | null; overdue: boolean
+}
+
 const blank = (): Form => ({
-  date: today(), gate_entry: null, challan_no: '', challan_date: null, bill_no: '', bill_date: null, eway_bill_no: '',
+  receipt_type: 'N', date: today(), gate_entry: null, challan_no: '', challan_date: null, bill_no: '', bill_date: null, eway_bill_no: '',
   transporter: '', vehicle_no: '', remarks: '', lines: [],
 })
 
@@ -109,8 +133,8 @@ function toPayload(form: Form) {
   return {
     ...rest,
     lines: lines.map((l) => ({
-      po_line: l.po_line, item: l.item, received_qty: l.received_qty || '0', rejected_qty: l.rejected_qty || '0',
-      location: l.location, rack: l.rack, remarks: l.remarks,
+      po_line: l.po_line, returnable_issue_line: l.returnable_issue_line ?? null, item: l.item, received_qty: l.received_qty || '0',
+      rejected_qty: l.rejected_qty || '0', assessable_rate: l.assessable_rate || '0', location: l.location, rack: l.rack, remarks: l.remarks,
     })),
   }
 }
@@ -138,11 +162,15 @@ export function MaterialReceiptEditor() {
     queryFn: () => api<PendingPoLine[]>(`/purchase/orders/pending-lines/${qs({ party: form.party })}`),
     enabled: editable && Boolean(form.party),
   })
+  const returnable = form.receipt_type === 'R'
+  const pendingReturns = useQuery({
+    queryKey: ['/inventory/returnable-issues/pending-returns', form.party],
+    queryFn: () => api<PendingReturn[]>(`/inventory/returnable-issues/pending-returns/${qs({ party: form.party })}`),
+    enabled: editable && returnable && Boolean(form.party),
+  })
 
   useEffect(() => { if (receipt.data) setForm({ ...receipt.data }) }, [receipt.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<MaterialReceiptLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
@@ -157,13 +185,40 @@ export function MaterialReceiptEditor() {
     })
   }
 
-  function pickGate(gid: number | null, rec: GateEntry | null) {
+  function addReturn(p: PendingReturn) {
+    set({
+      lines: [...form.lines, {
+        po_line: null, returnable_issue_line: p.issue_line, issue_number: p.number, issue_date: p.date, issue_qty: p.qty, item: p.item,
+        item_code: p.item_code, item_name: p.item_name, uom: p.uom, received_qty: p.balance_qty, rejected_qty: '0', rate: p.rate,
+        location: defaultLoc, rack: '', remarks: '',
+      }],
+    })
+  }
+
+  async function pickGate(gid: number | null, rec: GateEntry | null) {
     if (!gid || !rec) return set({ gate_entry: null })
     set({
       gate_entry: gid, party: rec.party, challan_no: rec.challan_no || form.challan_no, challan_date: rec.challan_date || form.challan_date,
       bill_no: rec.bill_no || form.bill_no, bill_date: rec.bill_date || form.bill_date, vehicle_no: rec.vehicle_no || form.vehicle_no,
       eway_bill_no: rec.eway_bill_no || form.eway_bill_no, transporter: rec.transporter_name || form.transporter,
     })
+    // As CMC's MRN from a gate entry: its order lines come in with the challan quantity, the order's rate and the
+    // item's own store and rack. Lines already on the receipt are kept; each can still be changed or removed.
+    const [entry, open] = await Promise.all([
+      api<GateEntry>(`/gate/entries/${gid}/`),
+      api<PendingPoLine[]>(`/purchase/orders/pending-lines/${qs({ party: rec.party })}`),
+    ])
+    const byLine = new Map(open.map((p) => [p.po_line, p]))
+    const fromGate = (entry.lines ?? []).filter((g) => g.po_line && byLine.has(g.po_line)).map((g): MaterialReceiptLine => {
+      const p = byLine.get(g.po_line!)!
+      return {
+        po_line: p.po_line, po_number: p.order_number, po_date: p.order_date, po_qty: p.ordered_qty, item: p.item, item_code: p.item_code,
+        item_name: p.item_name, uom: p.uom, received_qty: String(g.challan_qty), rejected_qty: '0', rate: p.net_rate,
+        assessable_rate: Number(p.net_rate || 0) ? undefined : (g.assessable_rate ? String(g.assessable_rate) : undefined),
+        location: g.store_location ?? defaultLoc, rack: g.store_rack ?? '', remarks: '',
+      }
+    })
+    if (fromGate.length) setForm((f) => ({ ...f, lines: [...f.lines.filter((l) => !fromGate.some((n) => n.po_line === l.po_line)), ...fromGate] }))
   }
 
   const save = useMutation({
@@ -196,7 +251,11 @@ export function MaterialReceiptEditor() {
   const r = receipt.data
   const used = new Set(form.lines.map((l) => l.po_line))
   const available = (pending.data ?? []).filter((p) => !used.has(p.po_line))
-  const totalValue = form.lines.reduce((s, l) => s + (Number(l.received_qty || 0) - Number(l.rejected_qty || 0)) * Number(l.rate || 0), 0)
+  const usedReturns = new Set(form.lines.map((l) => l.returnable_issue_line))
+  const availableReturns = (pendingReturns.data ?? []).filter((p) => !usedReturns.has(p.issue_line))
+  // Free-supply lines (rate 0) are valued at their assessable rate (CMC LD_RATE), so their stock isn't worth nothing.
+  const lineRate = (l: MaterialReceiptLine) => Number(l.rate || 0) || Number(l.assessable_rate || 0)
+  const totalValue = form.lines.reduce((s, l) => s + (Number(l.received_qty || 0) - Number(l.rejected_qty || 0)) * lineRate(l), 0)
   const facts: [string, string][] = r && !isNew ? [
     ...(r.authorised_at ? [['Authorised', `${r.authorised_by_name} · ${dateTime(r.authorised_at)}`] as [string, string]] : []),
     ...(r.cancel_reason ? [['Cancelled', r.cancel_reason] as [string, string]] : []),
@@ -218,13 +277,18 @@ export function MaterialReceiptEditor() {
       {notice && !err && <Notice tone="success">{notice}</Notice>}
 
       <div className="flex flex-col gap-6">
+        {!isNew && r?.gate_entry && <ProcessChain kind="purchase_receipt" id={r.id} />}
         <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
           <div className="grid items-start gap-6 lg:grid-cols-2">
             <Card title="Supplier" icon={RiUser3Line} description="Pick the gate entry if the vehicle was logged at the gate">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Gate entry (optional)" error={fieldError(err, 'gate_entry')} wide>
-                  <Lookup<GateEntry> endpoint="/gate/entries/" value={form.gate_entry ?? null} disabled={!isNew} params={{ status: 'O', entry_type: 'PUR' }}
+                  <Lookup<GateEntry> endpoint="/gate/entries/" value={form.gate_entry ?? null} disabled={!isNew} params={{ pending: 'true', entry_type: 'PUR' }}
                     display={(g) => `${g.number} - ${g.party_name}`} onChange={pickGate} aria-label="Gate entry" />
+                </Field>
+                <Field label="Receipt type" error={fieldError(err, 'receipt_type')} wide
+                  hint={returnable ? 'Our goods coming back from a supplier they were sent to on a returnable issue (RGP)' : undefined}>
+                  <Select value={form.receipt_type ?? 'N'} disabled={!isNew || form.lines.length > 0} onChange={(v) => set({ receipt_type: v as 'N' | 'R' })} options={RECEIPT_TYPES} />
                 </Field>
                 <Field label="Supplier" error={fieldError(err, 'party')} wide>
                   <Lookup<Party> endpoint="/masters/parties/" value={form.party ?? null} disabled={!isNew || form.lines.length > 0}
@@ -236,8 +300,7 @@ export function MaterialReceiptEditor() {
             <Card title="Receipt details" icon={RiFileTextLine}>
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fieldError(err, 'series')}>
-                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
                 </Field>
                 <Field label="MRN no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
                 <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
@@ -258,7 +321,28 @@ export function MaterialReceiptEditor() {
           </Card>
         </fieldset>
 
-        {editable && form.party && (
+        {editable && form.party && returnable && (
+          <Card title="Goods out with this supplier" icon={RiFileList3Line} description="Returnable issues to this supplier with quantity still to come back. Click Add to receive a line." bodyClassName="p-3">
+            <Table dense>
+              <thead><tr><Th>Returnable issue</Th><Th>Date</Th><Th>Item</Th><Th align="right">Sent</Th><Th align="right">Back</Th><Th align="right">Still out</Th><Th>Unit</Th><Th>Purpose</Th><Th>Expected back</Th><Th /></tr></thead>
+              <tbody>
+                {availableReturns.map((p) => (
+                  <Tr key={p.issue_line}>
+                    <Td strong>{p.number}</Td><Td>{date(p.date)}</Td>
+                    <Td><span className="font-medium">{p.item_code}</span> <span className="text-text-sub-600">{p.item_name}</span></Td>
+                    <Td align="right">{qty(p.qty)}</Td><Td align="right">{qty(p.returned_qty)}</Td><Td align="right" strong>{qty(p.balance_qty)}</Td><Td muted>{p.uom}</Td>
+                    <Td muted>{p.purpose}</Td>
+                    <Td>{p.expected_return_date ? <span className={p.overdue ? 'text-error-base' : ''}>{date(p.expected_return_date)}</span> : ''}</Td>
+                    <Td><Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => addReturn(p)}>Add</Button></Td>
+                  </Tr>
+                ))}
+                {!pendingReturns.isLoading && availableReturns.length === 0 && <EmptyRow colSpan={10} icon={RiFileList3Line}>Nothing is out with this supplier on a returnable issue.</EmptyRow>}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+
+        {editable && form.party && !returnable && (
           <Card title="Pending order lines" icon={RiFileList3Line} description={`Authorised orders from this supplier with quantity still to come. ${isPhone ? 'Tap a line' : 'Click Add'} to receive it.`} bodyClassName="p-3">
             {isPhone ? (
               <Cards items={available} getKey={(p) => p.po_line} empty="No authorised order lines are pending for this supplier."
@@ -331,8 +415,10 @@ export function MaterialReceiptEditor() {
           ) : (
           <Table dense>
             <thead><tr>
-              <Th className="w-8">#</Th><Th>Order</Th><Th className="min-w-[220px]">Item</Th><Th align="right">Received</Th><Th align="right">Rejected</Th>
-              <Th align="right">Accepted</Th><Th>Unit</Th><Th align="right">Rate</Th><Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th>
+              <Th className="w-8">#</Th><Th>{returnable ? 'Order / issue' : 'Order'}</Th><Th className="min-w-[220px]">Item</Th><Th align="right">Challan qty</Th>
+              <Th align="right">Received</Th><Th align="right">Rejected</Th>
+              <Th align="right">Accepted</Th><Th>Unit</Th><Th align="right">Rate</Th><Th align="right" title="Free-supply lines: what the material is worth, for stock value">Assessable rate</Th>
+              <Th align="right">Value</Th><Th>Location</Th><Th>Rack</Th>
               {!isNew && status !== 'D' && <Th align="right">Billed</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
@@ -341,14 +427,23 @@ export function MaterialReceiptEditor() {
                 return (
                   <Tr key={l.id ?? `n${l.po_line}-${i}`}>
                     <Td muted>{i + 1}</Td>
-                    <Td className="whitespace-nowrap">{l.po_number}<div className="text-paragraph-xs text-text-sub-600">{date(l.po_date)}</div></Td>
+                    <Td className="whitespace-nowrap">{editable && returnable
+                      ? <Select size="xsmall" className="w-36" aria-label={`Job order for line ${i + 1}`} placeholder="No order" value={l.po_line ?? ''}
+                          onChange={(v) => { const po = (pending.data ?? []).find((x) => x.po_line === Number(v)); setLine(i, { po_line: po ? po.po_line : null, po_number: po?.order_number ?? '', po_date: po?.order_date ?? null, rate: po ? po.net_rate : l.rate }) }}
+                          options={(pending.data ?? []).filter((x) => x.item === l.item).map((x) => ({ value: x.po_line, label: `${x.order_number} @ ${money(x.net_rate)}` }))} />
+                      : <>{l.po_number}<div className="text-paragraph-xs text-text-sub-600">{date(l.po_date)}</div></>}
+                      {l.issue_number && <div className="text-paragraph-xs text-text-sub-600">Back on {l.issue_number} · {date(l.issue_date)}</div>}</Td>
                     <Td><span className="font-medium">{l.item_code}</span> <span className="text-text-sub-600">{l.item_name}</span></Td>
+                    <Td align="right" muted className="tabular-nums">{l.challan_qty != null ? qty(l.challan_qty) : ''}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Received quantity for line ${i + 1}`} value={l.received_qty} onChange={(v) => setLine(i, { received_qty: v })} /> : qty(l.received_qty)}</Td>
                     <Td align="right">{editable ? <TextInput size="xsmall" align="right" className="w-20" type="number" step="any" aria-label={`Rejected quantity for line ${i + 1}`} value={l.rejected_qty} onChange={(v) => setLine(i, { rejected_qty: v })} /> : Number(l.rejected_qty) ? qty(l.rejected_qty) : ''}</Td>
                     <Td align="right" strong className="tabular-nums">{qty(accepted)}</Td>
                     <Td muted>{l.uom}</Td>
                     <Td align="right" className="tabular-nums">{money(l.rate)}</Td>
-                    <Td align="right" className="tabular-nums">{money(accepted * Number(l.rate || 0))}</Td>
+                    <Td align="right">{editable && !Number(l.rate || 0)
+                      ? <TextInput size="xsmall" align="right" className="w-24" type="number" step="any" aria-label={`Assessable rate for line ${i + 1}`} value={l.assessable_rate ?? ''} onChange={(v) => setLine(i, { assessable_rate: v })} />
+                      : Number(l.assessable_rate || 0) ? money(l.assessable_rate) : ''}</Td>
+                    <Td align="right" className="tabular-nums">{money(accepted * lineRate(l))}</Td>
                     <Td>{editable ? <Select size="xsmall" className="w-24" aria-label={`Location for line ${i + 1}`} value={l.location ?? ''} onChange={(v) => setLine(i, { location: Number(v) })}
                       options={(locations.data?.results ?? []).map((loc) => ({ value: loc.id, label: loc.code }))} /> : l.location_code}</Td>
                     <Td>{editable ? <TextInput size="xsmall" className="w-20" aria-label={`Rack for line ${i + 1}`} value={l.rack} onChange={(v) => setLine(i, { rack: v })} /> : l.rack}</Td>
@@ -357,11 +452,11 @@ export function MaterialReceiptEditor() {
                   </Tr>
                 )
               })}
-              {form.lines.length === 0 && <EmptyRow colSpan={13} icon={RiInboxArchiveLine}>{form.party ? 'Add lines from the pending order lines above.' : 'Pick the supplier (or a gate entry) first.'}</EmptyRow>}
+              {form.lines.length === 0 && <EmptyRow colSpan={15} icon={RiInboxArchiveLine}>{form.party ? (returnable ? 'Add lines from the goods out with this supplier above.' : 'Add lines from the pending order lines above.') : 'Pick the supplier (or a gate entry) first.'}</EmptyRow>}
             </tbody>
             {form.lines.length > 0 && (
               <tfoot><tr>
-                <Tf colSpan={8} align="right" className="font-normal text-text-sub-600">Total value</Tf>
+                <Tf colSpan={10} align="right" className="font-normal text-text-sub-600">Total value</Tf>
                 <Tf align="right" className="tabular-nums">{money(totalValue)}</Tf>
                 <Tf colSpan={4} />
               </tr></tfoot>

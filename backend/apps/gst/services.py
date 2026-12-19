@@ -48,6 +48,9 @@ def generate(einv: EInvoice, *, user=None):
             body = einv.request_payload
             year = financial_year_of(datetime.strptime(body["DocDtls"]["Dt"], "%d/%m/%Y").date())
         else:
+            from apps.core.pincodes import check_document
+
+            check_document(doc)  # a PIN code of another state: the IRP would refuse it, so stop here with a clear message
             body = payload_builder.build(doc)
             einv.request_payload = body
             year = doc.financial_year.name
@@ -263,8 +266,9 @@ def ewb_ending_today(company, today=None):
 
     today = today or timezone.localdate()
     made_before = today - timedelta(days=1)
-    with_einvoice = (EInvoice.objects.filter(company=company, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
+    units = company if isinstance(company, (list, tuple)) else [company]  # one unit, or the units ticked in the header
+    with_einvoice = (EInvoice.objects.filter(company__in=units, ewb_valid_until__date=today, ewb_date__date__lt=made_before,
                                              ewb_cancelled_at__isnull=True).exclude(ewb_no=""))
-    own = EwayBill.objects.filter(company=company, status=EwayBill.Status.GENERATED, valid_until__date=today,
+    own = EwayBill.objects.filter(company__in=units, status=EwayBill.Status.GENERATED, valid_until__date=today,
                                   ewb_date__date__lt=made_before, cancelled_at__isnull=True)
     return with_einvoice, own

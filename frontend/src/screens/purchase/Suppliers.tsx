@@ -1,26 +1,34 @@
 import {
   RiAddLine, RiArrowLeftLine, RiBankLine, RiBuilding2Line, RiCheckboxCircleLine, RiCloseCircleLine, RiContactsLine, RiDeleteBinLine,
-  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiSaveLine, RiSearchLine, RiUpload2Line,
+  RiDownload2Line, RiEyeLine, RiFileExcel2Line, RiFileList3Line, RiForbidLine, RiMapPinLine, RiPercentLine, RiSaveLine, RiUpload2Line,
 } from '@remixicon/react'
+import { PincodeWarning } from '../../components/PincodeWarning'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
-import type { NamedRow, Party } from '../../api/types'
+import type { NamedRow, Party, TdsSection } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { CardList, ListCard, useLoadMore } from '../../components/CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { useStates } from '../../components/MasterScreen'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, Loading, Modal,
-  Notice, PageHeader, Pager, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, Checkbox, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, Loading, Modal,
+  Notice, PageHeader, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { dateTime } from '../../format'
 import { PhoneFilters } from './common'
+import { UnitTag } from '../../components/UnitTag'
 
 const ORG_TYPES = [
   { value: 'PUB', label: 'Public Ltd.' }, { value: 'PVT', label: 'Pvt. Ltd.' }, { value: 'PART', label: 'Partnership' },
   { value: 'LLP', label: 'LLP' }, { value: 'PROP', label: 'Proprietorship' }, { value: 'OTH', label: 'Other' },
+]
+const SUPPLIER_TYPES = [
+  { value: 'MFR', label: 'Manufacturer' }, { value: 'TRD', label: 'Trader' }, { value: 'D1', label: '1st stage dealer' },
+  { value: 'D2', label: '2nd stage dealer' }, { value: 'SRV', label: 'Service provider' }, { value: 'CNS', label: 'Consignee' },
+  { value: 'OTH', label: 'Others' },
 ]
 const MSME = [{ value: 'MICRO', label: 'Micro' }, { value: 'SMALL', label: 'Small' }, { value: 'MEDIUM', label: 'Medium' }]
 const REGISTRATION = [
@@ -48,8 +56,8 @@ function useLists() {
   }
 }
 
-/** Read a filled PUR-F-01 and open a new supplier with its details. */
-function ImportButton() {
+/** Read a filled PUR-F-01 and open a new supplier with its details: a hidden file box the grid's Import action clicks. */
+function useImport() {
   const navigate = useNavigate()
   const input = useRef<HTMLInputElement>(null)
   const read = useMutation({
@@ -63,80 +71,94 @@ function ImportButton() {
       navigate('/purchase/suppliers/new?import=1')
     },
   })
+  const box = <input ref={input} type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) read.mutate(f); e.target.value = '' }} />
+  return { box, read, pick: () => input.current?.click() }
+}
+
+const MSME_OPTIONS = [{ value: '=', label: 'Not MSME' }, ...MSME]
+
+const SUPPLIER_COLUMNS: GridColumn<Party>[] = [
+  { key: 'code', label: 'Code', width: 120, fixed: true, filter: 'text',
+    text: (r) => r.code, cell: (r) => <span className="font-medium text-text-strong-950">{r.code}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'name', label: 'Name', width: 260, filter: 'text', text: (r) => r.name, cell: (r) => <span title={r.name}>{r.name}</span> },
+  { key: 'group', label: 'Group', width: 180, filter: 'text', text: (r) => r.supplier_group_name, cell: (r) => <span className="text-text-sub-600">{r.supplier_group_name}</span> },
+  { key: 'category', label: 'Category', width: 160, filter: 'text', text: (r) => r.category_name, cell: (r) => <span className="text-text-sub-600">{r.category_name}</span> },
+  { key: 'gstin', label: 'GSTIN', width: 160, filter: 'text', text: (r) => r.gstin || r.registration_display,
+    cell: (r) => <span className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</span> },
+  { key: 'msme', label: 'MSME', width: 100, filter: { options: MSME_OPTIONS }, text: (r) => r.msme ?? '',
+    cell: (r) => <span className="capitalize text-text-sub-600">{r.msme?.toLowerCase()}</span> },
+  { key: 'credit_days', label: 'Credit days', width: 110, align: 'right', filter: 'number', text: (r) => r.credit_days ?? 0, cell: (r) => r.credit_days || 'Advance' },
+  { key: 'approval', label: 'Approval', width: 150, filter: { options: APPROVAL }, text: (r) => r.approval_status_display ?? '',
+    cell: (r) => <StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} /> },
+]
+
+export function SupplierList() {
+  return useIsPhone() ? <SupplierListPhone /> : <SupplierListGrid />
+}
+
+function SupplierListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const lists = useLists()
+  const imp = useImport()
+  const grid = useGrid(SUPPLIER_COLUMNS, { group: '' })
+  const { f, page, size } = grid
+  const { group } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Party>>(`/masters/parties/${qs({ ...grid.params, group: undefined, supplier: 'true', supplier_group: group, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/masters/parties', 'suppliers', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = [
+    { label: 'Blank vendor form', icon: RiFileExcel2Line, onClick: () => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx') },
+    ...(can('masters.add_party') ? [
+      { label: imp.read.isPending ? 'Reading…' : 'Import filled form', icon: RiUpload2Line, disabled: imp.read.isPending, onClick: imp.pick },
+      { label: 'New supplier', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/suppliers/new') },
+    ] : []),
+  ]
+  const groupName = lists.groups.find((g) => String(g.value) === group)?.label
   return (
-    <>
-      <input ref={input} type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) read.mutate(f); e.target.value = '' }} />
-      <Button icon={RiUpload2Line} onClick={() => input.current?.click()} disabled={read.isPending}>{read.isPending ? 'Reading…' : 'Import filled form'}</Button>
-      {read.error && <ErrorBanner error={read.error} />}
-    </>
+    <div>
+      <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval." />
+      {imp.box}
+      <ErrorBanner error={imp.read.error} />
+      <DataGrid listKey="purchase-suppliers" title="Suppliers" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)} actions={actions} noun="suppliers"
+        onRefresh={() => void list.refetch()}
+        summary={groupName ? <>Group <b className="font-medium text-text-strong-950">{groupName}</b></> : 'All groups'}
+        empty="No suppliers found."
+        toolbar={<Select aria-label="Group" className="w-80" value={f.draft.group} placeholder="All groups" options={lists.groups} onChange={(v) => f.apply({ group: String(v ?? '') })} />} />
+    </div>
   )
 }
 
-export function SupplierList() {
+/** On a phone: the list as cards that load 30 at a time. */
+function SupplierListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const lists = useLists()
   const [search, setSearch] = useState('')
   const [approval, setApproval] = useState('')
   const [group, setGroup] = useState('')
-  const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<Party>('/masters/parties/', { supplier: 'true', search: debounced, approval_status: approval, supplier_group: group }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/masters/parties', 'suppliers', debounced, approval, group, page],
-    queryFn: () => api<Page<Party>>(`/masters/parties/${qs({ supplier: 'true', search: debounced, approval_status: approval, supplier_group: group, page })}`),
-    placeholderData: keepPreviousData,
-  })
+  const cards = useLoadMore<Party>('/masters/parties/', { supplier: 'true', search: debounced, approval_status: approval, supplier_group: group }, true)
   return (
     <div>
       <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval.">
-        {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => void downloadFile('/masters/parties/vendor-form/', 'Vendor-registration-form.xlsx')}>Blank vendor form</Button>}
-        {can('masters.add_party') && !isPhone && <ImportButton />}
         {can('masters.add_party') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/suppliers/new">New supplier</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="Code, name, GSTIN, city"
-            status={approval} onStatus={setApproval} statuses={APPROVAL} statusPlaceholder="Any approval">
-            <Select aria-label="Group" className="w-full" value={group} placeholder="All groups" options={lists.groups} onChange={setGroup} />
-          </PhoneFilters>
-          <CardList list={cards} noun="suppliers" getKey={(r) => r.id} empty="No suppliers found." onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.name} subtitle={[r.code, r.supplier_group_name].filter(Boolean).join(' · ')}
-                meta={[r.gstin || r.registration_display, r.city, r.credit_days ? `${r.credit_days} days credit` : 'advance'].filter(Boolean).join(' · ')}
-                status={<StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Code, name, GSTIN, city, registration no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Approval" className="w-48" value={approval} placeholder="Any approval" options={APPROVAL} onChange={(v) => { setApproval(v); setPage(1) }} />
-          <Select aria-label="Group" className="w-80" value={group} placeholder="All groups" options={lists.groups} onChange={(v) => { setGroup(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Code</Th><Th>Name</Th><Th>Group</Th><Th>Category</Th><Th>GSTIN</Th><Th>MSME</Th><Th align="right">Credit days</Th><Th>Approval</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/suppliers/${r.id}`)}>
-                  <Td strong>{r.code}</Td><Td>{r.name}</Td><Td muted>{r.supplier_group_name}</Td><Td muted>{r.category_name}</Td>
-                  <Td className="font-mono text-paragraph-xs">{r.gstin || r.registration_display}</Td>
-                  <Td muted className="capitalize">{r.msme?.toLowerCase()}</Td>
-                  <Td align="right">{r.credit_days || 'Advance'}</Td>
-                  <Td><StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={8} icon={RiBuilding2Line}>No suppliers found.</EmptyRow>}
-            </tbody>
-          </Table>
-          {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="suppliers" />}
-        </div>
-      </Card>
-      )}
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Code, name, GSTIN, city"
+        status={approval} onStatus={setApproval} statuses={APPROVAL} statusPlaceholder="Any approval">
+        <Select aria-label="Group" className="w-full" value={group} placeholder="All groups" options={lists.groups} onChange={setGroup} />
+      </PhoneFilters>
+      <CardList list={cards} noun="suppliers" getKey={(r) => r.id} empty="No suppliers found." onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.name} subtitle={[r.code, r.supplier_group_name].filter(Boolean).join(' · ')}
+            meta={[r.gstin || r.registration_display, r.city, r.credit_days ? `${r.credit_days} days credit` : 'advance'].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} />} />
+        )} />
     </div>
   )
 }
@@ -150,7 +172,17 @@ const blank = (): Form => ({
   contact_designation: '', contact2_name: '', contact2_designation: '', contact2_phone: '', contact2_email: '',
   factory_address1: '', factory_address2: '', factory_city: '', factory_state: null, factory_pincode: '', quality_certification: '',
   bank_account_name: '', bank_account_no: '', bank_name: '', bank_branch: '', bank_ifsc: '', supplier_group: null, category: null,
+  tds_applicable: false, tds_section: null, tds_rate: null, tds_deductee: '',
+  print_name: '', district: '', cin: '', iec: '', contact3_name: '', contact3_phone: '', contact3_email: '',
+  supplier_type: '', lead_days: 0, fax: '', bank_micr: '', gst_registered_on: null,
 })
+
+const DEDUCTEE = [{ value: 'C', label: 'Company' }, { value: 'N', label: 'Individual / firm / other' }]
+
+/** TDS sections of the working unit (194C, 194J ...), seeded on first use. */
+export function useTdsSections() {
+  return useQuery({ queryKey: ['/accounts/tds-sections'], queryFn: () => api<TdsSection[]>('/accounts/tds-sections/', { oneUnit: true }), staleTime: 300_000 })
+}
 
 export function SupplierEditor() {
   const { id } = useParams()
@@ -165,6 +197,7 @@ export function SupplierEditor() {
   const [warnings, setWarnings] = useState<string[]>([])
   const [importFile, setImportFile] = useState('')
   const [approving, setApproving] = useState(false)
+  const sections = useTdsSections()
 
   const party = useQuery({ queryKey: ['/masters/parties', id], queryFn: () => api<Party>(`/masters/parties/${id}/`), enabled: !isNew })
   useEffect(() => { if (party.data) setForm({ ...party.data }) }, [party.data])
@@ -228,14 +261,20 @@ export function SupplierEditor() {
           <FormGrid>
             <Field label="Code" required error={f('code')}><TextInput value={form.code} maxLength={20} onChange={(v) => set({ code: v.toUpperCase() })} /></Field>
             <Field label="Name of supplier" required wide error={f('name')}><TextInput value={form.name} maxLength={200} onChange={(v) => set({ name: v })} /></Field>
+            <Field label="Name on prints" wide error={f('print_name')} hint="Printed on purchase orders instead of the name; empty = the name"><TextInput value={form.print_name} maxLength={200} onChange={(v) => set({ print_name: v })} /></Field>
             <Field label="Type"><Select value={form.party_type ?? 'S'} options={[{ value: 'S', label: 'Supplier' }, { value: 'B', label: 'Customer and supplier' }]} onChange={(v) => set({ party_type: v as 'S' | 'B' })} /></Field>
             <Field label="Supplier group" error={f('supplier_group')}><Select value={form.supplier_group ?? ''} placeholder="Choose" options={lists.groups} onChange={(v) => set({ supplier_group: v ? Number(v) : null })} /></Field>
             <Field label="Category" error={f('category')}><Select value={form.category ?? ''} placeholder="Choose" options={lists.categories} onChange={(v) => set({ category: v ? Number(v) : null })} /></Field>
+            <Field label="Supplier type" error={f('supplier_type')}><Select value={form.supplier_type ?? ''} placeholder="Choose" options={SUPPLIER_TYPES} onChange={(v) => set({ supplier_type: v as Party['supplier_type'] })} /></Field>
+            <Field label="Lead time (days)" error={f('lead_days')} hint="Usual delivery time; 0 = not set"><TextInput type="number" value={String(form.lead_days ?? 0)} onChange={(v) => set({ lead_days: Number(v) || 0 })} /></Field>
             <Field label="Type of organisation"><Select value={form.organisation_type ?? ''} placeholder="Choose" options={ORG_TYPES} onChange={(v) => set({ organisation_type: v as Party['organisation_type'] })} /></Field>
             {form.organisation_type === 'OTH' && <Field label="Other (say what)" error={f('organisation_other')}><TextInput value={form.organisation_other} maxLength={60} onChange={(v) => set({ organisation_other: v })} /></Field>}
             <Field label="GST registration" error={f('registration')}><Select value={form.registration ?? 'REG'} options={REGISTRATION} onChange={(v) => set({ registration: v as Party['registration'] })} /></Field>
             <Field label="GSTIN" error={f('gstin')}><TextInput value={form.gstin} maxLength={15} onChange={(v) => set({ gstin: v.toUpperCase(), pan: form.pan || (v.length === 15 ? v.slice(2, 12).toUpperCase() : '') })} /></Field>
             <Field label="PAN" error={f('pan')}><TextInput value={form.pan} maxLength={10} onChange={(v) => set({ pan: v.toUpperCase() })} /></Field>
+            <Field label="CIN" error={f('cin')} hint="Corporate identity number (companies)"><TextInput value={form.cin} maxLength={21} onChange={(v) => set({ cin: v.toUpperCase() })} /></Field>
+            <Field label="IEC" error={f('iec')} hint="Import export code"><TextInput value={form.iec} maxLength={10} onChange={(v) => set({ iec: v.toUpperCase() })} /></Field>
+            <Field label="GST registration date" error={f('gst_registered_on')}><TextInput type="date" value={form.gst_registered_on ?? ''} onChange={(v) => set({ gst_registered_on: v || null })} /></Field>
             <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
             {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
             <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days || ''} placeholder="0" onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
@@ -251,9 +290,12 @@ export function SupplierEditor() {
               <Field label="Address line 1" wide required error={f('address1')}><TextInput value={form.address1} maxLength={100} onChange={(v) => set({ address1: v })} /></Field>
               <Field label="Address line 2" wide><TextInput value={form.address2} maxLength={100} onChange={(v) => set({ address2: v })} /></Field>
               <Field label="City" required error={f('city')}><TextInput value={form.city} maxLength={60} onChange={(v) => set({ city: v })} /></Field>
+              <Field label="District" error={f('district')}><TextInput value={form.district} maxLength={60} onChange={(v) => set({ district: v })} /></Field>
               <Field label="PIN code" error={f('pincode')}><TextInput value={form.pincode} maxLength={6} onChange={(v) => set({ pincode: v })} /></Field>
               <Field label="State" required error={f('state')}><Select value={form.state ?? ''} placeholder="Choose" options={stateOptions} onChange={(v) => set({ state: v ? Number(v) : null })} /></Field>
+              <PincodeWarning pincode={form.pincode} state={form.state} />
               <Field label="Landline"><TextInput value={form.landline} maxLength={20} onChange={(v) => set({ landline: v })} /></Field>
+              <Field label="Fax / other phone" error={f('fax')}><TextInput value={form.fax} maxLength={30} onChange={(v) => set({ fax: v })} /></Field>
             </FormGrid>
           </Card>
           <Card title="Factory address" icon={RiMapPinLine} description="Leave blank when it is the same as the billing address">
@@ -263,6 +305,7 @@ export function SupplierEditor() {
               <Field label="City"><TextInput value={form.factory_city} maxLength={60} onChange={(v) => set({ factory_city: v })} /></Field>
               <Field label="PIN code" error={f('factory_pincode')}><TextInput value={form.factory_pincode} maxLength={6} onChange={(v) => set({ factory_pincode: v })} /></Field>
               <Field label="State"><Select value={form.factory_state ?? ''} placeholder="Same" options={stateOptions} onChange={(v) => set({ factory_state: v ? Number(v) : null })} /></Field>
+              <PincodeWarning pincode={form.factory_pincode} state={form.factory_state} />
             </FormGrid>
           </Card>
         </div>
@@ -278,6 +321,23 @@ export function SupplierEditor() {
               <Field label="Designation"><TextInput value={form.contact2_designation} maxLength={60} onChange={(v) => set({ contact2_designation: v })} /></Field>
               <Field label="Contact no."><TextInput value={form.contact2_phone} maxLength={20} onChange={(v) => set({ contact2_phone: v })} /></Field>
               <Field label="Email" error={f('contact2_email')}><TextInput value={form.contact2_email} onChange={(v) => set({ contact2_email: v })} /></Field>
+              <Field label="Contact 3 name"><TextInput value={form.contact3_name} maxLength={100} onChange={(v) => set({ contact3_name: v })} /></Field>
+              <Field label="Contact no."><TextInput value={form.contact3_phone} maxLength={30} onChange={(v) => set({ contact3_phone: v })} /></Field>
+              <Field label="Email" error={f('contact3_email')}><TextInput value={form.contact3_email} onChange={(v) => set({ contact3_email: v })} /></Field>
+            </FormGrid>
+          </Card>
+          <Card title="TDS" icon={RiPercentLine} description="Fills in the TDS section and rate on this supplier's bills">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <div className="flex items-end pb-1.5 sm:col-span-2"><Checkbox label="Deduct TDS on this supplier's bills" checked={Boolean(form.tds_applicable)} onChange={(v) => set({ tds_applicable: v })} /></div>
+              <Field label="Section" error={f('tds_section')}>
+                <Select value={form.tds_section ?? ''} placeholder="No section" onChange={(v) => set({ tds_section: v ? Number(v) : null })}
+                  options={(sections.data ?? []).filter((x) => x.is_active || x.id === form.tds_section).map((x) => ({ value: x.id, label: `${x.code} - ${x.name}` }))} />
+              </Field>
+              <Field label="Deductee" error={f('tds_deductee')}><Select value={form.tds_deductee ?? ''} placeholder="From the PAN" options={DEDUCTEE} onChange={(v) => set({ tds_deductee: v as Party['tds_deductee'] })} /></Field>
+              <Field label="Rate %" error={f('tds_rate')} hint="Blank = the section's rate (e.g. 1% individual, 2% company for 194C)">
+                <TextInput type="number" step="any" align="right" value={form.tds_rate ?? ''} onChange={(v) => set({ tds_rate: v === '' ? null : v })} />
+              </Field>
+              {p?.tds_default_rate ? <Field label="New bills start with"><TextInput readOnly value={`${p.tds_section_code} @ ${Number(p.tds_default_rate)}%`} /></Field> : null}
             </FormGrid>
           </Card>
           <Card title="Bank details" icon={RiBankLine} description="Check against the cancelled cheque">
@@ -285,6 +345,7 @@ export function SupplierEditor() {
               <Field label="Account name" wide><TextInput value={form.bank_account_name} maxLength={100} onChange={(v) => set({ bank_account_name: v })} /></Field>
               <Field label="Account no." error={f('bank_account_no')}><TextInput value={form.bank_account_no} maxLength={20} onChange={(v) => set({ bank_account_no: v.replace(/\s/g, '') })} /></Field>
               <Field label="IFSC" error={f('bank_ifsc')}><TextInput value={form.bank_ifsc} maxLength={11} onChange={(v) => set({ bank_ifsc: v.toUpperCase() })} /></Field>
+              <Field label="MICR" error={f('bank_micr')} hint="9 digits"><TextInput value={form.bank_micr} maxLength={9} onChange={(v) => set({ bank_micr: v.replace(/\D/g, '') })} /></Field>
               <Field label="Bank name"><TextInput value={form.bank_name} maxLength={100} onChange={(v) => set({ bank_name: v })} /></Field>
               <Field label="Branch"><TextInput value={form.bank_branch} maxLength={100} onChange={(v) => set({ bank_branch: v })} /></Field>
             </FormGrid>

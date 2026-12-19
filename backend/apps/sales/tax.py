@@ -8,17 +8,30 @@ Rules:
 - Freight is taxed at the highest GST rate among the lines (legacy behaviour).
 - TCS, if any, is charged on taxable value plus tax.
 - The invoice total is rounded to the nearest rupee when round-off is on.
+- Tax on a bill line is worked out as CMC does: line value x tax % / 100 in floating point (a double), then
+  rounded to paise half to even on value x 100. A value that should fall on half a paise is often a hair under or
+  over it as a double, so it can round down where exact arithmetic rounds up (1,525.50 x 9% = 137.295 -> 137.29).
+  This matches all 29,204 of High Tech's CJ and AG bills since Apr-2025 (every rate, CGST and IGST); exact
+  half-to-even missed 125 of them by a paisa. Credit and debit notes round half up. Callers pass the rule; qty x
+  rate is always rounded half up.
 """
 
+import math
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
 ZERO = Decimal("0")
 INTRA, INTER, NIL = "INTRA", "INTER", "NIL"
 
 
-def q2(value) -> Decimal:
-    return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+# How a tax amount on exactly half a paise is rounded: bills and orders as CMC bills, notes as CMC notes.
+CMC_DOUBLE = "CMC_DOUBLE"  # bills: floating point as CMC, see above
+BILL_TAX_ROUNDING = CMC_DOUBLE
+NOTE_TAX_ROUNDING = ROUND_HALF_UP
+
+
+def q2(value, rounding=ROUND_HALF_UP) -> Decimal:
+    return Decimal(value).quantize(Decimal("0.01"), rounding=rounding)
 
 
 def supply_kind(seller_state: str, place_of_supply: str, invoice_type: str) -> str:
@@ -65,28 +78,44 @@ class Totals:
     grand_total: Decimal = ZERO
 
 
-def _split_tax(base: Decimal, rate: Decimal, kind: str):
+def _double_round(x: float) -> Decimal:
+    """Round a double to paise half to even on x x 100, as CMC's Math.Round does."""
+    y = x * 100.0
+    f = math.floor(y)
+    d = y - f
+    r = f + 1 if d > 0.5 else f if d < 0.5 else (f if f % 2 == 0 else f + 1)
+    return Decimal(r) / 100
+
+
+def tax_on(base: Decimal, pct: Decimal, rounding=ROUND_HALF_UP) -> Decimal:
+    """Tax at pct % of base, rounded to paise by the given rule."""
+    if rounding == CMC_DOUBLE:
+        return _double_round(float(base) * float(pct) / 100).quantize(Decimal("0.01"))
+    return q2(Decimal(base) * Decimal(pct) / 100, rounding)
+
+
+def _split_tax(base: Decimal, rate: Decimal, kind: str, rounding=ROUND_HALF_UP):
     if kind == NIL or not rate:
         return ZERO, ZERO, ZERO
     if kind == INTER:
-        return ZERO, ZERO, q2(base * rate / 100)
-    half = q2(base * rate / 200)
+        return ZERO, ZERO, tax_on(base, rate, rounding)
+    half = tax_on(base, Decimal(rate) / 2, rounding)
     return half, half, ZERO
 
 
-def compute_line(line: LineIn, kind: str) -> LineOut:
+def compute_line(line: LineIn, kind: str, tax_rounding=ROUND_HALF_UP) -> LineOut:
     gross = q2(Decimal(line.qty) * Decimal(line.rate))
     discount = q2(gross * Decimal(line.discount_pct or 0) / 100)
     taxable = gross - discount
-    cgst, sgst, igst = _split_tax(taxable, Decimal(line.gst_rate), kind)
-    cess = ZERO if kind == NIL else q2(taxable * Decimal(line.cess_rate or 0) / 100)
+    cgst, sgst, igst = _split_tax(taxable, Decimal(line.gst_rate), kind, tax_rounding)
+    cess = ZERO if kind == NIL else tax_on(taxable, Decimal(line.cess_rate or 0), tax_rounding)
     return LineOut(discount, taxable, cgst, sgst, igst, cess, taxable + cgst + sgst + igst + cess)
 
 
-def compute_document(lines, kind, *, freight=ZERO, tcs_rate=ZERO, round_off=True) -> Totals:
+def compute_document(lines, kind, *, freight=ZERO, tcs_rate=ZERO, round_off=True, tax_rounding=ROUND_HALF_UP) -> Totals:
     t = Totals()
     for line in lines:
-        out = compute_line(line, kind)
+        out = compute_line(line, kind, tax_rounding)
         t.lines.append(out)
         t.taxable_value += out.taxable_value
         t.cgst_amount += out.cgst_amount
@@ -98,7 +127,7 @@ def compute_document(lines, kind, *, freight=ZERO, tcs_rate=ZERO, round_off=True
     if freight:
         t.freight_amount = freight
         t.freight_rate = max((Decimal(l.gst_rate) for l in lines), default=ZERO)
-        cgst, sgst, igst = _split_tax(freight, t.freight_rate, kind)
+        cgst, sgst, igst = _split_tax(freight, t.freight_rate, kind, tax_rounding)
         t.freight_tax = cgst + sgst + igst
         t.taxable_value += freight
         t.cgst_amount += cgst

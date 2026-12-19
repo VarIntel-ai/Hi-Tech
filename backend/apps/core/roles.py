@@ -23,11 +23,14 @@ PLANT_ROLES = {
     "Administrator": {
         "note": "Users, company settings, number series, years; all masters (customers, items, rate lists, HSN); approves new parties",
         "view": ["*", "auth.user", "auth.group"],
-        "add": ["auth.user", "core.financialyear", "core.numberseries", "masters.*", "accounts.ledgeraccount", "accounts.accountgroup"],
+        "add": ["auth.user", "core.company", "core.financialyear", "core.numberseries", "masters.*", "accounts.ledgeraccount", "accounts.accountgroup"],
         "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries", "masters.*", "accounts.ledgeraccount",
                    "accounts.accountgroup", "production.qualitysettings"],
         "delete": ["masters.*"],
         "custom": ["masters.approve_party"],
+        # A plant with its own GSTIN counts against the subscription: adding or removing one stays with Varintel's
+        # platform admins (as main's Administrator role). Its number series can still be made here.
+        "except": ["masters.add_plant", "masters.delete_plant"],
     },
     "Gate": {
         "note": "Gate entry of challans and bills, scan challan, vehicle and delivery details, job work receipt draft (type of work)",
@@ -82,15 +85,19 @@ PLANT_ROLES = {
         "view": ["*"],
         "add": ["sales.*", "gst.*", "accounts.*", "despatch.*", "inventory.*", "purchase.purchaseorder", "purchase.purchaseorderline",
                 "purchase.purchasebill", "purchase.purchasebillline", "purchase.purchasereturn", "purchase.purchasereturnline",
-                "purchase.indent", "purchase.indentline", "masters.partyitem", "masters.partyaddress", "masters.transporter", "masters.vehicle"],
+                "purchase.indent", "purchase.indentline", "masters.partyitem", "masters.partyaddress", "masters.transporter", "masters.vehicle",
+                "gate.nrgpchallan", "gate.nrgpline"],
         "change": ["sales.*", "gst.*", "accounts.*", "despatch.*", "inventory.*", "purchase.purchaseorder", "purchase.purchaseorderline",
                    "purchase.purchasebill", "purchase.purchasebillline", "purchase.purchasereturn", "purchase.purchasereturnline",
-                   "purchase.indent", "purchase.indentline", "masters.partyitem", "masters.partyaddress", "masters.transporter", "masters.vehicle"],
+                   "purchase.indent", "purchase.indentline", "masters.partyitem", "masters.partyaddress", "masters.transporter", "masters.vehicle",
+                   "gate.nrgpchallan", "gate.nrgpline"],
         "delete": ["sales.*", "gst.ewaybill", "accounts.accountvoucher", "accounts.adjustment", "despatch.*", "inventory.stockissue",
-                   "inventory.itemmerge", "purchase.purchaseorder", "purchase.purchasebill", "purchase.purchasereturn", "purchase.indent"],
+                   "inventory.itemmerge", "purchase.purchaseorder", "purchase.purchasebill", "purchase.purchasereturn", "purchase.indent",
+                   "gate.nrgpchallan"],
         "custom": ["sales.*", "gst.*", "accounts.*", "despatch.*", "inventory.*", "purchase.post_purchasebill", "purchase.cancel_purchasebill",
                    "purchase.authorise_purchaseorder", "purchase.cancel_purchaseorder", "purchase.post_purchasereturn",
-                   "purchase.cancel_purchasereturn", "purchase.approve_indent", "purchase.cancel_indent"],
+                   "purchase.cancel_purchasereturn", "purchase.approve_indent", "purchase.cancel_indent",
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan", "core.view_management_dashboard"],
     },
     "Plant head": {
         "note": "Owner / plant head: sees everything and can do any approval when a supervisor is away (no user or company settings)",
@@ -98,9 +105,13 @@ PLANT_ROLES = {
         "add": [f"{a}.*" for a in BUSINESS_APPS],
         "change": [f"{a}.*" for a in BUSINESS_APPS],
         "delete": [],
-        "custom": [f"{a}.*" for a in BUSINESS_APPS],
+        "custom": [*(f"{a}.*" for a in BUSINESS_APPS), "core.view_management_dashboard"],
     },
 }
+
+# Rights a role gets only by naming them under "custom", never through a wildcard such as "view *" (as in seed_demo):
+# the management dashboard is its own decision (core migration 0034).
+ONLY_BY_NAME = ["view_management_dashboard"]
 
 #: Order the roles are listed in on the users screen, following the flow.
 ROLE_ORDER = list(PLANT_ROLES)
@@ -118,8 +129,10 @@ def _perms(action, specs):
             base = base.exclude(codename__regex=r"^(add|change|delete|view)_")
             if model != "*":
                 base = base.filter(codename=model)
+            else:
+                base = base.exclude(codename__in=ONLY_BY_NAME)
         else:
-            base = base.filter(codename__startswith=f"{action}_")
+            base = base.filter(codename__startswith=f"{action}_").exclude(codename__in=ONLY_BY_NAME)
             if model != "*":
                 base = base.filter(content_type__model=model)
         qs = qs | base
@@ -131,12 +144,28 @@ def role_permissions(name):
     perms = Permission.objects.none()
     for action in (*CRUD, "custom"):
         perms = perms | _perms(action, spec.get(action, []))
+    for skip in spec.get("except", []):
+        app, _, codename = skip.partition(".")
+        perms = perms.exclude(content_type__app_label=app, codename=codename)
     return perms.distinct()
 
 
 @transaction.atomic
 def sync_roles():
-    """Create the plant roles or set their rights to the spec. Returns {name: number of rights}."""
+    """Create the plant roles or set their rights to the spec, in the first organisation (High Tech's, whose role names
+    stay plain; the same one seed_demo seeds). Other organisations copy roles when they are made (create_organisation
+    --roles-from). Returns {name: number of rights}."""
+    from .models import Organisation
+    from .tenancy import use_org
+
+    first = Organisation.objects.using("default").order_by("pk").first()
+    if first is None:
+        return {}
+    with use_org(first):
+        return _sync_plant_roles()
+
+
+def _sync_plant_roles():
     out = {}
     for name in PLANT_ROLES:
         group, _ = Group.objects.get_or_create(name=name)

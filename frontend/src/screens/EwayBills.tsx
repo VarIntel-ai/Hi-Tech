@@ -1,23 +1,24 @@
 import { ShareMenu } from '../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiDeleteBinLine, RiFileTextLine, RiMapPinLine, RiRoadsterLine,
-  RiSaveLine, RiSearchLine, RiSendPlaneLine, RiShoppingCart2Line, RiTruckLine, RiCheckLine, RiFileCopyLine, RiHistoryLine, RiExternalLinkLine,
-  RiArrowRightLine, RiArrowRightSLine, RiCheckboxCircleLine, RiDraftLine, RiTimerLine,
+  RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTruckLine, RiCheckLine, RiFileCopyLine, RiHistoryLine, RiExternalLinkLine,
+  RiCheckboxCircleLine, RiDraftLine, RiSearchLine, RiTimerLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, qs, type Page } from '../api/client'
+import { api, qs, type Page, fromThisUnit } from '../api/client'
 import type { EwayBillDoc, EwayBillLine, Party } from '../api/types'
 import { useSession } from '../auth/session'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, EwbRoute, showAnswer, type GenPhase } from '../components/EwbMotion'
-import { ColumnsMenu, useColumns } from '../components/ColumnsMenu'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
+import { UnitTag } from '../components/UnitTag'
 import { QrBox } from '../components/QrBox'
 import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, HintText, IconButton, Loading, Notice,
-  PageHeader, Select, Table, Td, TextInput, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, HintText, IconButton, Loading, Notice,
+  PageHeader, Select, Table, Td, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date, dateTime, fromNow, money, stillOpen } from '../format'
 import { CancelDialog, MODES, VehicleDialog } from './EwayBill'
@@ -273,120 +274,83 @@ export const EWB_PORTAL_PRINT = 'https://ewaybillgst.gov.in/Others/EBPrintnew.as
 /** The same * the form fields use, for table headings. */
 const Req = () => <span aria-hidden className="text-primary-base">*</span>
 
+const EWB_STATUSES = [{ value: 'DRAFT', label: 'Draft' }, { value: 'GENERATED', label: 'Generated' }, { value: 'CANCELLED', label: 'Cancelled' }]
+
+// The list's columns; the server knows the same keys (EwayBillViewSet.grid_fields).
+const EWB_COLUMNS: GridColumn<EwayBillDoc>[] = [
+  { key: 'ewb', label: 'E-way bill', width: 160, fixed: true, filter: 'text', text: (r) => r.ewb_no,
+    cell: (r) => <span className="font-mono font-medium" title={r.ewb_date ? `made ${dateTime(r.ewb_date)}` : undefined}>{r.ewb_no || <span className="font-sans font-normal text-text-soft-400">Not generated</span>}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'document', label: 'Document', width: 170, filter: 'text', text: (r) => r.doc_no,
+    cell: (r) => <span title={r.sub_supply_type_display}>{r.doc_no} <span className="text-text-sub-600">· {r.sub_supply_type_display}</span></span> },
+  { key: 'doc_date', label: 'Doc. date', width: 110, filter: 'date', text: (r) => date(r.doc_date), cell: (r) => <span className="text-text-sub-600">{date(r.doc_date)}</span> },
+  { key: 'route', label: 'Route', width: 260, filter: 'text', text: (r) => `${r.to_name} (${r.from_place} → ${r.to_place})`,
+    cell: (r) => <span title={`${r.from_place} → ${r.to_place}${r.distance_km ? ` · ${r.distance_km} km` : ''}`}>{r.to_name} <span className="text-text-sub-600">· {r.from_place} → {r.to_place}{r.distance_km ? ` · ${r.distance_km} km` : ''}</span></span> },
+  { key: 'vehicle', label: 'Vehicle', width: 130, filter: 'text', text: (r) => r.vehicle_no,
+    cell: (r) => (r.vehicle_no ? <span className="font-mono">{r.vehicle_no}</span> : <span className="text-text-soft-400">{r.status === 'GENERATED' ? 'Transporter adds' : '—'}</span>) },
+  { key: 'value', label: 'Value (₹)', width: 120, align: 'right', filter: 'number', text: (r) => r.total_inv_value, cell: (r) => <span className="font-medium">{money(r.total_inv_value)}</span> },
+  { key: 'valid', label: 'Valid until', width: 210, filter: 'date', text: (r) => (r.valid_until ? dateTime(r.valid_until) : ''),
+    cell: (r) => (r.status === 'GENERATED' && r.valid_until
+      ? <>{dateTime(r.valid_until)} <span className={stillOpen(r.valid_until) ? 'text-text-sub-600' : 'text-error-base'}>· {fromNow(r.valid_until)}</span></>
+      : <span className="text-text-soft-400">{r.status === 'GENERATED' ? 'Starts with the vehicle' : '—'}</span>) },
+  { key: 'status', label: 'Status', width: 140, filter: { options: EWB_STATUSES }, text: (r) => ewbState(r).label, cell: (r) => <EwbChip d={r} /> },
+]
+
 export function EwayBillList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useParamState('status')
-  // From the dashboard's "e-way bills end today" row.
-  const [endsToday, setEndsToday] = useParamState('ends_today')
-  const debounced = useDebounced(search, 300)
+  // ends_today comes from the dashboard's "e-way bills end today" row.
+  const grid = useGrid(EWB_COLUMNS, { status: '', ends_today: '' })
+  const { f, page, size } = grid
+  const { status, ends_today: endsToday } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ ...grid.params, status, ends_today: endsToday, page: p, page_size: n })}`, { allUnits: true })
+  // Phones show the list as cards that load 30 at a time, with their own search box.
   const isPhone = useIsPhone()
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search, 300)
   const cards = useLoadMore<EwayBillDoc>('/gst/eway-bills/', { search: debounced, status, ends_today: endsToday }, isPhone)
   const list = useQuery({
-    queryKey: ['/gst/eway-bills', debounced, status, endsToday],
-    queryFn: () => api<Page<EwayBillDoc>>(`/gst/eway-bills/${qs({ search: debounced, status, ends_today: endsToday })}`),
+    queryKey: ['/gst/eway-bills', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
     enabled: !isPhone,
   })
   // E-way bills made with the e-invoice are listed in the e-invoice queue; say so when some of those end today too.
   const withEinvoice = useQuery({
     queryKey: ['/gst/einvoices', 'ends_today'],
-    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1'),
+    queryFn: () => api<Page<unknown>>('/gst/einvoices/?ends_today=1', { allUnits: true }),
     enabled: Boolean(endsToday) && can('gst.view_einvoice'),
   })
   const alsoThere = withEinvoice.data?.count ?? 0
   // The counts on the tiles: one small query each.
   const useCount = (key: string, q: Record<string, string>) => useQuery({
     queryKey: ['/gst/eway-bills', 'count', key],
-    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`),
+    queryFn: () => api<Page<unknown>>(`/gst/eway-bills/${qs({ ...q, page_size: '1' })}`, { allUnits: true }),
   }).data?.count
   const live = useCount('live', { status: 'GENERATED' })
   const today = useCount('today', { ends_today: '1' })
   const drafts = useCount('drafts', { status: 'DRAFT' })
   const cancelled = useCount('cancelled', { status: 'CANCELLED' })
   const tiles: { key: string; label: string; value?: number; icon: typeof RiTruckLine; tone: string; on: boolean; pick: () => void }[] = [
-    { key: 'live', label: 'Generated', value: live, icon: RiCheckboxCircleLine, tone: 'bg-success-lighter text-success-base', on: status === 'GENERATED' && !endsToday, pick: () => { setEndsToday(''); setStatus('GENERATED') } },
-    { key: 'today', label: 'End today', value: today, icon: RiTimerLine, tone: 'bg-warning-lighter text-warning-base', on: Boolean(endsToday), pick: () => { setStatus(''); setEndsToday('1') } },
-    { key: 'drafts', label: 'Drafts', value: drafts, icon: RiDraftLine, tone: 'bg-primary-alpha-10 text-primary-base', on: status === 'DRAFT', pick: () => { setEndsToday(''); setStatus('DRAFT') } },
-    { key: 'cancelled', label: 'Cancelled', value: cancelled, icon: RiCloseCircleLine, tone: 'bg-error-lighter text-error-base', on: status === 'CANCELLED', pick: () => { setEndsToday(''); setStatus('CANCELLED') } },
+    { key: 'live', label: 'Generated', value: live, icon: RiCheckboxCircleLine, tone: 'bg-success-lighter text-success-base', on: status === 'GENERATED' && !endsToday, pick: () => f.apply({ ends_today: '', status: 'GENERATED' }) },
+    { key: 'today', label: 'End today', value: today, icon: RiTimerLine, tone: 'bg-warning-lighter text-warning-base', on: Boolean(endsToday), pick: () => f.apply({ status: '', ends_today: '1' }) },
+    { key: 'drafts', label: 'Drafts', value: drafts, icon: RiDraftLine, tone: 'bg-primary-alpha-10 text-primary-base', on: status === 'DRAFT', pick: () => f.apply({ ends_today: '', status: 'DRAFT' }) },
+    { key: 'cancelled', label: 'Cancelled', value: cancelled, icon: RiCloseCircleLine, tone: 'bg-error-lighter text-error-base', on: status === 'CANCELLED', pick: () => f.apply({ ends_today: '', status: 'CANCELLED' }) },
   ]
-  const rows = list.data?.results ?? []
-  // The user picks and orders the columns; the e-way bill number always comes first, the arrow always last.
-  const ewbCols = useColumns('eway-bills', [
-    { key: 'ewb', label: 'E-way bill', fixed: true },
-    { key: 'document', label: 'Document' },
-    { key: 'route', label: 'Route' },
-    { key: 'vehicle', label: 'Vehicle' },
-    { key: 'value', label: 'Value' },
-    { key: 'valid', label: 'Valid until' },
-    { key: 'status', label: 'Status' },
-  ])
-  const ewbHead: Record<string, ReactNode> = {
-    ewb: <Th>E-way bill</Th>, document: <Th>Document</Th>, route: <Th>Route</Th>, vehicle: <Th>Vehicle</Th>,
-    value: <Th align="right">Value (₹)</Th>, valid: <Th>Valid until</Th>, status: <Th>Status</Th>, go: <Th />,
-  }
-  const ewbCell = (k: string, r: EwayBillDoc): ReactNode => {
-    switch (k) {
-      case 'ewb': return (
-<Td>
-                    <div className="whitespace-nowrap font-mono text-label-sm text-text-strong-950">{r.ewb_no || <span className="font-sans text-paragraph-sm text-text-soft-400">Not generated</span>}</div>
-                    {r.ewb_date && <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">made {dateTime(r.ewb_date)}</div>}
-                  </Td>
-      )
-      case 'document': return (
-<Td>
-                    <div className="whitespace-nowrap text-paragraph-sm text-text-strong-950">{r.doc_no}</div>
-                    <div className="whitespace-nowrap text-paragraph-xs text-text-sub-600">{date(r.doc_date)} · {r.sub_supply_type_display}</div>
-                  </Td>
-      )
-      case 'route': return (
-<Td>
-                    <div className="max-w-64 truncate text-paragraph-sm text-text-strong-950">{r.to_name}</div>
-                    <div className="flex items-center gap-1 whitespace-nowrap text-paragraph-xs text-text-sub-600">
-                      {r.from_place}<RiArrowRightLine className="size-3" />{r.to_place}{r.distance_km ? ` · ${r.distance_km} km` : ''}
-                    </div>
-                  </Td>
-      )
-      case 'vehicle': return (
-<Td>{r.vehicle_no
-                    ? <span className="whitespace-nowrap font-mono text-paragraph-sm text-text-strong-950">{r.vehicle_no}</span>
-                    : <span className="whitespace-nowrap text-paragraph-xs text-text-soft-400">{r.status === 'GENERATED' ? 'Transporter adds' : '—'}</span>}</Td>
-      )
-      case 'value': return (
-<Td align="right" strong className="whitespace-nowrap tabular-nums">{money(r.total_inv_value)}</Td>
-      )
-      case 'valid': return (
-<Td>
-                    {r.status === 'GENERATED' && r.valid_until ? <>
-                      <div className="whitespace-nowrap text-paragraph-sm text-text-strong-950">{dateTime(r.valid_until)}</div>
-                      <div className={`whitespace-nowrap text-paragraph-xs ${stillOpen(r.valid_until) ? 'text-text-sub-600' : 'text-error-base'}`}>{fromNow(r.valid_until)}</div>
-                    </> : <span className="whitespace-nowrap text-paragraph-xs text-text-soft-400">{r.status === 'GENERATED' ? 'Starts with the vehicle' : '—'}</span>}
-                  </Td>
-      )
-      case 'status': return (
-<Td><EwbChip d={r} /></Td>
-      )
-      case 'go': return (
-<Td align="right"><RiArrowRightSLine className="size-5 text-text-soft-400 transition group-hover:translate-x-0.5 group-hover:text-primary-base" /></Td>
-      )
-      default: return null
-    }
-  }
+  const actions: GridAction[] = can('gst.manage_ewaybill')
+    ? [{ label: 'New e-way bill', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/gst/eway-bills/new') }]
+    : []
   return (
     <div>
       <PageHeader title="E-way bills" code="EWB" icon={RiTruckLine}
-        description="Job work invoices, delivery challans and goods sent for job work.">
-        {can('gst.manage_ewaybill') && <ButtonLink tone="primary" icon={RiAddLine} to="/gst/eway-bills/new">New e-way bill</ButtonLink>}
-      </PageHeader>
+        description="Job work invoices, delivery challans and goods sent for job work." />
       <HintText className="-mt-2 mb-4">
         Invoices for goods get their e-way bill with the e-invoice (IRN). Use this screen when there is no IRN, for example a job work
         invoice: open the posted invoice and press <i>Make e-way bill</i>, and the customer's parts and values are filled in.
       </HintText>
-      <ErrorBanner error={list.error} />
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((t) => (
-          <button key={t.key} type="button" aria-pressed={t.on} onClick={() => (t.on ? (setStatus(''), setEndsToday('')) : t.pick())}
+          <button key={t.key} type="button" aria-pressed={t.on} onClick={() => (t.on ? f.apply({ status: '', ends_today: '' }) : t.pick())}
             className={`flex items-center gap-3 rounded-2xl bg-bg-white-0 p-4 text-left shadow-regular-xs ring-1 ring-inset transition hover:shadow-regular-md ${t.on ? 'ring-2 ring-primary-base' : 'ring-stroke-soft-200 hover:ring-stroke-sub-300'}`}>
             <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${t.tone}`}><t.icon className="size-5" /></span>
             <span className="min-w-0">
@@ -400,15 +364,14 @@ export function EwayBillList() {
         <Notice tone="warning">
           E-way bills that end today. Deliver the goods or extend them before midnight.{' '}
           {alsoThere > 0 && <>{alsoThere} more, made with the e-invoice, are in the <Link className="font-medium text-primary-base underline" to="/gst/einvoices?ends_today=1">e-invoice queue</Link>.{' '}</>}
-          <button type="button" className="font-medium text-primary-base underline" onClick={() => setEndsToday('')}>Show all</button>
+          <button type="button" className="font-medium text-primary-base underline" onClick={() => f.apply({ ends_today: '' })}>Show all</button>
         </Notice>
       )}
       {isPhone ? (
         <>
           <div className="mb-3 flex flex-col gap-2">
             <TextInput icon={RiSearchLine} className="w-full" placeholder="E-way bill, document, party, vehicle" aria-label="Search" value={search} onChange={setSearch} />
-            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus}
-              options={[{ value: 'DRAFT', label: 'Draft' }, { value: 'GENERATED', label: 'Generated' }, { value: 'CANCELLED', label: 'Cancelled' }]} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={(v) => f.apply({ status: v })} options={EWB_STATUSES} />
           </div>
           <CardList list={cards} noun="e-way bills" getKey={(r) => r.id} empty="No e-way bills here."
             onOpen={(r) => navigate(`/gst/eway-bills/${r.id}`)}
@@ -423,28 +386,12 @@ export function EwayBillList() {
             )} />
         </>
       ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="E-way bill, document, party, vehicle" aria-label="Search" value={search} onChange={setSearch} />
-          <Select aria-label="Status" className="w-44" value={status} placeholder="All" onChange={setStatus}
-            options={[{ value: 'DRAFT', label: 'Draft' }, { value: 'GENERATED', label: 'Generated' }, { value: 'CANCELLED', label: 'Cancelled' }]} />
-          <span className="flex-1" />
-          <ColumnsMenu columns={ewbCols} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr>{[...ewbCols.visible, 'go'].map((k) => <Fragment key={k}>{ewbHead[k]}</Fragment>)}</tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/gst/eway-bills/${r.id}`)} className="group">
-                  {[...ewbCols.visible, 'go'].map((k) => <Fragment key={k}>{ewbCell(k, r)}</Fragment>)}
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={ewbCols.count + 1} icon={RiTruckLine}>No e-way bills here.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <DataGrid listKey="eway-bills-grid" title="E-way bills" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/gst/eway-bills/${r.id}`)} actions={actions} noun="e-way bills" onRefresh={() => void list.refetch()}
+        empty="No e-way bills here."
+        summary={<>{status ? <b className="font-medium text-text-strong-950">{EWB_STATUSES.find((x) => x.value === status)?.label}</b> : 'Every status'}
+          {endsToday && <> · ending today</>}</>}
+        toolbar={<Select aria-label="Status" className="w-44" value={f.draft.status} placeholder="All" onChange={(v) => f.apply({ status: v })} options={EWB_STATUSES} />} />
       )}
     </div>
   )
@@ -815,7 +762,7 @@ export function InvoiceEwayBills({ invoiceId, liveElsewhere }: { invoiceId: numb
       )}
       {!active && !liveElsewhere && can('gst.manage_ewaybill') && (
         <div className="no-print pt-2">
-          <ButtonLink size="xsmall" icon={RiTruckLine} to={`/gst/eway-bills/new?invoice=${invoiceId}`}>Make e-way bill</ButtonLink>
+          <ButtonLink size="xsmall" icon={RiTruckLine} to={fromThisUnit(`/gst/eway-bills/new?invoice=${invoiceId}`)}>Make e-way bill</ButtonLink>
         </div>
       )}
     </Card>

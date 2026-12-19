@@ -10,9 +10,10 @@ import { useIsPhone } from '../../platform/screen'
 import { api, downloadJson, qs } from '../../api/client'
 import { useSession } from '../../auth/session'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr, useParamState,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, StatCard, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -45,11 +46,11 @@ interface RegisterRow {
 }
 
 export function SalesRegister() {
-  const [from, setFrom] = useState(firstOfMonth())
-  const [to, setTo] = useState(today())
+  const f = useFilters({ from: firstOfMonth(), to: today() })
+  const { from, to } = f.applied
   const report = useQuery({
     queryKey: ['sales-register', from, to],
-    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`),
+    queryFn: () => api<{ rows: RegisterRow[]; totals: Record<string, string> }>(`/sales/sales-register/${qs({ from, to })}`, { allUnits: true }),
   })
   const rows = report.data?.rows ?? []
   const isPhone = useIsPhone()
@@ -63,8 +64,8 @@ export function SalesRegister() {
       {isPhone ? (
         <>
           <div className="mb-3 grid grid-cols-2 gap-2">
-            <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
-            <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
+            <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={(v) => f.apply({ from: v })} /></InlineField>
+            <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={(v) => f.apply({ to: v })} /></InlineField>
           </div>
           {report.isLoading ? <Loading /> : (
             <Cards items={rows} getKey={(r) => `${r.kind}${r.id}`} empty="No posted documents in this period."
@@ -86,9 +87,9 @@ export function SalesRegister() {
         </>
       ) : (
       <Card flush>
-        <FilterBar>
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="From"><TextInput type="date" className="w-40" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={f.draft.to} onChange={f.set('to')} /></InlineField>
         </FilterBar>
         <div className="p-2">
           <Table>
@@ -104,7 +105,7 @@ export function SalesRegister() {
                   <Td className="whitespace-nowrap" muted>{date(r.date)}</Td>
                   <Td>{r.type}</Td>
                   <Td strong className="whitespace-nowrap">
-                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link>
+                    <Link className="text-primary-base no-underline hover:underline" to={`/sales/${r.kind === 'invoice' ? 'invoices' : 'notes'}/${r.id}`}>{r.number}</Link><UnitTag row={r} className="ml-1.5" />
                   </Td>
                   <Td>{r.party}</Td>
                   <Td muted className="font-mono text-paragraph-xs">{r.gstin}</Td>
@@ -147,10 +148,10 @@ interface AgeingRow {
 }
 
 export function Outstanding() {
-  const [asOn, setAsOn] = useState(today())
-  const [sideParam] = useParamState('side', 'R')
-  const [side, setSide] = useState<'R' | 'P'>(sideParam === 'P' ? 'P' : 'R')
-  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`) })
+  const f = useFilters({ as_on: today(), side: 'R' })
+  const asOn = f.applied.as_on
+  const side: 'R' | 'P' = f.applied.side === 'P' ? 'P' : 'R'
+  const ageing = useQuery({ queryKey: ['ageing', asOn, side], queryFn: () => api<AgeingRow[]>(`/accounts/outstanding/ageing/${qs({ as_on: asOn, side })}`, { allUnits: true }) })
   const rows = ageing.data ?? []
   const isPhone = useIsPhone()
   const sum = (k: keyof AgeingRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -171,8 +172,8 @@ export function Outstanding() {
       {isPhone ? (
         <>
           <div className="mb-3 flex flex-col gap-2">
-            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={setAsOn} /></InlineField>
-            <Select aria-label="Show" className="w-full" value={side} onChange={(v) => setSide(v as 'R' | 'P')}
+            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={(v) => f.apply({ as_on: v })} /></InlineField>
+            <Select aria-label="Show" className="w-full" value={side} onChange={(v) => f.apply({ side: v })}
               options={[{ value: 'R', label: 'Receivables (customers owe us)' }, { value: 'P', label: 'Payables (we owe suppliers)' }]} />
           </div>
           {ageing.isLoading ? <Loading /> : (
@@ -192,9 +193,9 @@ export function Outstanding() {
         </>
       ) : (
       <Card flush>
-        <FilterBar>
-          <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
-          <Select aria-label="Show" className="w-64" value={side} onChange={(v) => setSide(v as 'R' | 'P')}
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField>
+          <Select aria-label="Show" className="w-64" value={f.draft.side} onChange={f.set('side')}
             options={[{ value: 'R', label: 'Receivables (customers owe us)' }, { value: 'P', label: 'Payables (we owe suppliers)' }]} />
         </FilterBar>
         <div className="p-2">
@@ -203,7 +204,7 @@ export function Outstanding() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.party}>
-                  <Td strong>{r.party_name}</Td>
+                  <Td strong>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                   {cols.map(([k]) => (
                     <Td key={k} align="right" strong={k === 'total'} className={cn('tabular-nums', k === 'over_90' && Number(r[k]) > 0 && 'text-error-base')}>
                       {money(r[k] as string)}
@@ -237,22 +238,25 @@ interface StockRow {
   item_name: string
   uom: string
   location_code: string
+  owner: number | null
+  owner_name: string
   qty_in: string
   qty_out: string
   balance: string
 }
 
 export function StockSummary() {
-  const [asOn, setAsOn] = useState(today())
-  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`) })
+  const f = useFilters({ as_on: today() })
+  const asOn = f.applied.as_on
+  const stock = useQuery({ queryKey: ['stock', asOn], queryFn: () => api<StockRow[]>(`/inventory/stock-summary/${qs({ as_on: asOn })}`, { allUnits: true }) })
   const rows = stock.data ?? []
   const isPhone = useIsPhone()
   const [find, setFind] = useState('')
-  const f = find.trim().toLowerCase()
-  const shown = f ? rows.filter((r) => r.item_code.toLowerCase().includes(f) || r.item_name.toLowerCase().includes(f)) : rows
+  const needle = find.trim().toLowerCase()
+  const shown = needle ? rows.filter((r) => r.item_code.toLowerCase().includes(needle) || r.item_name.toLowerCase().includes(needle)) : rows
   return (
     <div>
-      <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item and location.">
+      <PageHeader title="Stock summary" code="S3028" icon={RiBarChartBoxLine} description="Received, issued and balance quantity per item, location and owner: a customer's parts are kept apart from own stock.">
         {!isPhone && <Button icon={RiFileExcel2Line} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `stock-${asOn}.csv`)} disabled={!rows.length}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={stock.error} />
@@ -260,7 +264,7 @@ export function StockSummary() {
         <>
           <div className="mb-3 flex flex-col gap-2">
             <TextInput icon={RiSearchLine} className="w-full" aria-label="Find item" placeholder="Item code or name" value={find} onChange={setFind} />
-            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={setAsOn} /></InlineField>
+            <InlineField label="As on"><TextInput type="date" className="w-full" value={asOn} onChange={(v) => f.apply({ as_on: v })} /></InlineField>
           </div>
           {stock.isLoading ? <Loading /> : (
             <Cards items={shown} getKey={(r) => `${r.item}-${r.location_code}`} empty={find ? 'No item matches.' : 'No stock movements yet.'} render={(r) => (
@@ -277,29 +281,30 @@ export function StockSummary() {
         </>
       ) : (
       <Card flush>
-        <FilterBar>
-          <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField>
         </FilterBar>
         <div className="p-2">
           <Table>
             <thead>
               <tr>
-                <Th>Item</Th><Th>Name</Th><Th>Location</Th><Th>Unit</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Balance</Th>
+                <Th>Item</Th><Th>Name</Th><Th>Location</Th><Th>Owner</Th><Th>Unit</Th><Th align="right">Received</Th><Th align="right">Issued</Th><Th align="right">Balance</Th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
-                <Tr key={`${r.item}-${r.location_code}`}>
-                  <Td strong>{r.item_code}</Td>
+                <Tr key={`${r.item}-${r.location_code}-${r.owner ?? 'own'}`}>
+                  <Td strong>{r.item_code}<UnitTag row={r} className="ml-1.5" /></Td>
                   <Td>{r.item_name}</Td>
                   <Td muted>{r.location_code}</Td>
+                  <Td muted={r.owner === null}>{r.owner_name}</Td>
                   <Td muted>{r.uom}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.qty_in)}</Td>
                   <Td align="right" className="tabular-nums">{qty(r.qty_out)}</Td>
                   <Td align="right" strong className={cn('tabular-nums', Number(r.balance) < 0 && 'text-error-base')}>{qty(r.balance)}</Td>
                 </Tr>
               ))}
-              {!stock.isLoading && !rows.length && <EmptyRow colSpan={7} icon={RiBarChartBoxLine}>No stock movements yet.</EmptyRow>}
+              {!stock.isLoading && !rows.length && <EmptyRow colSpan={8} icon={RiBarChartBoxLine}>No stock movements yet.</EmptyRow>}
             </tbody>
           </Table>
         </div>
@@ -326,13 +331,12 @@ interface Gstr1 {
 export function Gstr1Report() {
   const { company } = useSession()
   const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [gstin, setGstin] = useState('')
-  const report = useQuery({ queryKey: ['gstr1', year, month, gstin], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year, month, gstin: gstin || undefined })}`) })
+  const f = useFilters({ year: String(now.getFullYear()), month: String(now.getMonth() + 1), gstin: '' })
+  const { year, month, gstin } = f.applied
+  const report = useQuery({ queryKey: ['gstr1', year, month, gstin], queryFn: () => api<Gstr1>(`/gst/gstr1/${qs({ year: Number(year), month: Number(month), gstin: gstin || undefined })}`) })
   const g = report.data
   const isPhone = useIsPhone()
-  const months = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: new Date(2000, i, 1).toLocaleString('en-IN', { month: 'long' }) }))
+  const months = Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: new Date(2000, i, 1).toLocaleString('en-IN', { month: 'long' }) }))
   return (
     <div>
       <PageHeader
@@ -346,20 +350,20 @@ export function Gstr1Report() {
       <ErrorBanner error={report.error} />
       <div className="flex flex-col gap-6">
         <Card flush>
-          <FilterBar className="border-b-0">
+          <FilterBar className="border-b-0" onSearch={() => f.apply()} dirty={f.dirty}
+            extra={g && <span className="font-mono text-paragraph-xs text-text-sub-600">GSTIN {g.gstin} · period {g.fp}</span>}>
             <InlineField label="Month">
-              <Select aria-label="Month" className="w-44" value={month} options={months} onChange={(v) => setMonth(Number(v))} />
+              <Select aria-label="Month" className="w-44" value={f.draft.month} options={months} onChange={f.set('month')} />
             </InlineField>
             <InlineField label="Year">
-              <TextInput aria-label="Year" type="number" className="w-28" value={year} onChange={(v) => setYear(Number(v))} />
+              <TextInput aria-label="Year" type="number" className="w-28" value={f.draft.year} onChange={f.set('year')} />
             </InlineField>
             {/* A plant with its own GST registration files its own GSTR-1. */}
             {(g?.gstins?.length ?? 0) > 1 && (
               <InlineField label="GSTIN">
-                <Select aria-label="GSTIN" className="w-56" value={gstin || g!.gstin} options={g!.gstins!.map((x) => ({ value: x, label: x }))} onChange={(v) => setGstin(String(v))} />
+                <Select aria-label="GSTIN" className="w-56" value={f.draft.gstin || g!.gstin} options={g!.gstins!.map((x) => ({ value: x, label: x }))} onChange={f.set('gstin')} />
               </InlineField>
             )}
-            {g && <span className="ml-auto font-mono text-paragraph-xs text-text-sub-600">GSTIN {g.gstin} · period {g.fp}</span>}
           </FilterBar>
         </Card>
         {report.isLoading && <Loading />}

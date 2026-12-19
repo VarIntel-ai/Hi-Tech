@@ -1,20 +1,21 @@
 import {
-  RiBankLine, RiBookletLine, RiCalendarCheckLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPieChartLine, RiScales2Line,
+  RiBankLine, RiBookletLine, RiCalendarCheckLine, RiPrinterLine, RiToolsLine, RiDownload2Line, RiFileExcel2Line, RiFundsLine, RiPercentLine, RiPieChartLine, RiScales2Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Fragment, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api, downloadFile, qs } from '../../api/client'
 import type { LedgerAccount } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { Lookup } from '../../components/Lookup'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, money, today } from '../../format'
 import { useBooks } from './Vouchers'
 import { CardFigures, Cards } from '../../components/CardList'
 import { useIsPhone } from '../../platform/screen'
+import { useTdsSections } from '../purchase/Suppliers'
 
 const num = (v: string | number | null | undefined) => Number(v || 0)
 /** Debit-positive balance shown the accountant's way: 1,000.00 Dr / 500.00 Cr. */
@@ -46,13 +47,13 @@ function Period({ from, to, setFrom, setTo }: { from: string; to: string; setFro
 
 // ---------------------------------------------------------------- ledger statement
 
-interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; narration: string; debit: string; credit: string; balance: string }[] }
+interface Statement { account: string; opening: string; closing: string; rows: { date: string; voucher_type: string; number: string; particulars: string; narration: string; debit: string; credit: string; balance: string }[] }
 
 export function LedgerStatement() {
-  const [params, setParams] = useSearchParams()
-  const [ledger, setLedger] = useState<number | null>(Number(params.get('ledger')) || null)
-  const [from, setFrom] = useState(params.get('from') || fyStart())
-  const [to, setTo] = useState(params.get('to') || today())
+  // ledger, from and to may come in the address (deep links from the trial balance and the dashboard).
+  const f = useFilters({ ledger: '', from: fyStart(), to: today() })
+  const { from, to } = f.applied
+  const ledger = Number(f.applied.ledger) || null
   const st = useQuery({
     queryKey: ['/accounts/ledgers/statement', ledger, from, to],
     queryFn: () => api<Statement>(`/accounts/ledgers/${ledger}/statement/${qs({ from, to })}`),
@@ -63,14 +64,16 @@ export function LedgerStatement() {
   return (
     <div>
       <PageHeader title="Ledger statement" icon={RiBookletLine} description="Every entry on one account, with the running balance.">
+        {!isPhone && <Button icon={RiPrinterLine} disabled={!st.data} onClick={() => window.print()}>Print</Button>}
         {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `ledger-${ledger}-${from}-${to}.csv`)}>Export CSV</Button>}
       </PageHeader>
+      {st.data && <h2 className="mb-2 hidden text-label-lg print:block">{st.data.account} · {date(from)} – {date(to)}</h2>}
       <ErrorBanner error={st.error} />
       <Card flush>
-        <FilterBar>
-          <div className="w-96"><Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={ledger} display={(a) => `${a.name} (${a.group_name})`} aria-label="Account" placeholder="Choose an account"
-            onChange={(id) => { setLedger(id); setParams(id ? { ledger: String(id) } : {}, { replace: true }) }} /></div>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <div className="w-96"><Lookup<LedgerAccount> endpoint="/accounts/ledgers/" value={Number(f.draft.ledger) || null} display={(a) => `${a.name} (${a.group_name})`} aria-label="Account" placeholder="Choose an account"
+            onChange={(id) => f.set('ledger')(id ? String(id) : '')} /></div>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
         </FilterBar>
         {isPhone ? (
           <div className="p-2">
@@ -92,24 +95,25 @@ export function LedgerStatement() {
         ) : (
         <div className="p-2">
           <Table>
-            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
+            <thead><tr><Th>Date</Th><Th>Type</Th><Th>Number</Th><Th>Particulars</Th><Th>Narration</Th><Th align="right">Debit</Th><Th align="right">Credit</Th><Th align="right">Balance</Th></tr></thead>
             <tbody>
-              {st.data && <Tr><Td colSpan={6} muted>Opening balance</Td><Td align="right" strong className="tabular-nums">{drcr(st.data.opening)}</Td></Tr>}
+              {st.data && <Tr><Td colSpan={7} muted>Opening balance</Td><Td align="right" strong className="tabular-nums">{drcr(st.data.opening)}</Td></Tr>}
               {rows.map((r, i) => (
                 <Tr key={i}>
                   <Td className="whitespace-nowrap">{date(r.date)}</Td><Td muted>{r.voucher_type}</Td><Td strong className="whitespace-nowrap">{r.number}</Td>
-                  <Td muted className="max-w-[360px] truncate">{r.narration}</Td>
+                  <Td className="max-w-[260px] truncate" title={r.particulars}>{r.particulars}</Td>
+                  <Td muted className="max-w-[300px] truncate">{r.narration}</Td>
                   <Td align="right" className="tabular-nums">{num(r.debit) ? money(r.debit) : ''}</Td>
                   <Td align="right" className="tabular-nums">{num(r.credit) ? money(r.credit) : ''}</Td>
                   <Td align="right" className="whitespace-nowrap tabular-nums">{drcr(r.balance)}</Td>
                 </Tr>
               ))}
-              {!ledger && <EmptyRow colSpan={7} icon={RiBookletLine}>Choose an account.</EmptyRow>}
-              {st.data && rows.length === 0 && <EmptyRow colSpan={7} icon={RiBookletLine}>No entries in this period.</EmptyRow>}
+              {!ledger && <EmptyRow colSpan={8} icon={RiBookletLine}>Choose an account.</EmptyRow>}
+              {st.data && rows.length === 0 && <EmptyRow colSpan={8} icon={RiBookletLine}>No entries in this period.</EmptyRow>}
             </tbody>
             {st.data && (
               <tfoot><tr>
-                <Tf colSpan={4}>Closing balance</Tf>
+                <Tf colSpan={5}>Closing balance</Tf>
                 <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.debit), 0))}</Tf>
                 <Tf align="right" className="tabular-nums">{money(rows.reduce((s, r) => s + num(r.credit), 0))}</Tf>
                 <Tf align="right" className="whitespace-nowrap tabular-nums">{drcr(st.data.closing)}</Tf>
@@ -133,9 +137,8 @@ const VOUCHER_TYPES = [
 ]
 
 export function DayBook() {
-  const [from, setFrom] = useState(today())
-  const [to, setTo] = useState(today())
-  const [type, setType] = useState('')
+  const f = useFilters({ from: today(), to: today(), type: '' })
+  const { from, to, type } = f.applied
   const [fileError, setFileError] = useState<unknown>(null)
   const book = useQuery({
     queryKey: ['/accounts/reports/day-book', from, to, type],
@@ -151,10 +154,10 @@ export function DayBook() {
       </PageHeader>
       <ErrorBanner error={book.error ?? fileError} />
       <Card flush>
-        <FilterBar>
-          <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-          <Select aria-label="Type" className="w-44" value={type} placeholder="All types" options={VOUCHER_TYPES} onChange={setType} />
-          <span className="ml-auto text-paragraph-xs text-text-sub-600">Tally XML: import in Tally with Import Data → Vouchers. Ledger names must match Tally’s.</span>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}
+          extra={<span className="text-paragraph-xs text-text-sub-600">Tally XML: import in Tally with Import Data → Vouchers. Ledger names must match Tally’s.</span>}>
+          <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+          <Select aria-label="Type" className="w-44" value={f.draft.type} placeholder="All types" options={VOUCHER_TYPES} onChange={f.set('type')} />
         </FilterBar>
         <div className="p-2">
           <Table dense>
@@ -192,8 +195,8 @@ export function DayBook() {
 interface TbRow { account: number; code: string; name: string; group: string; nature: string; opening: string; debit: string; credit: string; closing: string }
 
 export function TrialBalance() {
-  const [from, setFrom] = useState(fyStart())
-  const [to, setTo] = useState(today())
+  const f = useFilters({ from: fyStart(), to: today() })
+  const { from, to } = f.applied
   const tb = useQuery({
     queryKey: ['/accounts/reports/trial-balance', from, to],
     queryFn: () => api<{ rows: TbRow[] }>(`/accounts/reports/trial-balance/${qs({ from, to })}`),
@@ -211,7 +214,7 @@ export function TrialBalance() {
       </PageHeader>
       <ErrorBanner error={tb.error} />
       <Card flush>
-        <FilterBar><Period from={from} to={to} setFrom={setFrom} setTo={setTo} /></FilterBar>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}><Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} /></FilterBar>
         {isPhone ? (
           <div className="p-2">
             {groups.map((g) => (
@@ -299,8 +302,8 @@ function GroupList({ groups, total, label }: { groups: Group[]; total: string; l
 }
 
 export function ProfitLoss() {
-  const [from, setFrom] = useState(fyStart())
-  const [to, setTo] = useState(today())
+  const f = useFilters({ from: fyStart(), to: today() })
+  const { from, to } = f.applied
   const pl = useQuery({
     queryKey: ['/accounts/reports/profit-loss', from, to],
     queryFn: () => api<{ income: Group[]; expense: Group[]; total_income: string; total_expense: string; net_profit: string }>(`/accounts/reports/profit-loss/${qs({ from, to })}`),
@@ -311,9 +314,9 @@ export function ProfitLoss() {
     <div>
       <PageHeader title="Profit & loss" code="S7016" icon={RiFundsLine} description="Income and expenses for the period, from the posted entries." />
       <ErrorBanner error={pl.error} />
-      <Card flush className="mb-6"><FilterBar>
-        <Period from={from} to={to} setFrom={setFrom} setTo={setTo} />
-        {d && <span className={cn('ml-auto text-label-md', profit >= 0 ? 'text-success-base' : 'text-error-base')}>{profit >= 0 ? 'Profit' : 'Loss'} ₹ {money(Math.abs(profit))}</span>}
+      <Card flush className="mb-6"><FilterBar onSearch={() => f.apply()} dirty={f.dirty}
+        extra={d && <span className={cn('text-label-md', profit >= 0 ? 'text-success-base' : 'text-error-base')}>{profit >= 0 ? 'Profit' : 'Loss'} ₹ {money(Math.abs(profit))}</span>}>
+        <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
       </FilterBar></Card>
       <Notice tone="information">Opening and closing stock are not in the books yet, so this is income minus expenses booked, not the final profit.</Notice>
       {d && (
@@ -327,7 +330,8 @@ export function ProfitLoss() {
 }
 
 export function BalanceSheet() {
-  const [asOn, setAsOn] = useState(today())
+  const f = useFilters({ as_on: today() })
+  const asOn = f.applied.as_on
   const bs = useQuery({
     queryKey: ['/accounts/reports/balance-sheet', asOn],
     queryFn: () => api<{ assets: Group[]; liabilities: Group[]; total_assets: string; total_liabilities: string; difference: string }>(`/accounts/reports/balance-sheet/${qs({ as_on: asOn })}`),
@@ -337,7 +341,7 @@ export function BalanceSheet() {
     <div>
       <PageHeader title="Balance sheet" code="S7015" icon={RiScales2Line} description="What the company owns and owes on a date. Profit to date is shown under liabilities." />
       <ErrorBanner error={bs.error} />
-      <Card flush className="mb-6"><FilterBar><InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField></FilterBar></Card>
+      <Card flush className="mb-6"><FilterBar onSearch={() => f.apply()} dirty={f.dirty}><InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField></FilterBar></Card>
       {d && num(d.difference) !== 0 && <Notice tone="warning">Assets and liabilities differ by ₹ {money(Math.abs(num(d.difference)))}. Usually an opening balance is missing in the ledger master.</Notice>}
       {d && (
         <div className="grid items-start gap-6 lg:grid-cols-2">
@@ -359,10 +363,12 @@ export function BankReconciliation() {
   const queryClient = useQueryClient()
   const books = useBooks()
   const banks = (books.data ?? []).filter((b) => b.kind === 'B')
-  const [bookId, setBookId] = useState<number | null>(null)
-  const [asOn, setAsOn] = useState(today())
-  const [pendingOnly, setPendingOnly] = useState(true)
-  useEffect(() => { if (!bookId && banks.length) setBookId(banks[0].id) }, [bookId, banks])
+  const f = useFilters({ book: '', as_on: today(), pending: '1' })
+  // Until a bank is picked, the first one is shown.
+  const bookId = Number(f.applied.book) || banks[0]?.id || null
+  const draftBookId = Number(f.draft.book) || banks[0]?.id || null
+  const asOn = f.applied.as_on
+  const pendingOnly = f.applied.pending === '1'
   const reco = useQuery({
     queryKey: ['/accounts/reports/bank-reco', bookId, asOn],
     queryFn: () => api<Reco>(`/accounts/reports/bank-reco/${qs({ book: bookId, as_on: asOn })}`),
@@ -397,10 +403,10 @@ export function BankReconciliation() {
         </div>
       )}
       <Card flush>
-          <FilterBar>
-            <Select aria-label="Bank" className="w-72" value={bookId ?? ''} onChange={(v) => setBookId(Number(v))} options={banks.map((b) => ({ value: b.id, label: b.name }))} />
-            <InlineField label="As on"><TextInput type="date" className="w-40" value={asOn} onChange={setAsOn} /></InlineField>
-            <Select aria-label="Show" className="w-44" value={pendingOnly ? '1' : '0'} onChange={(v) => setPendingOnly(v === '1')}
+          <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+            <Select aria-label="Bank" className="w-72" value={draftBookId ?? ''} onChange={f.set('book')} options={banks.map((b) => ({ value: b.id, label: b.name }))} />
+            <InlineField label="As on"><TextInput type="date" className="w-40" value={f.draft.as_on} onChange={f.set('as_on')} /></InlineField>
+            <Select aria-label="Show" className="w-44" value={f.draft.pending} onChange={f.set('pending')}
               options={[{ value: '1', label: 'Not cleared only' }, { value: '0', label: 'All entries' }]} />
           </FilterBar>
         {isPhone ? (
@@ -449,6 +455,156 @@ export function BankReconciliation() {
             </Table>
           </div>
         )}
+      </Card>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- TDS register
+
+interface TdsRow { bill: number; number: string; date: string; bill_no: string; bill_date: string; party_code: string; party_name: string; pan: string; deductee: string; section: string; base: string; rate: string; tds: string; bill_total: string }
+interface TdsSum { section: string; month: string; deductee: string; bills: number; base: string; tds: string }
+
+/** TDS deducted on supplier bills, by section and month: what goes into challan 281 each month and the quarterly 26Q. */
+export function TdsRegister() {
+  const f = useFilters({ from: fyStart(), to: today(), section: '' })
+  const { from, to, section } = f.applied
+  const sections = useTdsSections()
+  const reg = useQuery({
+    queryKey: ['/accounts/reports/tds-register', from, to, section],
+    queryFn: () => api<{ rows: TdsRow[]; summary: TdsSum[]; total: string }>(`/accounts/reports/tds-register/${qs({ from, to, section })}`),
+  })
+  const rows = reg.data?.rows ?? []
+  const summary = reg.data?.summary ?? []
+  const sectionOptions = [...(sections.data ?? []).map((s) => ({ value: String(s.id), label: `${s.code} - ${s.name}` })), { value: 'none', label: 'No section' }]
+  return (
+    <div>
+      <PageHeader title="TDS register" code="TDS" icon={RiPercentLine}
+        description="TDS deducted on purchase bills, by section and month. Pay each month's total by challan 281 and file the quarter in 26Q." />
+      <ErrorBanner error={reg.error} />
+      <div className="flex flex-col gap-6">
+        <Card flush>
+          <FilterBar onSearch={() => f.apply()} dirty={f.dirty}
+            extra={<span className="text-paragraph-sm text-text-sub-600">Total TDS: <b className="tabular-nums text-text-strong-950">₹ {money(reg.data?.total ?? 0)}</b></span>}>
+            <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
+            <Select aria-label="Section" className="w-56" value={f.draft.section} placeholder="All sections" options={sectionOptions} onChange={f.set('section')} />
+          </FilterBar>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Section</Th><Th>Month</Th><Th>Deductee</Th><Th align="right">Bills</Th><Th align="right">Amount paid / credited</Th><Th align="right">TDS</Th></tr></thead>
+              <tbody>
+                {summary.map((s) => (
+                  <Tr key={`${s.section}-${s.month}-${s.deductee}`}>
+                    <Td strong>{s.section || '—'}</Td><Td>{s.month}</Td><Td muted>{s.deductee}</Td><Td align="right">{s.bills}</Td>
+                    <Td align="right" className="tabular-nums">{money(s.base)}</Td><Td align="right" className="tabular-nums font-medium">{money(s.tds)}</Td>
+                  </Tr>
+                ))}
+                {!reg.isLoading && summary.length === 0 && <EmptyRow colSpan={6} icon={RiPercentLine}>No TDS deducted in this period.</EmptyRow>}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+        {rows.length > 0 && (
+          <Card title="Bills" icon={RiPercentLine} bodyClassName="p-3">
+            <Table dense>
+              <thead><tr><Th>Voucher</Th><Th>Date</Th><Th>Supplier</Th><Th>PAN</Th><Th>Their bill</Th><Th>Section</Th><Th align="right">On amount</Th><Th align="right">Rate %</Th><Th align="right">TDS</Th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <Tr key={r.bill}>
+                    <Td strong><a className="hover:underline" href={`/purchase/bills/${r.bill}`}>{r.number}</a></Td>
+                    <Td className="whitespace-nowrap">{date(r.date)}</Td>
+                    <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
+                    <Td muted>{r.pan || '—'}</Td>
+                    <Td muted className="whitespace-nowrap">{r.bill_no} · {date(r.bill_date)}</Td>
+                    <Td>{r.section || '—'}</Td>
+                    <Td align="right" className="tabular-nums">{money(r.base)}</Td>
+                    <Td align="right">{Number(r.rate)}</Td>
+                    <Td align="right" className="tabular-nums font-medium">{money(r.tds)}</Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- depreciation schedule (fixed assets, written-down value)
+
+interface DepRow { account: number; code: string; name: string; rate: string; opening: string; additions_full: string; additions_half: string; disposals: string; depreciation: string; closing: string }
+interface DepSchedule {
+  year: string; from: string; to: string; half_rate_days: number; rows: DepRow[]; totals: Record<string, string>
+  journal: { id: number; number: string; status: 'D' | 'P' | 'X' } | null
+}
+
+export function Depreciation() {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const years = useQuery({ queryKey: ['/financial-years'], queryFn: () => api<{ id: number; name: string } []>('/financial-years/') })
+  const [year, setYear] = useState('')
+  const data = useQuery({
+    queryKey: ['/accounts/reports/depreciation', year],
+    queryFn: () => api<DepSchedule>(`/accounts/reports/depreciation/${qs({ year })}`),
+  })
+  const make = useMutation({
+    mutationFn: () => api<{ id: number }>('/accounts/reports/depreciation/journal/', { method: 'POST', json: { year: year || undefined } }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/accounts/reports/depreciation'] }),
+  })
+  const d = data.data
+  const rows = d?.rows ?? []
+  const yearList = Array.isArray(years.data) ? years.data : ((years.data as unknown as { results?: { id: number; name: string }[] })?.results ?? [])
+  return (
+    <div>
+      <PageHeader title="Depreciation schedule" icon={RiToolsLine}
+        description={`Fixed assets on the written-down value. Additions in use less than ${d?.half_rate_days ?? 180} days of the year get half the rate.`}>
+        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows as unknown as Record<string, unknown>[], `depreciation-${d?.year}.csv`)}>Export CSV</Button>
+        {can('accounts.add_accountvoucher') && !d?.journal && (
+          <Button tone="primary" disabled={!rows.length || make.isPending} onClick={() => make.mutate()}>Make journal</Button>
+        )}
+      </PageHeader>
+      <ErrorBanner error={data.error ?? make.error} />
+      {d?.journal && (
+        <Notice tone="information">
+          The {d.year} depreciation journal is {d.journal.status === 'P' ? `posted as ${d.journal.number}` : 'drafted'}.{' '}
+          <a className="font-medium text-primary-base underline" href={`/accounts/journal/${d.journal.id}`}>Open it</a>
+        </Notice>
+      )}
+      <Card flush>
+        <FilterBar onSearch={() => void data.refetch()}>
+          <InlineField label="Year">
+            <Select className="w-40" aria-label="Year" value={year} placeholder={d?.year ?? 'This year'} options={yearList.map((y) => ({ value: String(y.id), label: y.name }))} onChange={setYear} />
+          </InlineField>
+        </FilterBar>
+        <div className="p-2">
+          <Table dense>
+            <thead><tr>
+              <Th>Asset</Th><Th align="right">Rate %</Th><Th align="right">Opening WDV</Th><Th align="right">Additions (full rate)</Th>
+              <Th align="right">Additions (half rate)</Th><Th align="right">Sold / written off</Th><Th align="right">Depreciation</Th><Th align="right">Closing WDV</Th>
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.account}>
+                  <Td><a className="hover:underline" href={`/accounts/ledger?ledger=${r.account}`}>{r.name}</a> <span className="text-paragraph-xs text-text-sub-600">{r.code}</span></Td>
+                  <Td align="right" className="tabular-nums">{num(r.rate)}</Td>
+                  {(['opening', 'additions_full', 'additions_half', 'disposals', 'depreciation', 'closing'] as const).map((k) => (
+                    <Td key={k} align="right" strong={k === 'depreciation'} className="tabular-nums">{num(r[k]) ? money(r[k]) : ''}</Td>
+                  ))}
+                </Tr>
+              ))}
+              {d && rows.length === 0 && <EmptyRow colSpan={8} icon={RiToolsLine}>No ledger is marked as a depreciable fixed asset. Mark it in the ledger master.</EmptyRow>}
+            </tbody>
+            {d && rows.length > 0 && (
+              <tfoot><tr>
+                <Tf colSpan={2}>Total</Tf>
+                {(['opening', 'additions_full', 'additions_half', 'disposals', 'depreciation', 'closing'] as const).map((k) => (
+                  <Tf key={k} align="right" className="tabular-nums">{money(d.totals[k])}</Tf>
+                ))}
+              </tr></tfoot>
+            )}
+          </Table>
+        </div>
       </Card>
     </div>
   )

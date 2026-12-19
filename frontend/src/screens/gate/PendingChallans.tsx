@@ -1,15 +1,16 @@
 import { ShareMenu } from '../../components/ShareMenu'
-import { useQuery } from '@tanstack/react-query'
-import { RiFileExcel2Line, RiTimeLine } from '@remixicon/react'
-import { useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { RiArrowDownSLine, RiArrowRightSLine, RiFileExcel2Line, RiTimeLine } from '@remixicon/react'
+import { Fragment, useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, qs } from '../../api/client'
-import type { Item, Party, PendingChallanRow } from '../../api/types'
-import { CardFigures, Cards } from '../../components/CardList'
+import type { Item, Party, PendingChallanRow, PendingChallanTotal } from '../../api/types'
+import { CardFigures } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
 import { useIsPhone } from '../../platform/screen'
-import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr } from '../../components/ui'
+import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, HintText, InlineField, Loading, PageHeader, Select, Table, Td, Tf, Th, TextInput, Tr, useFilters } from '../../components/ui'
 import { date, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function exportCsv(rows: PendingChallanRow[]) {
   const cols: (keyof PendingChallanRow)[] = ['party_code', 'party_name', 'item_code', 'item_name', 'receipt_number', 'receipt_date', 'f57_no', 'f57_date', 'challan_no', 'challan_date', 'po_no', 'received_qty', 'dispatched_qty', 'rejected_qty', 'balance_qty', 'age_days']
@@ -23,94 +24,93 @@ function exportCsv(rows: PendingChallanRow[]) {
   URL.revokeObjectURL(url)
 }
 
-/** Party and item wise pending job work challans (legacy "F57 Pending Report"). */
+type Qty = 'received_qty' | 'dispatched_qty' | 'rejected_qty' | 'balance_qty'
+const QTYS: Qty[] = ['received_qty', 'dispatched_qty', 'rejected_qty', 'balance_qty']
+const OVERDUE_DAYS = 300
+
+/** Party and item wise pending job work challans (legacy "F57 Pending Report"). A year of challans is tens of thousands
+ *  of lines, so the report opens on party and item totals and an item's challans load when it is opened. */
 export function PendingChallans() {
-  const [params] = useSearchParams()
   // A pending report has no start date: an old challan that is still open is exactly what it is for, and the home
   // screen counts every open challan whatever its age.
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState(today())
-  const [party, setParty] = useState<number | null>(params.get('party') ? Number(params.get('party')) : null)
-  const [minAge, setMinAge] = useState(params.get('min_age') ?? '')
-  const [item, setItem] = useState<number | null>(null)
-  const [show, setShow] = useState('pending')
+  // Party and item are lookups holding an id, kept as text in the address.
+  const f = useFilters({ from: '', to: today(), party: '', min_age: '', item: '', show: 'pending' })
+  const { from, to, party, min_age: minAge, item, show } = f.applied
+  const filters = { from, to, party, item, show, min_age: minAge }
   const report = useQuery({
-    queryKey: ['pending-challans', from, to, party, item, show],
-    queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ from, to, party, item, show })}`),
+    queryKey: ['pending-challans', 'totals', from, to, party, item, show, minAge],
+    queryFn: () => api<PendingChallanTotal[]>(`/gate/pending-challans/${qs({ ...filters, group: 'item' })}`, { allUnits: true }),
   })
-  const rows = useMemo(() => (report.data ?? []).filter((r) => !minAge || r.age_days >= Number(minAge)), [report.data, minAge])
+  const totals = useMemo(() => report.data ?? [], [report.data])
+  const [open, setOpen] = useState<Set<string>>(new Set())
+  const toggle = (key: string) => setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
 
-  // Group by party, then item, with totals, like the old printed report.
+  // Party, then its items, like the old printed report.
   const groups = useMemo(() => {
-    const byParty = new Map<string, { name: string; items: Map<string, PendingChallanRow[]> }>()
-    for (const r of rows) {
-      const p = byParty.get(r.party_code) ?? { name: r.party_name, items: new Map() }
-      const key = `${r.item_code}\u0000${r.item_name}`
-      p.items.set(key, [...(p.items.get(key) ?? []), r])
-      byParty.set(r.party_code, p)
+    const byParty = new Map<string, { name: string; items: PendingChallanTotal[] }>()
+    for (const t of totals) {
+      const p = byParty.get(t.party_code) ?? { name: t.party_name, items: [] }
+      p.items.push(t)
+      byParty.set(t.party_code, p)
     }
     return [...byParty.entries()]
-  }, [rows])
-  const sum = (list: PendingChallanRow[], k: 'received_qty' | 'dispatched_qty' | 'rejected_qty' | 'balance_qty') => list.reduce((s, r) => s + Number(r[k]), 0)
+  }, [totals])
+  const sum = (list: PendingChallanTotal[], k: Qty) => list.reduce((s, r) => s + Number(r[k]), 0)
+  const challans = totals.reduce((s, t) => s + t.challans, 0)
   const isPhone = useIsPhone()
-  const navigate = useNavigate()
+
+  // Export takes every line for the filters, fetched only when asked for.
+  const exporter = useMutation({
+    mutationFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs(filters)}`, { allUnits: true }),
+    onSuccess: exportCsv,
+  })
 
   return (
     <div>
       <PageHeader title="Pending challan report (job work)" code="S3015" icon={RiTimeLine} description="Party and item wise balance of job work challans still to be returned.">
-        <Button icon={RiFileExcel2Line} onClick={() => exportCsv(rows)} disabled={!rows.length}>Export CSV</Button>
-        <ShareMenu onPrint={() => window.print()} disabled={!rows.length} />
+        <Button icon={RiFileExcel2Line} onClick={() => exporter.mutate()} disabled={!totals.length || exporter.isPending}>{exporter.isPending ? 'Preparing…' : 'Export CSV'}</Button>
+        <ShareMenu onPrint={() => window.print()} disabled={!totals.length} />
       </PageHeader>
-      <ErrorBanner error={report.error} />
+      <ErrorBanner error={report.error ?? exporter.error} />
       <Card flush>
-        <FilterBar className="no-print">
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
-          <InlineField label="Up to"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
+        <FilterBar className="no-print" onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="From"><TextInput type="date" className="w-40" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="Up to"><TextInput type="date" className="w-40" value={f.draft.to} onChange={f.set('to')} /></InlineField>
           <div className="w-60 max-md:w-full">
-            <Lookup<Party> endpoint="/masters/parties/" value={party} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => setParty(id)} placeholder="All parties" aria-label="Party" />
+            <Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(p) => `${p.code} - ${p.name}`} onChange={(id) => f.set('party')(id ? String(id) : '')} placeholder="All parties" aria-label="Party" />
           </div>
           <div className="w-60 max-md:w-full">
-            <Lookup<Item> endpoint="/masters/items/" value={item} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => setItem(id)} placeholder="All items" aria-label="Item" />
+            <Lookup<Item> endpoint="/masters/items/" value={Number(f.draft.item) || null} display={(i) => `${i.code} - ${i.name}`} onChange={(id) => f.set('item')(id ? String(id) : '')} placeholder="All items" aria-label="Item" />
           </div>
-          <Select aria-label="Show" className="w-36" value={show} onChange={setShow}
+          <Select aria-label="Show" className="w-36" value={f.draft.show} onChange={f.set('show')}
             options={[{ value: 'pending', label: 'Pending' }, { value: 'complete', label: 'Complete' }, { value: 'all', label: 'All' }]} />
-          <InlineField label="Age at least"><TextInput type="number" className="w-24" value={minAge} onChange={setMinAge} suffix="days" aria-label="Minimum age in days" /></InlineField>
+          <InlineField label="Age at least"><TextInput type="number" className="w-24" value={f.draft.min_age} onChange={f.set('min_age')} suffix="days" aria-label="Minimum age in days" /></InlineField>
         </FilterBar>
-        <div className="no-print border-b border-stroke-soft-200 px-5 py-3">
-          <HintText>Dispatches on posted sales invoices to the same party for the same item are set against the oldest challan first. Under GST, material received for job work must go back within one year; challans older than 300 days are highlighted.</HintText>
+        <div className="no-print flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-stroke-soft-200 px-5 py-3">
+          {!report.isLoading && totals.length > 0 && (
+            <span className="text-label-sm text-text-strong-950">{groups.length} parties · {totals.length} items · {challans.toLocaleString('en-IN')} challans</span>
+          )}
+          <HintText>Open an item to see its challans. Dispatches on posted sales invoices to the same party for the same item are set against the oldest challan first. Under GST, material received for job work must go back within one year; challans older than {OVERDUE_DAYS} days are highlighted.</HintText>
         </div>
         <div className="p-2">
           {isPhone ? (
+            // Phones: each party with its items as cards; tap an item to see its challans.
             <div className="flex flex-col gap-5 px-1">
-              {groups.map(([code, p]) => {
-                const all = [...p.items.values()].flat()
-                return (
-                  <section key={code}>
-                    <h2 className="mb-2 flex items-baseline justify-between gap-3 px-1 text-label-md text-text-strong-950">
-                      <span className="truncate">{p.name}</span><span className="shrink-0 tabular-nums">{qty(sum(all, 'balance_qty'))} left</span>
-                    </h2>
-                    <Cards items={all} getKey={(r) => `${r.receipt_id}-${r.item}`} onOpen={(r) => navigate(`/gate/receipts/${r.receipt_id}`)}
-                      render={(r) => {
-                        const overdue = r.age_days > 300 && Number(r.balance_qty) > 0
-                        return (
-                          <span className="flex min-w-0 flex-col gap-0.5 text-left">
-                            <span className="flex items-baseline justify-between gap-3">
-                              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
-                              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.balance_qty)} left</span>
-                            </span>
-                            <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
-                            <span className="text-paragraph-sm text-text-sub-600">{r.receipt_number} · F57 {r.f57_no || r.challan_no} · {date(r.f57_date || r.challan_date)}</span>
-                            <CardFigures items={[
-                              ['Received', qty(r.received_qty)], ['Sent back', qty(r.dispatched_qty)],
-                              ['Age', <span key="v" className={overdue ? 'text-error-base' : ''}>{r.age_days} days</span>],
-                            ]} />
-                          </span>
-                        )
-                      }} />
-                  </section>
-                )
-              })}
-              {!report.isLoading && !rows.length && <p className="py-10 text-center text-paragraph-sm text-text-sub-600">Nothing pending for these filters.</p>}
+              {groups.map(([code, p]) => (
+                <section key={code}>
+                  <h2 className="mb-2 flex items-baseline justify-between gap-3 px-1 text-label-md text-text-strong-950">
+                    <span className="truncate">{p.name}</span><span className="shrink-0 tabular-nums">{qty(sum(p.items, 'balance_qty'))} left</span>
+                  </h2>
+                  <div className="flex flex-col gap-2">
+                    {p.items.map((t) => {
+                      const key = `${t.party}-${t.item}`
+                      return <PhoneItem key={key} total={t} open={open.has(key)} onToggle={() => toggle(key)} filters={filters} />
+                    })}
+                  </div>
+                </section>
+              ))}
+              {report.isLoading && <Loading />}
+              {!report.isLoading && !totals.length && <p className="py-10 text-center text-paragraph-sm text-text-sub-600">Nothing pending for these filters.</p>}
             </div>
           ) : (
           <Table dense>
@@ -124,21 +124,22 @@ export function PendingChallans() {
                     <span className="font-medium">Party {code}</span> <span className="text-text-sub-600">{p.name}</span>
                   </Td>
                 </tr>
-                {[...p.items.entries()].map(([key, list]) => (
-                  <ItemGroup key={key} label={key.replace('\u0000', ' — ')} list={list} sum={sum} />
-                ))}
-                {(() => {
-                  const all = [...p.items.values()].flat()
+                {p.items.map((t) => {
+                  const key = `${t.party}-${t.item}`
                   return (
-                    <tr><Tf colSpan={4}>Party total</Tf>
-                      <Tf align="right" className="tabular-nums">{qty(sum(all, 'received_qty'))}</Tf><Tf align="right" className="tabular-nums">{qty(sum(all, 'dispatched_qty'))}</Tf>
-                      <Tf align="right" className="tabular-nums">{qty(sum(all, 'rejected_qty'))}</Tf><Tf align="right" className="tabular-nums">{qty(sum(all, 'balance_qty'))}</Tf><Tf /></tr>
+                    <Fragment key={key}>
+                      <ItemRow total={t} open={open.has(key)} onToggle={() => toggle(key)} />
+                      {open.has(key) && <ItemLines total={t} filters={filters} />}
+                    </Fragment>
                   )
-                })()}
+                })}
+                <tr><Tf colSpan={4}>Party total</Tf>
+                  {QTYS.map((k) => <Tf key={k} align="right" className="tabular-nums">{qty(sum(p.items, k))}</Tf>)}<Tf /></tr>
                 <tr aria-hidden="true"><td colSpan={9} className="h-3 p-0" /></tr>
               </tbody>
             ))}
-            {!report.isLoading && !rows.length && <tbody><EmptyRow colSpan={9} icon={RiTimeLine}>Nothing pending for these filters.</EmptyRow></tbody>}
+            {report.isLoading && <tbody><tr><td colSpan={9}><Loading /></td></tr></tbody>}
+            {!report.isLoading && !totals.length && <tbody><EmptyRow colSpan={9} icon={RiTimeLine}>Nothing pending for these filters.</EmptyRow></tbody>}
           </Table>
           )}
         </div>
@@ -147,31 +148,106 @@ export function PendingChallans() {
   )
 }
 
-function ItemGroup({ label, list, sum }: { label: string; list: PendingChallanRow[]; sum: (l: PendingChallanRow[], k: 'received_qty' | 'dispatched_qty' | 'rejected_qty' | 'balance_qty') => number }) {
+/** Phones: one item of a party as a card; tap it to show or hide its challans as cards below. */
+function PhoneItem({ total: t, open, onToggle, filters }: { total: PendingChallanTotal; open: boolean; onToggle: () => void; filters: Record<string, string> }) {
+  const Icon = open ? RiArrowDownSLine : RiArrowRightSLine
+  const overdue = t.oldest_age_days > OVERDUE_DAYS && Number(t.balance_qty) > 0
+  const navigate = useNavigate()
+  const lines = useQuery({
+    queryKey: ['pending-challans', 'lines', t.party, t.item, filters],
+    queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ ...filters, party: String(t.party), item: String(t.item) })}`, { allUnits: true }),
+    enabled: open,
+  })
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={onToggle} className="list-card w-full text-left">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex items-baseline justify-between gap-3">
+            <span className="flex min-w-0 items-center gap-1 truncate text-label-md text-text-strong-950"><Icon className="size-4 shrink-0 text-text-sub-600" aria-hidden />{t.item_code}</span>
+            <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(t.balance_qty)} left</span>
+          </span>
+          <span className="truncate text-paragraph-sm text-text-sub-600">{t.item_name} · {t.challans.toLocaleString('en-IN')} challan{t.challans === 1 ? '' : 's'}</span>
+          <CardFigures items={[
+            ['Received', qty(t.received_qty)], ['Sent back', qty(t.dispatched_qty)],
+            ['Oldest', <span key="v" className={overdue ? 'text-error-base' : ''}>{t.oldest_age_days} days</span>],
+          ]} />
+        </span>
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-col gap-2 pl-4">
+          {lines.isLoading && <Loading />}
+          <ErrorBanner error={lines.error} />
+          {(lines.data ?? []).map((r) => {
+            const late = r.age_days > OVERDUE_DAYS && Number(r.balance_qty) > 0
+            return (
+              <button key={`${r.receipt_id}-${r.item}`} type="button" className="list-card w-full text-left" onClick={() => navigate(`/gate/receipts/${r.receipt_id}`)}>
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{r.receipt_number}<UnitTag row={r} className="ml-1.5" /></span>
+                    <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.balance_qty)} left</span>
+                  </span>
+                  <span className="text-paragraph-sm text-text-sub-600">F57 {r.f57_no || r.challan_no} · {date(r.f57_date || r.challan_date)}{r.po_no ? ` · PO ${r.po_no}` : ''}</span>
+                  <CardFigures items={[
+                    ['Received', qty(r.received_qty)], ['Sent back', qty(r.dispatched_qty)],
+                    ['Age', <span key="v" className={late ? 'text-error-base' : ''}>{r.age_days} days</span>],
+                  ]} />
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One item of a party with its totals; click to show or hide its challans. */
+function ItemRow({ total: t, open, onToggle }: { total: PendingChallanTotal; open: boolean; onToggle: () => void }) {
+  const Icon = open ? RiArrowDownSLine : RiArrowRightSLine
+  const overdue = t.oldest_age_days > OVERDUE_DAYS && Number(t.balance_qty) > 0
+  return (
+    <Tr className="cursor-pointer" onClick={onToggle}>
+      <Td colSpan={4}>
+        <button type="button" aria-expanded={open} className="flex items-center gap-1.5 text-left" onClick={(e) => { e.stopPropagation(); onToggle() }}>
+          <Icon className="size-4 shrink-0 text-text-sub-600" aria-hidden />
+          <span className="font-medium">{t.item_code}</span>
+          <span className="text-text-sub-600">{t.item_name}</span>
+          <span className="text-paragraph-xs text-text-soft-400">· {t.challans.toLocaleString('en-IN')} challan{t.challans === 1 ? '' : 's'}</span>
+        </button>
+      </Td>
+      {QTYS.map((k) => <Td key={k} align="right" strong={k === 'balance_qty'} className="tabular-nums">{qty(t[k])}</Td>)}
+      <Td align="right" className="tabular-nums">
+        <span title="Oldest challan" className={cn(overdue && 'rounded-md bg-error-lighter px-1.5 py-0.5 font-medium text-error-base')}>{t.oldest_age_days}</span>
+      </Td>
+    </Tr>
+  )
+}
+
+/** The challans of one party and item, loaded when the item is opened. */
+function ItemLines({ total: t, filters }: { total: PendingChallanTotal; filters: Record<string, string> }) {
+  const lines = useQuery({
+    queryKey: ['pending-challans', 'lines', t.party, t.item, filters],
+    queryFn: () => api<PendingChallanRow[]>(`/gate/pending-challans/${qs({ ...filters, party: String(t.party), item: String(t.item) })}`, { allUnits: true }),
+  })
+  if (lines.isLoading) return <tr><td colSpan={9}><Loading /></td></tr>
+  if (lines.error) return <tr><td colSpan={9}><ErrorBanner error={lines.error} /></td></tr>
   return (
     <>
-      <tr><Td colSpan={9} className="pt-3 text-label-xs uppercase tracking-wide text-text-sub-600">Item {label}</Td></tr>
-      {list.map((r) => {
-        const overdue = r.age_days > 300 && Number(r.balance_qty) > 0
+      {(lines.data ?? []).map((r) => {
+        const overdue = r.age_days > OVERDUE_DAYS && Number(r.balance_qty) > 0
         return (
           <Tr key={`${r.receipt_id}-${r.item}`}>
-            <Td className="whitespace-nowrap"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link> <span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
+            <Td className="whitespace-nowrap pl-8"><Link to={`/gate/receipts/${r.receipt_id}`} className="font-medium">{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /> <span className="text-paragraph-xs text-text-sub-600">{date(r.receipt_date)}</span></Td>
             <Td>{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{date(r.f57_date)}</span></Td>
             <Td>{r.po_no}</Td>
             <Td>{r.challan_no} <span className="text-paragraph-xs text-text-sub-600">{date(r.challan_date)}</span></Td>
-            <Td align="right" className="tabular-nums">{qty(r.received_qty)}</Td>
-            <Td align="right" className="tabular-nums">{qty(r.dispatched_qty)}</Td>
-            <Td align="right" className="tabular-nums">{qty(r.rejected_qty)}</Td>
-            <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
+            {QTYS.map((k) => <Td key={k} align="right" strong={k === 'balance_qty'} className="tabular-nums">{qty(r[k])}</Td>)}
             <Td align="right" className="tabular-nums">
               <span className={cn(overdue && 'rounded-md bg-error-lighter px-1.5 py-0.5 font-medium text-error-base')}>{r.age_days}</span>
             </Td>
           </Tr>
         )
       })}
-      <tr><Td colSpan={4} className="border-t border-t-stroke-sub-300 font-medium text-text-sub-600">Item total</Td>
-        <Td align="right" className="border-t border-t-stroke-sub-300 font-medium tabular-nums">{qty(sum(list, 'received_qty'))}</Td><Td align="right" className="border-t border-t-stroke-sub-300 font-medium tabular-nums">{qty(sum(list, 'dispatched_qty'))}</Td>
-        <Td align="right" className="border-t border-t-stroke-sub-300 font-medium tabular-nums">{qty(sum(list, 'rejected_qty'))}</Td><Td align="right" className="border-t border-t-stroke-sub-300 font-medium tabular-nums">{qty(sum(list, 'balance_qty'))}</Td><Td className="border-t border-t-stroke-sub-300" /></tr>
     </>
   )
 }

@@ -3,6 +3,7 @@
     python3 scripts/make_env.py
 """
 
+import base64
 import os
 import secrets
 import sys
@@ -18,6 +19,8 @@ values = {
     "POSTGRES_PASSWORD": secrets.token_urlsafe(24),
     "SEED_ADMIN_PASSWORD": secrets.token_urlsafe(12),
     "SEED_BILLING_PASSWORD": secrets.token_urlsafe(12),
+    "POSTGRES_APP_PASSWORD": secrets.token_urlsafe(24),
+    "FIELD_ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),
 }
 lines = []
 for line in (root / ".env.example").read_text().splitlines():

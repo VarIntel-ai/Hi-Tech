@@ -31,7 +31,10 @@ def _money(value):
 
 
 def _goods_hsn(item):
-    """The item's HSN, or for a service code (job work SAC 99...) the goods HSN used on its last e-way bill."""
+    """The item's goods HSN (item master), else its HSN when that is goods, else for a service code (job work SAC 99...)
+    the goods HSN used on its last e-way bill."""
+    if getattr(item, "goods_hsn", ""):
+        return item.goods_hsn
     code = item.hsn.code if item.hsn_id else ""
     if code and not item.hsn.is_service:
         return code
@@ -80,6 +83,30 @@ def prefill_from_party(company, party):
     return data
 
 
+# The note on an e-way bill made from an invoice that has service lines (e.g. job work SAC 998898, freight).
+SERVICES_LEFT_OUT = ("Services on the invoice and IRN are left out: an e-way bill is only for goods, "
+                     "not for services.")
+EWB_LIMIT = Decimal("50000")
+
+
+def ewb_need(invoice):
+    """Whether this invoice's consignment needs an e-way bill: goods moving worth over Rs 50,000. A job work bill
+    moves the customer's parts (their challan value) with the bill; a bill of services only moves nothing."""
+    if invoice.job_work:
+        goods = sum((r.value for r in invoice.job_work_returns.all()), ZERO) + invoice.grand_total
+        has_goods = invoice.job_work_returns.exists()
+    else:
+        lines = [l for l in invoice.lines.select_related("item__hsn") if not l.item.hsn.is_service]
+        has_goods = bool(lines)
+        goods = invoice.grand_total if has_goods else ZERO
+    goods = _money(goods)
+    if not has_goods:
+        return {"needed": False, "goods_value": "0.00", "why": "Services only: no goods move, so no e-way bill."}
+    if goods > EWB_LIMIT:
+        return {"needed": True, "goods_value": str(goods), "why": f"Goods worth Rs {goods} move (over Rs 50,000): e-way bill needed."}
+    return {"needed": False, "goods_value": str(goods), "why": f"Goods worth Rs {goods} move (Rs 50,000 or less): no e-way bill needed."}
+
+
 def prefill_from_invoice(invoice):
     """Part A and B from a posted invoice. Job work: the customer's parts (value from their
     challans) are the goods; the invoice total is added on top."""
@@ -124,10 +151,12 @@ def prefill_from_invoice(invoice):
         goods = sum((l["taxable_value"] for l in lines), ZERO)
         data.update({"total_value": goods, "other_value": invoice.grand_total - tax_total,
                      "total_inv_value": goods + invoice.grand_total,
-                     "remarks": "Customer's parts returned after job work, with job work invoice"})
+                     "remarks": "Customer's parts returned after job work. " + SERVICES_LEFT_OUT})
     else:
+        skipped = False
         for line in invoice.lines.select_related("item__hsn", "item__uom"):
             if line.item.hsn.is_service:
+                skipped = True
                 continue
             lines.append({
                 "item": line.item_id, "product_name": (line.description or line.item.name)[:100], "product_desc": "",
@@ -137,6 +166,8 @@ def prefill_from_invoice(invoice):
         goods = sum((l["taxable_value"] for l in lines), ZERO)
         data.update({"total_value": goods, "other_value": invoice.grand_total - goods - tax_total,
                      "total_inv_value": invoice.grand_total})
+        if skipped:
+            data["remarks"] = SERVICES_LEFT_OUT
     data.update(taxes)
     data["lines"] = lines
     return data
@@ -201,6 +232,10 @@ def check(ewb):
         errors["sub_supply_desc"] = "Describe the sub type when it is Others."
     if not ewb.from_pincode or not ewb.to_pincode:
         errors["to_pincode"] = "Both PIN codes are needed."
+    else:
+        from apps.core.pincodes import check_eway_bill
+
+        errors.update(check_eway_bill(ewb))  # the portal refuses a PIN code of another state
     if ewb.invoice_id and ewb.invoice.status != "P":
         errors["invoice"] = "The invoice must be posted first."
     if ewb.invoice_id and EwayBill.objects.filter(invoice=ewb.invoice, status=EwayBill.Status.GENERATED).exclude(pk=ewb.pk).exists():

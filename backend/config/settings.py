@@ -34,8 +34,9 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,backend")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS", "http://localhost:8080,http://localhost:5173")
 
 # Roles (groups) give rights; Manager Right adds every approve / authorise permission on top.
+# Sign-in by the name used inside the request's organisation (apps/core/usernames.py); rights as Django's.
 AUTHENTICATION_BACKENDS = [
-    "django.contrib.auth.backends.ModelBackend",
+    "apps.core.usernames.OrgModelBackend",
     "apps.core.auth_backends.ManagerRightBackend",
 ]
 
@@ -51,6 +52,7 @@ INSTALLED_APPS = [
     "django_filters",
     "corsheaders",
     "apps.core",
+    "apps.console",
     "apps.masters",
     "apps.accounts",
     "apps.inventory",
@@ -70,6 +72,12 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Which organisation the request is for, from its address; its database and rows only (apps/core/tenant.py).
+    "apps.core.tenant.TenantMiddleware",
+    # After the subscription's grace period the API is read-only (apps/core/licence.py).
+    "apps.core.licence.LicenceMiddleware",
+    # Office-network rule: signed-in requests from outside the organisation's allowed addresses are refused (network.py).
+    "apps.core.network.NetworkMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -95,19 +103,25 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 # PostgreSQL when POSTGRES_HOST is set (Docker), SQLite otherwise (local tests).
 if env("POSTGRES_HOST"):
+    _DB_OWNER = env("ERP_DB_OWNER", "0") == "1" or not env("POSTGRES_APP_USER", "")
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
             "HOST": env("POSTGRES_HOST"),
             "PORT": env("POSTGRES_PORT", "5432"),
             "NAME": env("POSTGRES_DB", "erp"),
-            "USER": env("POSTGRES_USER", "erp"),
-            "PASSWORD": env("POSTGRES_PASSWORD", ""),
+            # The app works through its own login, not a superuser, so the database's row-level security applies
+            # (apps/core/rls.py). Migrations and setup run as the owner (ERP_DB_OWNER=1).
+            "USER": env("POSTGRES_USER", "erp") if _DB_OWNER else env("POSTGRES_APP_USER"),
+            "PASSWORD": env("POSTGRES_PASSWORD", "") if _DB_OWNER else env("POSTGRES_APP_PASSWORD", ""),
             "CONN_MAX_AGE": 60,
         }
     }
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+
+# One app, many organisations: each query goes to its organisation's database (apps/core/routing.py).
+DATABASE_ROUTERS = ["apps.core.routing.DatabaseRouter"]
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -139,13 +153,16 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apps.core.authentication.ExpiringTokenAuthentication",
-        "rest_framework.authentication.SessionAuthentication",
+        "apps.core.authentication.OrgSessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["apps.core.permissions.ModelPermissions"],
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
-        "rest_framework.filters.SearchFilter",
-        "rest_framework.filters.OrderingFilter",
+        # Search ranks exact code / name matches first (apps/core/filters.py).
+        "apps.core.filters.RankedSearchFilter",
+        "apps.core.filters.RankedOrderingFilter",
+        # Excel-style column filters and heading sort for views that declare grid_columns (apps/core/grid.py).
+        "apps.core.grid.GridFilter",
     ],
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.Pagination",
     "PAGE_SIZE": 50,
@@ -158,6 +175,14 @@ AUTH_TOKEN_HOURS = int(env("AUTH_TOKEN_HOURS", "12"))
 # The phone app stays signed in longer than the website: 30 days. The phone itself is locked by its owner, and
 # a password change or a switched-off user still ends the app's sign-in at once.
 APP_AUTH_TOKEN_HOURS = int(env("APP_AUTH_TOKEN_HOURS", str(30 * 24)))
+
+# Which request header holds the visitor's own address (apps/core/audit.py client_ip(): the audit log and the
+# office-network login rule). The backend is only reached through the frontend's nginx, which REPLACES
+# X-Forwarded-For with the address that connected to it, so its first value can't be faked by the browser.
+# When something else sits in front of nginx (on hitech.varintel.ai: Cloudflare's tunnel, so nginx only ever sees
+# the tunnel), set CLIENT_IP_HEADER=CF-Connecting-IP: Cloudflare writes that header itself. Only name a header that
+# the proxy in front always sets; any other can be typed in by whoever sends the request.
+CLIENT_IP_HEADER = env("CLIENT_IP_HEADER", "X-Forwarded-For")
 
 # Behind HTTPS (set SECURE_HTTPS=1 on the server once the site has a certificate).
 if env_bool("SECURE_HTTPS", False):
@@ -207,6 +232,9 @@ SANDBOX_IRP_PASSWORD = env("SANDBOX_IRP_PASSWORD", "")
 # One portal API user per GSTIN when a plant is registered separately:
 # {"06AAAAA0000A1Z5": {"username": "...", "password": "..."}}. A GSTIN not listed uses the pair above.
 SANDBOX_IRP_CREDENTIALS = json.loads(env("SANDBOX_IRP_CREDENTIALS", "") or "{}")
+# The GSTIN the main login above belongs to. Set it once a second GSTIN exists: other GSTINs without their own login
+# are then reported as "login missing" instead of trying the main login. Empty = the main login is used for all.
+SANDBOX_IRP_GSTIN = env("SANDBOX_IRP_GSTIN", "").strip().upper()
 SANDBOX_TIMEOUT = int(env("SANDBOX_TIMEOUT", "30"))
 AUTO_EMAIL_INVOICES = env_bool("AUTO_EMAIL_INVOICES", True)
 

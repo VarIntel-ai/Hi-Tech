@@ -1,19 +1,20 @@
 import { ShareMenu } from '../components/ShareMenu'
+import { DocThroughField } from '../components/DocThrough'
 import {
-  RiAddLine, RiArrowLeftLine, RiArrowLeftRightLine, RiCalculatorLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiInboxArchiveLine, RiPrinterLine,
+  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiFileList3Line, RiFileTextLine, RiInboxArchiveLine, RiPrinterLine,
   RiQrCodeLine, RiReceiptLine, RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiStickyNoteLine, RiTimeLine,
   RiTruckLine, RiUser3Line, RiCheckLine, RiLockLine, RiArrowDownSLine, RiRouteLine, RiSteering2Line, RiShieldCheckLine, RiArrowRightLine, RiMapPin2Line,
-  RiCheckboxCircleFill, RiErrorWarningFill, RiInformationLine, RiFileCopyLine, RiExternalLinkLine, RiCloseLine, RiLoader4Line,
+  RiCheckboxCircleFill, RiErrorWarningFill, RiInformationLine, RiFileCopyLine, RiExternalLinkLine, RiCloseLine, RiLoader4Line, RiDeleteBinLine,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, fetchFile, openFile, qs, type Page } from '../api/client'
-import type { DocLine, EInvoiceBrief, EwayBillDoc, EwayPlace, JobWorkChallanOption, Location, NumberSeries, Party, PartyAddress, PendingOrderLine, Plant, Preview, SalesInvoice, Vehicle, IrnCheck } from '../api/types'
+import type { DocLine, EInvoiceBrief, EwayBillDoc, EwayPlace, Location, NumberSeries, Party, PartyAddress, PendingOrderLine, Plant, Preview, SalesInvoice, Vehicle, IrnCheck } from '../api/types'
 import { useSession } from '../auth/session'
 import { AddressBox } from '../components/AddressBox'
 import { atLeastAStep, CancelEwbButton, ChangeVehicleButton, DrawnCheck, EwbGenerating, GEN_STEP_MS, EwbRoute, IRN_TEXT, showAnswer, type GenPhase } from '../components/EwbMotion'
-import { blankLine, LinesGrid } from '../components/LinesGrid'
+import { blankLine, boxesFor, LinesGrid } from '../components/LinesGrid'
 import { Lookup } from '../components/Lookup'
 import { useStates } from '../components/MasterScreen'
 import { BillDetail } from './BillDetail'
@@ -21,11 +22,12 @@ import { CancelDialog, EwayBillPanel, VehicleDialog } from './EwayBill'
 import { EWB_PORTAL_PRINT, InvoiceEwayBills } from './EwayBills'
 import * as ACheckbox from '../alignui/checkbox'
 import {
-  InlineField, Button, ButtonLink, Card, Checkbox, cn, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, TextArea,
-  StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, Checkbox, cn, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader, Select, TextArea,
+  StatusBadge, Table, Td, TextButton, TextInput, Th, Tr, useDebounced,
 } from '../components/ui'
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
-import { useScreenActive } from '../components/Tabs'
+import { ProcessChain } from '../components/ProcessChain'
+import { SeriesSelect, seriesForDate } from '../series'
 import { CardFigures, Cards } from '../components/CardList'
 import { useIsPhone } from '../platform/screen'
 
@@ -58,25 +60,52 @@ const blank = (): Form => ({
   transporter_name: '', transporter_gstin: '', vehicle_no: '', lr_no: '', driver_name: '', job_work: false, ship_to: null, place_of_supply: null, order: null,
 })
 
+/** The sale type under the title (CMC S_TYPE): worked out from the lines unless picked. */
+const SALE_TYPE_LABEL: Record<string, string> = { TAX: 'Tax invoice', JOB: 'Job work sale', SERVICE: 'Service invoice' }
+
 function toPayload(form: Form) {
   const { lines, annexure: _a, job_work_short: _s, einvoice: _e, ...rest } = form
   return {
     ...rest,
     invoice_type: rest.invoice_type ?? '',
+    sale_type: rest.sale_type ?? '',
+    manual_ewb_date: rest.manual_ewb_date || null,
     freight_amount: rest.freight_amount || '0',
     tcs_rate: rest.tcs_rate || '0',
     lines: lines
       .filter((l) => l.item)
-      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line }) => ({
+      .map(({ id: _id, item, description, customer_item_code, qty, rate, discount_pct, order_line, pack_qty, packets, box_breakdown, challan_picks }) => ({
         item, description, customer_item_code, qty, rate, discount_pct: discount_pct || '0', order_line: order_line ?? null,
+        challan_picks: rest.job_work ? challan_picks ?? [] : [],
+        // Boxes: sent when known; a line without them gets the order's or item's pieces per box on saving.
+        ...(pack_qty !== undefined ? { pack_qty: pack_qty || '0' } : {}),
+        ...(packets !== undefined ? { packets: packets || 0 } : {}),
+        box_breakdown: (box_breakdown ?? '').trim(),
       })),
   }
+}
+
+/** A job work series: code BJ or JW, or "job" in its name. */
+const isJob = (s: NumberSeries) => s.code === 'BJ' || s.code === 'JW' || /job/i.test(s.name)
+
+/** One open challan line of a customer (GET /gate/pending-challans/). */
+interface OpenChallan {
+  receipt_line: number; receipt_number: string; receipt_date: string; item: number; item_code: string
+  f57_no: string; f57_date: string | null; challan_no: string; location: number | null; location_code: string
+  rate: string; balance_qty: string
+}
+
+/** The store most of the customer's open challan parts sit in: a job work bill sends them back from there. */
+function challanStore(rows: OpenChallan[] | undefined, list: Location[]) {
+  const count = new Map<number, number>()
+  for (const r of rows ?? []) if (r.location) count.set(r.location, (count.get(r.location) ?? 0) + 1)
+  const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  return best !== undefined && list.some((l) => l.id === best) ? best : undefined
 }
 
 /** The job work series when the bill is job work (code BJ or JW, or "job" in its name), else the default series. */
 function seriesFor(list: NumberSeries[] | undefined, jobWork: boolean) {
   if (!list?.length) return undefined
-  const isJob = (s: NumberSeries) => s.code === 'BJ' || s.code === 'JW' || /job/i.test(s.name)
   const job = list.find(isJob)
   const normal = list.find((s) => s.is_default && !isJob(s)) ?? list.find((s) => !isJob(s))
   return (jobWork ? job ?? normal : normal ?? job)?.id
@@ -94,6 +123,15 @@ export function InvoiceEditor() {
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [deleting, setDeleting] = useState(false)
+  const discard = useMutation({
+    mutationFn: () => api(`/sales/invoices/${id}/`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['/sales/invoices'] })
+      setDeleting(false)
+      navigate('/sales/invoices')
+    },
+  })
   const { can, company } = useSession()
   const states = useStates()
   const locationKey = `erp.invoice.location.${company?.id ?? ''}`
@@ -151,10 +189,12 @@ export function InvoiceEditor() {
   // The GSTIN this bill goes out under: the store's plant's own, or the company's. Series kept for another GSTIN are hidden.
   const store = locations.data?.results.find((l) => l.id === form.location)
   const sellerGstin = store?.seller_gstin ?? ''
-  const seriesList = useMemo(
-    () => (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin),
-    [series.data, sellerGstin],
-  )
+  // Series of the store's GSTIN; for a draft, only those of the bill date's financial year (as in CMC, the year is not a choice).
+  const draft = (invoice.data?.status ?? 'D') === 'D'
+  const seriesList = useMemo(() => {
+    const byGstin = (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin)
+    return draft ? seriesForDate(byGstin, form.date || today()) : byGstin
+  }, [series.data, sellerGstin, draft, form.date])
   useEffect(() => {
     // Another store under another GSTIN: move to a series of that GSTIN.
     if (!seriesList.length || !form.series || seriesList.some((s) => s.id === form.series)) return
@@ -171,15 +211,26 @@ export function InvoiceEditor() {
   // A customer with open 57F4 challans is billed as job work, on the job work series when there is one
   const openChallans = useQuery({
     queryKey: ['/gate/pending-challans', 'party', form.party],
-    queryFn: () => api<unknown[]>(`/gate/pending-challans/?party=${form.party}`),
-    enabled: isNew && Boolean(form.party),
+    queryFn: () => api<OpenChallan[]>(`/gate/pending-challans/?party=${form.party}`),
+    enabled: Boolean(form.party) && draft,
   })
+  // Ticked once per chosen customer: a reload of the series or store lists must not undo the user's own untick
+  // (a normal sale to a customer who also has open challans).
+  const autoTickedFor = useRef<number | null>(null)
   useEffect(() => {
-    if (!isNew || !openChallans.data) return
+    if (!isNew || !openChallans.data || !form.party) return
+    if (autoTickedFor.current === form.party) {
+      // already decided for this customer: only fill a series or store still missing, never change the tick
+      if (series.data && !form.series) setForm((f) => ({ ...f, series: seriesFor(seriesList, Boolean(f.job_work)) ?? f.series }))
+      return
+    }
+    autoTickedFor.current = form.party
     const jobWork = openChallans.data.length > 0
-    setForm((f) => ({ ...f, job_work: jobWork, series: seriesFor(seriesList, jobWork) ?? f.series }))
+    // The parts go back from the store they were received into, not the finished goods store.
+    const store = jobWork ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+    setForm((f) => ({ ...f, job_work: jobWork, series: seriesFor(seriesList, jobWork) ?? f.series, ...(store ? { location: store } : {}) }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNew, openChallans.data, series.data])
+  }, [isNew, openChallans.data, series.data, locations.data])
 
   useEffect(() => {
     if (invoice.data) setForm({ ...invoice.data, lines: invoice.data.lines })
@@ -188,7 +239,7 @@ export function InvoiceEditor() {
     if (!isNew) return
     setForm((f) => ({
       ...f,
-      series: f.series ?? series.data?.find((s) => s.is_default)?.id ?? series.data?.[0]?.id,
+      series: f.series ?? seriesFor(seriesList, Boolean(f.job_work)),
       location: f.location ?? defaultLocation(locations.data?.results ?? [], localStorage.getItem(locationKey)),
     }))
   }, [isNew, series.data, locations.data, locationKey])
@@ -204,7 +255,7 @@ export function InvoiceEditor() {
   const lastBill = useQuery({
     queryKey: ['/sales/invoices', 'last-of', form.party],
     queryFn: () => api<Page<SalesInvoice>>(`/sales/invoices/?party=${form.party}&status=P&ordering=-date&page_size=1`),
-    enabled: Boolean(form.party) && status === 'D',
+    enabled: Boolean(form.party) && draft,
   })
   const last = lastBill.data?.results[0]
   const lastHadCharges = Boolean(last && (Number(last.freight_amount) > 0 || Number(last.tcs_rate) > 0))
@@ -237,11 +288,6 @@ export function InvoiceEditor() {
   }, [editable, preview.data, form.lines])
   // While editing, totals come only from the current lines, never from the last saved figures.
   const totals = !editable ? invoice.data : form.lines.some((l) => l.item) ? preview.data : undefined
-  // Unsaved edits: the challan picker works on the saved draft, so it asks for a save first.
-  const dirty = useMemo(
-    () => !invoice.data || JSON.stringify(toPayload(form)) !== JSON.stringify(toPayload({ ...invoice.data, lines: invoice.data.lines })),
-    [form, invoice.data],
-  )
 
   const save = useMutation({
     mutationFn: (_?: { thenPost?: boolean }) =>
@@ -287,10 +333,9 @@ export function InvoiceEditor() {
     save.mutate(undefined, { onSettled: () => { busyRef.current = false } })
   }
 
-  const screenActive = useScreenActive()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable && screenActive) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's' && editable) {
         e.preventDefault()
         saveDraft()
       }
@@ -374,6 +419,7 @@ export function InvoiceEditor() {
       ...blankLine(),
       item: r.item, item_code: r.item_code, description: r.item_name, qty: r.open_ended ? '' : r.balance_qty, rate: r.rate,
       discount_pct: r.discount_pct, order_line: r.order_line, customer_item_code: '',
+      pack_qty: r.pack_qty ?? '0', packets: boxesFor(r.open_ended ? 0 : r.balance_qty, r.pack_qty), box_breakdown: '',
     }))
     const first = rows[0]
     set({
@@ -413,6 +459,9 @@ export function InvoiceEditor() {
       >
         <ButtonLink icon={RiArrowLeftLine} to="/sales/invoices">List</ButtonLink>
         <ButtonLink icon={RiAddLine} to="/sales/invoices/new" reloadDocument={isNew}>New</ButtonLink>
+        {status === 'P' && form.job_work && invoice.data && can('gate.add_nrgpchallan') && (
+          <ButtonLink icon={RiTruckLine} to={`/sales/nrgp/new?invoice=${invoice.data.id}`}>Make NRGP</ButtonLink>
+        )}
         {!isNew && <ShareMenu pdf={`/sales/invoices/${id}/pdf/`} fileName={`Invoice ${invoice.data?.number ?? id}`} onError={setPostError}
           email={status === 'P' ? { onSend: () => action.mutate({ verb: 'email' }), pending: action.isPending } : undefined} />}
         {status === 'P' && can('sales.cancel_salesinvoice') && (() => {
@@ -425,19 +474,41 @@ export function InvoiceEditor() {
             </span>
           )
         })()}
+        {/* A draft that never had a number can be thrown away; a bill that was ever numbered is cancelled instead. */}
+        {!isNew && status === 'D' && !invoice.data?.number && can('sales.delete_salesinvoice') && (
+          <Button tone="danger" icon={RiDeleteBinLine} onClick={() => setDeleting(true)} disabled={busy}>Delete draft</Button>
+        )}
         {editable && <Button icon={RiSaveLine} onClick={saveDraft} disabled={busy}>Save draft (Ctrl+S)</Button>}
         {editable && can('sales.post_salesinvoice') && (
           <Button tone="primary" icon={RiSendPlaneLine} onClick={() => void saveAndPost()} disabled={busy}>Save & post</Button>
         )}
       </PageHeader>
+      {deleting && (
+        <Modal title="Delete this draft?" icon={RiErrorWarningFill} onClose={() => setDeleting(false)}
+          description="The draft has no number yet, so nothing is lost from the bill series. Its lines and any challans it picked are freed."
+          footer={<>
+            <Button onClick={() => setDeleting(false)}>Back</Button>
+            <Button tone="danger" icon={RiDeleteBinLine} disabled={discard.isPending} onClick={() => discard.mutate()}>
+              {discard.isPending ? 'Deleting…' : 'Delete draft'}</Button>
+          </>}>
+          <ErrorBanner error={discard.error} />
+          <p className="text-paragraph-sm text-text-sub-600">
+            Draft #{id}{invoice.data?.party_name ? ` for ${invoice.data.party_name}` : ''}, {form.lines.filter((l) => l.item).length} line(s).
+          </p>
+        </Modal>
+      )}
       <ErrorBanner error={err instanceof Error ? gridLineNumbers(err.message, form.lines) : err} />
       {notice && !err && <Notice tone="success">{notice}</Notice>}
       {preview.error && editable && <Notice tone="warning">Totals preview: {(preview.error as Error).message}</Notice>}
+      {/* An order past its valid-until date: CMC warns and bills anyway, so do we. */}
+      {(invoice.data?.order_warnings ?? []).map((w) => <Notice key={w} tone="warning">{w} You can still bill it.</Notice>)}
 
       <StageTabs stage={shownStage} onChange={setStage} invoice={status === 'P' ? invoice.data ?? null : null}
         cancelled={status === 'X' ? invoice.data ?? null : null} />
 
       {shownStage === 'bill' && <div className="flex flex-col gap-6">
+        {/* Job work: the customer's order, challans and material receipts these parts came in on. */}
+        {!isNew && form.job_work && invoice.data && <ProcessChain kind="invoice" id={invoice.data.id} />}
         {/* Posted or cancelled: the bill reads as a summary first; "Full form" shows the entry form as posted. */}
         {status !== 'D' && !fullForm && invoice.data ? (
           <BillDetail invoice={invoice.data} onShowForm={() => setFullForm(true)}
@@ -483,8 +554,13 @@ export function InvoiceEditor() {
             <Card title="Invoice details" icon={RiFileTextLine} description="Series, date and tax treatment" className="h-full">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fe('series')}>
-                  <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                    options={seriesList.map((s) => ({ value: s.id, label: `${s.code} · ${s.name}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} next={false} onChange={(id) => {
+                    // A domestic sale series means it isn't job work, and a job work series means it is.
+                    const picked = seriesList.find((x) => x.id === id)
+                    const jw = picked ? isJob(picked) : Boolean(form.job_work)
+                    const store = jw ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+                    set({ series: id, job_work: jw, ...(jw !== Boolean(form.job_work) && !posManual ? { place_of_supply: null } : {}), ...(store && jw && !form.job_work ? { location: store } : {}) })
+                  }} />
                 </Field>
                 <Field label="Invoice no." hint={form.number ? undefined : 'Given when the bill is posted'}>
                   <div className="flex h-9 min-w-0 items-center overflow-hidden whitespace-nowrap rounded-lg bg-bg-weak-50 px-3 text-paragraph-sm tabular-nums ring-1 ring-inset ring-stroke-soft-200">
@@ -507,7 +583,20 @@ export function InvoiceEditor() {
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                     <Checkbox label="Reverse charge" checked={Boolean(form.reverse_charge)} onChange={(v) => set({ reverse_charge: v })} />
                     <Checkbox label="Job work invoice" checked={Boolean(form.job_work)}
-                      onChange={(v) => set({ job_work: v, ...(posManual ? {} : { place_of_supply: null }), ...(editable ? { series: seriesFor(seriesList, v) ?? form.series } : {}) })} />
+                      onChange={(v) => {
+                        const store = v ? challanStore(openChallans.data, locations.data?.results ?? []) : undefined
+                        set({ job_work: v, ...(posManual ? {} : { place_of_supply: null }), ...(editable ? { series: seriesFor(seriesList, v) ?? form.series } : {}), ...(store ? { location: store } : {}) })
+                      }} />
+                    <label className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
+                      Printed as
+                      <select className="rounded-md border border-stroke-soft-200 bg-bg-white-0 px-2 py-1 text-paragraph-sm text-text-strong-950"
+                        value={form.sale_type ?? ''} onChange={(e) => set({ sale_type: e.target.value as Form['sale_type'] })} aria-label="Sale type">
+                        <option value="">Worked out{form.sale_type_shown ? ` (${SALE_TYPE_LABEL[form.sale_type_shown]})` : ''}</option>
+                        <option value="TAX">Tax invoice</option>
+                        <option value="JOB">Job work sale</option>
+                        <option value="SERVICE">Service invoice</option>
+                      </select>
+                    </label>
                   </div>
                   {isNew && form.party && openChallans.data && (
                     <p className="text-paragraph-xs text-text-sub-600">
@@ -534,16 +623,13 @@ export function InvoiceEditor() {
             <Notice tone="warning">Pick the customer first. GST, taxable value and totals are worked out from the customer's state.</Notice>
           )}
           <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={computed}
-            party={form.party} date={form.date} showCustomerCode />
+            party={form.party} date={form.date} showCustomerCode showBoxes />
+          <PackingRow form={form} editable={editable} set={set} isNew={isNew} />
         </Card>
 
-        {form.job_work && invoice.data && (
-          <JobWorkAnnexure invoice={invoice.data} editable={editable} dirty={dirty}
-            onChanged={(saved) => {
-              queryClient.setQueryData(['/sales/invoices', id], saved)
-              void queryClient.invalidateQueries({ queryKey: ['/sales/invoices'] })
-              setNotice('Challans changed. The job work annexure shows the challans this invoice now sends parts back against.')
-            }} />
+        {form.job_work && (invoice.data || editable) && (
+          <JobWorkAnnexure invoice={invoice.data} editable={editable} lines={form.lines} party={form.party ?? null} date={form.date ?? today()}
+            onPicks={(i, picks) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, challan_picks: picks } : l)) })} />
         )}
 
         <div className="grid items-stretch gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -769,33 +855,44 @@ function CancelInvoiceDialog({ invoice, onClose, fromIrn }: { invoice: SalesInvo
 }
 
 /** The customer's 57F4 challans this invoice sends parts back against (printed as the "Job work only" annexure). */
-function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
-  invoice: SalesInvoice; editable: boolean; dirty: boolean; onChanged: (saved: SalesInvoice) => void
+function JobWorkAnnexure({ invoice, editable, lines, party, date, onPicks }: {
+  invoice?: SalesInvoice; editable: boolean; lines: DocLine[]; party: number | null; date: string
+  onPicks: (index: number, picks: { receipt_line: number; qty: string }[]) => void
 }) {
-  const rows = invoice.annexure ?? []
-  const goods = rows.reduce((sum, r) => sum + Number(r.value), 0)
-  const [picking, setPicking] = useState(false)
-  const canPick = editable && (rows.length > 0 || (invoice.job_work_short ?? []).length > 0)
+  const rows = invoice?.annexure ?? []
+  const [choosing, setChoosing] = useState<number | null>(null)
+  const unsaved = lines.some((l, i) => JSON.stringify(l.challan_picks ?? []) !== JSON.stringify(invoice?.lines?.[i]?.challan_picks ?? []))
   const isPhone = useIsPhone()
+  const goods = rows.reduce((sum, r) => sum + Number(r.value), 0)
   return (
     <Card title="Job work annexure" icon={RiInboxArchiveLine}
-      description={!editable ? "Customer's challans this invoice returns parts against"
-        : dirty && canPick ? 'Save the draft first to change the challans'
-          : 'Matched to the oldest open challans when you save the draft. Change them if other parts went back.'}
-      actions={canPick ? (
-        <Button size="xsmall" icon={RiArrowLeftRightLine} disabled={dirty} onClick={() => setPicking(true)}>Change challans</Button>
-      ) : undefined}>
-      {picking && (
-        <ChallanPicker invoiceId={invoice.id} onClose={() => setPicking(false)}
-          onSaved={(saved) => { setPicking(false); onChanged(saved) }} />
+      description={editable ? 'Your chosen challans first, the rest matched oldest challan first, when you save the draft' : "Customer's challans this invoice returns parts against"}>
+      {editable && party && (
+        <div className="mb-3 flex flex-col gap-1.5">
+          {lines.map((l, i) => l.item && (
+            <div key={l.id ?? l._k ?? i} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-bg-weak-50 px-3 py-2 text-paragraph-sm ring-1 ring-inset ring-stroke-soft-200">
+              <span className="font-medium text-text-strong-950">Line {i + 1} · {l.item_code ?? ''}</span>
+              <span className="text-text-sub-600">{qty(l.qty)}</span>
+              <span className="text-paragraph-xs text-text-sub-600">
+                {l.challan_picks?.length ? `Chosen: ${l.challan_picks.map((p) => `${qty(p.qty)}`).join(' + ')} from ${l.challan_picks.length} challan${l.challan_picks.length === 1 ? '' : 's'}` : 'Oldest challan first'}
+              </span>
+              <TextButton className="ml-auto" onClick={() => setChoosing(i)} aria-label={`Choose challans for line ${i + 1}`}>Choose challans</TextButton>
+            </div>
+          ))}
+          {unsaved && <Notice tone="information">Save the draft to match the lines to the challans you chose.</Notice>}
+        </div>
       )}
-      {(invoice.job_work_short ?? []).map((s) => (
+      {choosing !== null && lines[choosing]?.item && party && (
+        <ChallanPicker line={lines[choosing]} lineNo={choosing + 1} party={party} date={date} onClose={() => setChoosing(null)}
+          onPick={(picks) => { onPicks(choosing, picks); setChoosing(null) }} />
+      )}
+      {(invoice?.job_work_short ?? []).map((s) => (
         <Notice key={s.line_no} tone="warning">
           Line {s.line_no}: {qty(s.missing_qty)} {s.item_code} is more than is left on the customer's challans. The invoice can't be posted until the
           challan is received at the gate (job work receipt) or the quantity is reduced.
         </Notice>
       ))}
-      {rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : isPhone ? (
+      {!invoice ? null : rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : isPhone ? (
         <Cards items={rows} getKey={(r) => `${r.receipt_line}-${r.invoice_line_no}`} render={(r) => (
           <span className="flex min-w-0 flex-col gap-1 text-left">
             <span className="flex items-baseline justify-between gap-3">
@@ -803,9 +900,7 @@ function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
               <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.qty)} <span className="text-paragraph-xs font-normal text-text-sub-600">₹ {money(r.value)}</span></span>
             </span>
             <CardFigures items={[['Received', qty(r.received_qty)], ['Sent before', qty(r.previous_qty)], ['Balance', qty(r.balance_qty)]]} />
-            <span className="text-paragraph-xs text-text-sub-600">
-              57F4 {r.f57_no} · {fmtDate(r.f57_date)} · {r.receipt_number}{r.chosen && <span className="font-medium text-primary-base"> · picked by hand</span>}
-            </span>
+            <span className="text-paragraph-xs text-text-sub-600">57F4 {r.f57_no} · {fmtDate(r.f57_date)} · {r.receipt_number}</span>
           </span>
         )} />
       ) : (
@@ -817,10 +912,7 @@ function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
           <tbody>
             {rows.map((r) => (
               <Tr key={`${r.receipt_line}-${r.invoice_line_no}`}>
-                <Td className="whitespace-nowrap">
-                  {r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.f57_date)}</span>
-                  {r.chosen && <span className="ml-2 text-paragraph-xs font-medium text-primary-base">picked by hand</span>}
-                </Td>
+                <Td className="whitespace-nowrap">{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.f57_date)}</span></Td>
                 <Td className="whitespace-nowrap">{r.receipt_number}</Td>
                 <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.uom}</span></Td>
                 <Td align="right">{qty(r.received_qty)}</Td>
@@ -837,10 +929,81 @@ function JobWorkAnnexure({ invoice, editable, dirty, onChanged }: {
       {rows.length > 0 && (
         <p className="mt-3 px-2 text-paragraph-xs text-text-sub-600">
           Value of the customer's parts sent back: <span className="font-medium text-text-strong-950">₹ {money(goods)}</span>
-          {invoice.grand_total && <> · e-way bill value (parts + this invoice): <span className="font-medium text-text-strong-950">₹ {money(goods + Number(invoice.grand_total))}</span></>}
+          {invoice?.grand_total && <> · e-way bill value (parts + this invoice): <span className="font-medium text-text-strong-950">₹ {money(goods + Number(invoice.grand_total))}</span></>}
         </p>
       )}
     </Card>
+  )
+}
+
+/** Pick which of the customer's open challans a job work line sends parts back against, and how many from each. */
+function ChallanPicker({ line, lineNo, party, date, onClose, onPick }: {
+  line: DocLine; lineNo: number; party: number; date: string
+  onClose: () => void; onPick: (picks: { receipt_line: number; qty: string }[]) => void
+}) {
+  const open = useQuery({
+    queryKey: ['/gate/pending-challans', 'pick', party, line.item, date],
+    queryFn: () => api<OpenChallan[]>(`/gate/pending-challans/${qs({ party, item: line.item ?? undefined, as_on: date })}`),
+  })
+  const rows = (open.data ?? []).filter((r) => Number(r.balance_qty) > 0)
+  const [take, setTake] = useState<Record<number, string>>(() => Object.fromEntries((line.challan_picks ?? []).map((p) => [p.receipt_line, String(p.qty)])))
+  const total = Object.values(take).reduce((a, v) => a + (Number(v) || 0), 0)
+  const need = Number(line.qty) || 0
+  const over = rows.find((r) => Number(take[r.receipt_line] || 0) > Number(r.balance_qty))
+  const picks = rows.filter((r) => Number(take[r.receipt_line] || 0) > 0).map((r) => ({ receipt_line: r.receipt_line, qty: String(Number(take[r.receipt_line])) }))
+  const isPhone = useIsPhone()
+  const setTakeFor = (line: number, v: string) => setTake((t) => ({ ...t, [line]: v.replace(/[^\d.]/g, '') }))
+  return (
+    <Modal title={`Choose challans for line ${lineNo}`} wide onClose={onClose}
+      description={`${line.item_code ?? ''} · ${qty(line.qty)} on this line. Anything not chosen here is taken from the oldest challans.`}
+      footer={
+        <>
+          <span className={cn('mr-auto text-paragraph-sm', total > need ? 'text-error-base' : 'text-text-sub-600')}>Chosen {qty(String(total))} of {qty(line.qty)}</span>
+          <Button onClick={() => onPick([])}>Oldest first</Button>
+          <Button tone="primary" disabled={total > need || Boolean(over)} onClick={() => onPick(picks)}>Use these</Button>
+        </>
+      }>
+      <ErrorBanner error={open.error} />
+      {over && <Notice tone="error">Challan {over.f57_no} has only {qty(over.balance_qty)} left.</Notice>}
+      {open.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open challans for this item.</p> : isPhone ? (
+        // Phones: one card per challan, with a big box for how many to take from it.
+        <div className="flex flex-col gap-2">
+          {rows.map((r) => (
+            <div key={r.receipt_line} className={cn('list-card', Number(take[r.receipt_line] || 0) > 0 && 'is-picked')}>
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">57F4 {r.f57_no}</span>
+                <span className="shrink-0 text-paragraph-sm tabular-nums text-text-sub-600">Left {qty(r.balance_qty)}</span>
+              </span>
+              <span className="block text-paragraph-sm text-text-sub-600">
+                {[fmtDate(r.f57_date), r.challan_no && `Challan ${r.challan_no}`, r.receipt_number, r.location_code, `₹ ${money(r.rate)}`].filter(Boolean).join(' · ')}
+              </span>
+              <TextInput className="mt-2 w-full" size="medium" align="right" inputMode="decimal" value={take[r.receipt_line] ?? ''} placeholder="Take 0"
+                onChange={(v) => setTakeFor(r.receipt_line, v)} aria-label={`Take from challan ${r.f57_no}`} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Table dense>
+          <thead><tr><Th>57F4 no. / date</Th><Th>Party challan</Th><Th>Receipt</Th><Th>Store</Th><Th align="right">Left</Th><Th align="right">Rate</Th><Th align="right">Take</Th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <Tr key={r.receipt_line}>
+                <Td className="whitespace-nowrap">{r.f57_no} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.f57_date)}</span></Td>
+                <Td className="whitespace-pre">{r.challan_no}</Td>
+                <Td className="whitespace-nowrap">{r.receipt_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.receipt_date)}</span></Td>
+                <Td>{r.location_code}</Td>
+                <Td align="right">{qty(r.balance_qty)}</Td>
+                <Td align="right">{money(r.rate)}</Td>
+                <Td align="right">
+                  <TextInput className="w-24" align="right" inputMode="decimal" value={take[r.receipt_line] ?? ''} placeholder="0"
+                    onChange={(v) => setTakeFor(r.receipt_line, v)} aria-label={`Take from challan ${r.f57_no}`} />
+                </Td>
+              </Tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Modal>
   )
 }
 
@@ -927,132 +1090,25 @@ export function Totals({ t }: { t?: TotalsData }) {
   )
 }
 
-const thousandths = (v: string | number | undefined) => Math.round(Number(v || 0) * 1000)
-
-/** Pick which of the customer's challans this draft sends each item's parts back against. */
-function ChallanPicker({ invoiceId, onClose, onSaved }: { invoiceId: number; onClose: () => void; onSaved: (saved: SalesInvoice) => void }) {
-  const url = `/sales/invoices/${invoiceId}/job-work-challans/`
-  const isPhone = useIsPhone()
-  const options = useQuery({ queryKey: ['job-work-challans', invoiceId], queryFn: () => api<JobWorkChallanOption[]>(url), gcTime: 0 })
-  const [picks, setPicks] = useState<Record<string, string>>({})
-  const key = (item: number, line: number) => `${item}-${line}`
-  useEffect(() => {
-    const next: Record<string, string> = {}
-    for (const o of options.data ?? []) for (const c of o.challans) next[key(o.item, c.receipt_line)] = thousandths(c.taken) ? String(Number(c.taken)) : ''
-    setPicks(next)
-  }, [options.data])
-  const items = options.data ?? []
-  const picked = (o: JobWorkChallanOption) => o.challans.reduce((sum, c) => sum + thousandths(picks[key(o.item, c.receipt_line)]), 0)
-  const changed = (o: JobWorkChallanOption) => o.challans.some((c) => thousandths(picks[key(o.item, c.receipt_line)]) !== thousandths(c.taken))
-  const allMatch = items.length > 0 && items.every((o) => picked(o) === thousandths(o.qty))
-
-  const save = useMutation({
-    mutationFn: async () => {
-      let saved: SalesInvoice | undefined
-      for (const o of items.filter(changed)) {
-        const list = o.challans
-          .map((c) => ({ receipt_line: c.receipt_line, qty: picks[key(o.item, c.receipt_line)] || '0' }))
-          .filter((p) => Number(p.qty) > 0)
-        saved = await api<SalesInvoice>(url, { method: 'POST', json: { item: o.item, picks: list } })
-      }
-      return saved
-    },
-    onSuccess: (saved) => (saved ? onSaved(saved) : onClose()),
-  })
-  const reset = useMutation({
-    mutationFn: (item: number) => api<SalesInvoice>(url, { method: 'POST', json: { item, picks: null } }),
-    onSuccess: onSaved,
-  })
-
+/** Packing note and total packages under the lines: packages add up the lines' boxes unless typed. */
+function PackingRow({ form, editable, set, isNew }: { form: Form; editable: boolean; set: (patch: Partial<Form>) => void; isNew: boolean }) {
+  const fromLines = form.lines.reduce((s, l) => s + (l.item ? Number(l.packets || 0) : 0), 0)
+  const manual = Boolean(form.packages_manual) || (!fromLines && Number(form.packages) > 0)
+  const shown = manual ? form.packages ?? 0 : fromLines
   return (
-    <Modal
-      title="Change challans"
-      description="Type how many pieces go back against each challan. The system filled in the oldest challans first."
-      icon={RiArrowLeftRightLine}
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>Close</Button>
-          <Button tone="primary" icon={RiSaveLine} disabled={!allMatch || !items.some(changed) || save.isPending} onClick={() => save.mutate()}>
-            Use these challans
-          </Button>
-        </>
-      }
-    >
-      <ErrorBanner error={options.error ?? save.error ?? reset.error} />
-      {options.isLoading ? <Loading /> : items.length === 0 ? (
-        <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No parts on this invoice to match to challans.</p>
-      ) : items.map((o) => {
-        const done = picked(o)
-        const need = thousandths(o.qty)
-        return (
-          <div key={o.item} className="mb-6 last:mb-0">
-            <div className="mb-2 flex flex-wrap items-center gap-3 px-1">
-              <p className="text-paragraph-sm text-text-strong-950">
-                <span className="font-medium">{o.item_code}</span> {o.item_name}: this invoice sends back <span className="font-medium">{qty(o.qty)}</span> {o.uom}
-              </p>
-              {o.chosen && (
-                <Button size="xsmall" className="ml-auto" disabled={reset.isPending} onClick={() => reset.mutate(o.item)}>Back to oldest first</Button>
-              )}
-            </div>
-            {isPhone ? (
-            <div className="flex flex-col gap-2">
-              {o.challans.map((c) => {
-                const k = key(o.item, c.receipt_line)
-                const over = thousandths(picks[k]) > thousandths(c.balance_qty)
-                return (
-                  <div key={c.receipt_line} className={cn('list-card', thousandths(picks[k]) > 0 && 'is-picked')}>
-                    <span className="flex items-baseline justify-between gap-3">
-                      <span className="truncate text-label-md text-text-strong-950">57F4 {c.f57_no}</span>
-                      <span className="shrink-0 text-paragraph-sm tabular-nums text-text-sub-600">Left {qty(c.balance_qty)}</span>
-                    </span>
-                    <span className="block text-paragraph-sm text-text-sub-600">{fmtDate(c.f57_date)} · {c.receipt_number} · received {qty(c.received_qty)}</span>
-                    <InlineField label="Send back now" className="mt-2">
-                      <TextInput aria-label={`Send back from challan ${c.f57_no}`} size="medium" align="right" className="w-full" type="number" inputMode="decimal"
-                        step="any" min="0" hasError={over} value={picks[k] ?? ''} onChange={(v) => setPicks((p) => ({ ...p, [k]: v }))} />
-                    </InlineField>
-                  </div>
-                )
-              })}
-              {o.challans.length === 0 && <p className="py-6 text-center text-paragraph-sm text-text-sub-600">This customer has no open challans for this item.</p>}
-            </div>
-            ) : (
-            <Table dense>
-              <thead><tr>
-                <Th>57F4 no. / date</Th><Th>Receipt</Th><Th align="right">Received</Th><Th align="right">Left on challan</Th><Th align="right">Send back now</Th>
-              </tr></thead>
-              <tbody>
-                {o.challans.map((c) => {
-                  const k = key(o.item, c.receipt_line)
-                  const over = thousandths(picks[k]) > thousandths(c.balance_qty)
-                  return (
-                    <Tr key={c.receipt_line} selected={thousandths(picks[k]) > 0}>
-                      <Td className="whitespace-nowrap">{c.f57_no} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(c.f57_date)}</span></Td>
-                      <Td className="whitespace-nowrap">{c.receipt_number}</Td>
-                      <Td align="right">{qty(c.received_qty)}</Td>
-                      <Td align="right">{qty(c.balance_qty)}</Td>
-                      <Td align="right">
-                        <TextInput aria-label={`Send back from challan ${c.f57_no}`} size="xsmall" align="right" className="ml-auto w-28" type="number"
-                          step="any" min="0" hasError={over} value={picks[k] ?? ''} onChange={(v) => setPicks((p) => ({ ...p, [k]: v }))} />
-                      </Td>
-                    </Tr>
-                  )
-                })}
-                {o.challans.length === 0 && (
-                  <tr><Td colSpan={5} className="py-6 text-center text-text-sub-600">This customer has no open challans for this item.</Td></tr>
-                )}
-              </tbody>
-            </Table>
-            )}
-            <p className={cn('mt-2 px-1 text-paragraph-xs', done === need ? 'text-success-base' : 'text-error-base')}>
-              Picked {qty(String(done / 1000))} of {qty(o.qty)}
-              {done !== need && (done < need ? ` · ${qty(String((need - done) / 1000))} more to pick` : ` · ${qty(String((done - need) / 1000))} too many`)}
-            </p>
-          </div>
-        )
-      })}
-    </Modal>
+    <FormGrid as="fieldset" disabled={!editable} className="mt-3 px-2">
+      <Field label="Packages" hint={manual ? 'Typed by hand' : 'The boxes on the lines added up'}>
+        <TextInput type="number" min={0} step={1} value={String(shown)}
+          onChange={(v) => set({ packages: Math.max(0, Math.round(Number(v) || 0)), packages_manual: true })}
+          suffix={manual && fromLines && editable
+            ? <TextButton tone="gray" onClick={() => set({ packages: fromLines, packages_manual: false })}>Use {fromLines}</TextButton>
+            : undefined} />
+      </Field>
+      <Field label="Packing" hint="Printed with the packages, e.g. 13 BIN">
+        <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
+      </Field>
+      <DocThroughField base="/sales/invoices" isNew={isNew} kind="bill" value={form.doc_through} onChange={(v) => set({ doc_through: v })} />
+    </FormGrid>
   )
 }
 
@@ -1116,7 +1172,8 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
                       setChosen(next)
                     }} />
                 </Td>
-                <Td className="whitespace-nowrap">{r.order_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.order_date)}</span></Td>
+                <Td className="whitespace-nowrap">{r.order_number} <span className="text-paragraph-xs text-text-sub-600">{fmtDate(r.order_date)}</span>
+                  {r.expired && <span className="ml-1.5" title="The order's validity has ended; you can still bill it"><StatusBadge status="PENDING" label={`Valid until ${fmtDate(r.valid_upto)}`} /></span>}</Td>
                 <Td>{r.customer_po_no}</Td>
                 <Td>{r.item_code} - {r.item_name}</Td>
                 <Td align="right">{r.open_ended ? 'Open' : qty(r.ordered_qty)}</Td>
@@ -1600,7 +1657,16 @@ function TransportStep({ invoice, locked, addressFixed, onSaved, onNext, onBack,
         <div className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 bg-primary-alpha-10 px-5 py-3">
           <RiTruckLine className="size-5 text-primary-base" />
           <div className="min-w-0 flex-1">
-            <div className="text-label-sm text-text-strong-950">No e-way bill yet</div>
+            <div className="text-label-sm text-text-strong-950">
+              No e-way bill yet
+              {invoice.ewb_need && (
+                <span data-testid="ewb-need" className={`ml-2 rounded px-1.5 py-0.5 text-label-xs ${invoice.ewb_need.needed ? 'bg-warning-lighter text-warning-dark' : 'bg-bg-weak-50 text-text-sub-600'}`}>
+                  {invoice.ewb_need.needed ? 'Needed' : 'Not needed'}
+                </span>
+              )}
+            </div>
+            {invoice.ewb_need && <div className="text-paragraph-xs text-text-sub-600">{invoice.ewb_need.why}</div>}
+            {servicesLeftOut(invoice) && <div data-testid="ewb-services-note" className="text-paragraph-xs text-text-sub-600">{SERVICES_NOTE}</div>}
             <div className="text-paragraph-xs text-text-sub-600">
               {[invoice.vehicle_no || form.vehicle_no || (form.transporter_gstin ? 'Transporter will add vehicle' : 'No vehicle'),
                 form.distance_auto ? 'distance by portal' : `${form.distance_km} km`].join(' · ')}
@@ -1889,6 +1955,11 @@ function distanceError(error?: string | null) {
 
 
 /** Step 2 once the e-way bill is live: what went to the portal, and what can still be done with it. */
+/** Said wherever an e-way bill is made from a bill with service lines (job work SAC 998898, freight, development). */
+const SERVICES_NOTE = 'Services on the invoice and IRN are left out of the e-way bill: an e-way bill is only for goods, not for services.'
+const servicesLeftOut = (invoice: SalesInvoice) =>
+  Boolean(invoice.job_work) || invoice.lines.some((l) => String(l.hsn_code ?? '').startsWith('99'))
+
 function EwbMadeSummary({ invoice, live, from, to, distance, onShowForm, onDialog }: {
   invoice: SalesInvoice; live: NonNullable<SalesInvoice['ewb_numbers']>[number]; from?: EwayPlace | null; to?: EwayPlace | null
   distance: number; onShowForm: () => void; onDialog: (d: 'vehicle' | 'cancel') => void
@@ -1914,6 +1985,7 @@ function EwbMadeSummary({ invoice, live, from, to, distance, onShowForm, onDialo
     ['LR', [invoice.lr_no, invoice.lr_date && fmtDate(invoice.lr_date)].filter(Boolean).join(' · ') || '—'],
     ['Made', live.date ? `${dateTime(live.date)} (${fromNow(live.date)})` : '—'],
     ['Valid until', partBDone ? `${dateTime(live.valid_until)} (${fromNow(live.valid_until)})` : 'Starts when the vehicle is added'],
+    ...(servicesLeftOut(invoice) ? [['Note', SERVICES_NOTE] as [string, ReactNode]] : []),
   ]
   const ewbPage = live.id ? `/gst/eway-bills/${live.id}` : `/sales/invoices/${invoice.id}/irn`
   const cancelUntil = plusHours(live.date, 24)
@@ -2059,6 +2131,37 @@ function SignedQr({ einvId, invoiceId }: { einvId: number; invoiceId: number }) 
       share={<ShareMenu pdf={`/sales/invoices/${invoiceId}/pdf/?copies=1`} fileName="E-invoice"
         extra={[{ label: copied ? 'Copied' : 'Copy signed QR', icon: copied ? RiCheckLine : RiFileCopyLine, onSelect: () => void copyQr() }]} />}
       link={{ href: IRN_VERIFY_URL, label: 'Verify on e-invoice portal', title: 'Paste the signed QR there to check it' }} />
+  )
+}
+
+/** The e-way bill no. typed from the portal, when it was made there by hand. Saved through the transport step. */
+function ManualEwbCard({ invoice, onChanged }: { invoice: SalesInvoice; onChanged: () => void }) {
+  const { can } = useSession()
+  const [no, setNo] = useState(invoice.manual_ewb_no ?? '')
+  const [on, setOn] = useState(invoice.manual_ewb_date ?? '')
+  useEffect(() => { setNo(invoice.manual_ewb_no ?? ''); setOn(invoice.manual_ewb_date ?? '') }, [invoice.manual_ewb_no, invoice.manual_ewb_date])
+  const save = useMutation({
+    mutationFn: () => api(`/sales/invoices/${invoice.id}/transport/`, { method: 'POST', json: { manual_ewb_no: no.replace(/\s/g, ''), manual_ewb_date: on || null } }),
+    onSuccess: onChanged,
+  })
+  const editable = invoice.status === 'P' && can('sales.change_salesinvoice')
+  const dirty = no !== (invoice.manual_ewb_no ?? '') || on !== (invoice.manual_ewb_date ?? '')
+  return (
+    <Card title="E-way bill made on the portal" icon={RiTruckLine}
+      description="Made by hand on the e-way bill portal? Type its number here: it is printed on the bill.">
+      <ErrorBanner error={save.error} />
+      <FormGrid as="fieldset" disabled={!editable}>
+        <Field label="E-way bill no." hint="12 digits" error={fieldError(save.error, 'manual_ewb_no')}>
+          <TextInput value={no} maxLength={14} onChange={setNo} />
+        </Field>
+        <Field label="E-way bill date" error={fieldError(save.error, 'manual_ewb_date')}>
+          <TextInput type="date" value={on} onChange={setOn} />
+        </Field>
+      </FormGrid>
+      {editable && dirty && (
+        <div className="mt-3"><Button tone="primary" onClick={() => save.mutate()} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button></div>
+      )}
+    </Card>
   )
 }
 
@@ -2250,10 +2353,13 @@ function IrnStep({ invoice, onChanged, onEnterDistance, onGoStage, onCancel }: {
             ['Transporter', [invoice.transporter_name, invoice.transporter_gstin].filter(Boolean).join(' · ') || '—'],
             ['Driver', [invoice.driver_name, invoice.driver_mobile].filter(Boolean).join(' · ') || '—'],
             ['LR', invoice.lr_no ? `${invoice.lr_no}${invoice.lr_date ? ` · ${fmtDate(invoice.lr_date)}` : ''}` : '—'],
-            ['Packages', invoice.packages ? `${invoice.packages}${Number(invoice.gross_weight_kg) ? ` · ${invoice.gross_weight_kg} kg` : ''}` : '—'],
+            ['Packages', invoice.packages ? `${invoice.packages}${invoice.packing_note ? ` (${invoice.packing_note})` : ''}${Number(invoice.gross_weight_kg) ? ` · ${invoice.gross_weight_kg} kg` : ''}` : '—'],
           ]} />
         </Card>
       </div>
+
+      {/* An e-way bill made by hand on the portal (CMC ST38_NO): kept and printed when the app made none. */}
+      {!ewbMade && !invoice.ewb_numbers?.length && <ManualEwbCard invoice={invoice} onChanged={onChanged} />}
 
 
       {/* Once an e-way bill exists its details are in the IRN box above, so this card only offers to make one. */}

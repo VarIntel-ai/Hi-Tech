@@ -75,15 +75,10 @@ class GateFlowTests(TestCase):
 
         receipt = self._receipt(entry)
         self.assertEqual(receipt["number"], "JR/26-27/0001")
-        self.assertEqual(receipt["status"], "D")
+        self.assertEqual(receipt["status"], "A")  # every item arrived in full: authorised as it is saved
         self.assertEqual(receipt["challan_no"], "2146")  # copied from the gate entry
         self.assertEqual(receipt["f57_no"], "2146")
         self.assertEqual(receipt["total_value"], str(D("120000.00") + D("290880.00")))
-        self.assertEqual(stock_on_hand(self.plate, self.jws), 0)  # nothing in stock until authorised
-
-        res = self.client.post(f"/api/gate/job-work-receipts/{receipt['id']}/authorise/")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(res.data["status"], "A")
         self.assertEqual(stock_on_hand(self.plate, self.jws), D("1000"))
         self.assertEqual(self.client.get(f"/api/gate/entries/{entry['id']}/").data["status"], "R")
 
@@ -95,7 +90,7 @@ class GateFlowTests(TestCase):
         rows = self.client.get("/api/gate/pending-challans/").data
         self.assertEqual({r["item_code"]: r["balance_qty"] for r in rows}, {"JW-BPL-650": "1000.000", "JW-BCH-TVS": "808.000"})
         inv = self.client.post("/api/sales/invoices/", {
-            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk,
+            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk, "job_work": True,
             "lines": [{"item": self.plate.pk, "qty": "227", "rate": "120"}],
         }, format="json").data
         self.assertEqual(self.client.post(f"/api/sales/invoices/{inv['id']}/post/").status_code, 200)
@@ -130,13 +125,94 @@ class GateFlowTests(TestCase):
         r2 = self._receipt(second)
         self.client.post(f"/api/gate/job-work-receipts/{r2['id']}/authorise/")
         inv = self.client.post("/api/sales/invoices/", {
-            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk,
+            "series": self.inv_series.pk, "date": "2026-06-20", "party": self.party.pk, "location": self.jws.pk, "job_work": True,
             "lines": [{"item": self.plate.pk, "qty": "900", "rate": "120"}],
         }, format="json").data
         self.client.post(f"/api/sales/invoices/{inv['id']}/post/")
         rows = [r for r in self.client.get("/api/gate/pending-challans/?show=all&as_on=2026-06-30").data if r["item_code"] == "JW-BPL-650"]
         self.assertEqual([(r["challan_no"], r["dispatched_qty"], r["balance_qty"]) for r in rows],
                          [("2146", "800.000", "0.000"), ("2147", "100.000", "900.000")])
+
+    def test_eway_bill_needed_at_50000(self):
+        """Old CMC rule (S3002): ₹50,000 or more needs an e-way bill number, or here a "no e-way bill" reason."""
+        def post(**extra):
+            body = {
+                "series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "JOB",
+                "party": self.party.pk, "challan_no": f"EWB-{len(extra)}-{extra.get('eway_bill_no', '')}{extra.get('invoice_value', '')}{extra.get('no_eway_bill_reason', '')}",
+                "challan_date": "2026-06-14", "delivery_mode": "HAND",
+                "lines": [{"item": self.plate.pk, "order_line": self.order_lines[self.plate.pk].pk, "challan_qty": "10"}],
+                **extra,
+            }
+            return self.client.post("/api/gate/entries/", body, format="json")
+
+        res = post(invoice_value="50000")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("eway_bill_no", res.data)
+        self.assertEqual(post(invoice_value="49999.99").status_code, 201)
+        res = post(invoice_value="60000", eway_bill_no="12345")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("12 digits", str(res.data["eway_bill_no"]))
+        self.assertEqual(post(invoice_value="60000", eway_bill_no="123456789012").status_code, 201)
+        res = post(invoice_value="60000", no_eway_bill=True)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("no_eway_bill_reason", res.data)
+        res = post(invoice_value="60000", no_eway_bill=True, no_eway_bill_reason="Job work challan", eway_bill_date="2026-06-14")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertTrue(res.data["no_eway_bill"])
+        self.assertIsNone(res.data["eway_bill_date"])
+        res = post(invoice_value="60000", no_eway_bill=True, no_eway_bill_reason="x", eway_bill_no="123456789012")
+        self.assertEqual(res.status_code, 400)
+        # A reason left over after unticking is dropped.
+        res = post(invoice_value="100", no_eway_bill=False, no_eway_bill_reason="old")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["no_eway_bill_reason"], "")
+
+    def test_fields_other_cmc_clients_use(self):
+        """Every CMC gate entry column any client fills has a place here (S3002, all three screen versions)."""
+        body = {
+            "series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "JOB",
+            "party": self.party.pk, "challan_no": "OTH-1", "challan_date": "2026-06-14", "delivery_mode": "TRANS",
+            "invoice_value": "75000", "is_service": True, "consignee": self.party.pk, "lr_date": "2026-06-14",
+            "driver_licence_no": "HR-0620110012345", "vehicle_insurance_no": "POL/778/26",
+            "original_invoice_no": "SI/0042", "original_invoice_date": "2026-05-30",
+            "lines": [{"item": self.plate.pk, "order_line": self.order_lines[self.plate.pk].pk, "challan_qty": "10",
+                       "rate": "12.5", "assessable_rate": "13", "alt_qty": "4.2", "alt_uom": self.plate.uom_id}],
+        }
+        res = self.client.post("/api/gate/entries/", body, format="json")
+        # A service entry needs no e-way bill even at ₹75,000.
+        self.assertEqual(res.status_code, 201, res.data)
+        for key in ("lr_date", "driver_licence_no", "vehicle_insurance_no", "original_invoice_no", "original_invoice_date"):
+            self.assertEqual(res.data[key], body[key])
+        self.assertTrue(res.data["is_service"])
+        self.assertEqual(res.data["consignee"], self.party.pk)
+        line = res.data["lines"][0]
+        self.assertEqual((line["rate"], line["assessable_rate"], line["alt_qty"]), ("12.5000", "13.0000", "4.200"))
+        self.assertEqual(line["alt_uom"], self.plate.uom_id)
+
+    def test_same_eway_bill_or_bill_twice_is_refused(self):
+        def post(challan, **extra):
+            body = {
+                "series": self.ge_series.pk, "entry_at": "2026-06-15T12:56:00+05:30", "entry_type": "JOB",
+                "party": self.party.pk, "challan_no": challan, "challan_date": "2026-06-14", "delivery_mode": "HAND",
+                "lines": [{"item": self.plate.pk, "order_line": self.order_lines[self.plate.pk].pk, "challan_qty": "10"}],
+                **extra,
+            }
+            return self.client.post("/api/gate/entries/", body, format="json")
+
+        first = post("RPT-1", eway_bill_no="111122223333", bill_no="INV-7")
+        self.assertEqual(first.status_code, 201, first.data)
+        res = post("RPT-2", eway_bill_no="111122223333")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn(first.data["number"], str(res.data["eway_bill_no"]))
+        res = post("RPT-3", bill_no="inv-7")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("bill_no", res.data)
+        # Editing the first entry itself is not a repeat.
+        res = self.client.patch(f"/api/gate/entries/{first.data['id']}/", {"remarks": "ok"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        # Once the first entry is cancelled, its numbers are free again.
+        self.client.post(f"/api/gate/entries/{first.data['id']}/cancel/", {"reason": "typed twice"}, format="json")
+        self.assertEqual(post("RPT-4", eway_bill_no="111122223333", bill_no="INV-7").status_code, 201)
 
     def test_validation_rules(self):
         entry = self._gate_entry()
@@ -171,15 +247,16 @@ class GateFlowTests(TestCase):
         self.assertEqual(self.client.get(f"/api/gate/entries/{entry['id']}/").data["status"], "O")
 
     def test_bill_copy_upload_and_download(self):
+        # Copies are uploaded through /gate/copies/ now; the entry's old bill-copy upload is closed.
         entry = self._gate_entry()
         upload = SimpleUploadedFile("bill.pdf", b"%PDF-1.4 test", content_type="application/pdf")
-        res = self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": upload}, format="multipart")
-        self.assertEqual(res.status_code, 200, res.data)
-        res = self.client.get(f"/api/gate/entries/{entry['id']}/bill-copy/")
+        res = self.client.post("/api/gate/copies/", {"files": [upload], "entry": entry["id"]}, format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.get(f"/api/gate/copies/{res.data['added'][0]['id']}/file/")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(b"".join(res.streaming_content), b"%PDF-1.4 test")
-        bad = SimpleUploadedFile("bill.exe", b"MZ", content_type="application/octet-stream")
-        self.assertEqual(self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": bad}, format="multipart").status_code, 400)
+        old = SimpleUploadedFile("bill2.pdf", b"%PDF-1.4 other", content_type="application/pdf")
+        self.assertEqual(self.client.post(f"/api/gate/entries/{entry['id']}/bill-copy/", {"file": old}, format="multipart").status_code, 400)
 
     def test_gate_role_cannot_authorise(self):
         user = get_user_model().objects.create_user("guard", password="x")
@@ -195,7 +272,7 @@ class GateFlowTests(TestCase):
         self.assertEqual(entry.status_code, 201, entry.data)
         receipt = client.post("/api/gate/job-work-receipts/", {
             "series": self.jr_series.pk, "date": str(date(2026, 6, 15)), "gate_entry": entry.data["id"],
-            "lines": [{"gate_line": entry.data["lines"][0]["id"], "received_qty": "5", "location": self.jws.pk}],
+            "lines": [{"gate_line": entry.data["lines"][0]["id"], "received_qty": "4", "rate": "10", "location": self.jws.pk}],
         }, format="json")
         self.assertEqual(receipt.status_code, 201, receipt.data)
         self.assertEqual(client.post(f"/api/gate/job-work-receipts/{receipt.data['id']}/authorise/").status_code, 403)

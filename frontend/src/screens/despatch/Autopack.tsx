@@ -1,7 +1,7 @@
 import { RiCalendarCloseLine, RiCheckboxMultipleLine, RiHistoryLine, RiMagicLine } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import type { BillableLine, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
@@ -9,15 +9,17 @@ import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr,
+  Button, Card, Checkbox, EmptyRow, ErrorBanner, FilterBar, InlineField, Notice, PageHeader, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, dateTime, money, qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 function useBillable(partyId: number | null, enabled = true) {
   return useQuery({
     queryKey: ['/despatch/billable', partyId],
-    queryFn: () => api<BillableLine[]>(`/despatch/billable/${qs({ party: partyId })}`),
+    queryFn: () => api<BillableLine[]>(`/despatch/billable/${qs({ party: partyId })}`, { oneUnit: true }),
     enabled,
   })
 }
@@ -38,7 +40,7 @@ function LineTable({ rows, picked, toggle, toggleAll, showParty }: {
         {rows.map((r) => (
           <Tr key={r.id} selected={picked.has(r.id)} onClick={() => toggle(r.id)}>
             <Td onClick={(e) => e.stopPropagation()}><Checkbox label="" checked={picked.has(r.id)} onChange={() => toggle(r.id)} /></Td>
-            <Td className="whitespace-nowrap"><span className="font-medium">{r.packing_number}</span><div className="text-paragraph-xs text-text-sub-600">{date(r.packing_date)}</div></Td>
+            <Td className="whitespace-nowrap"><span className="font-medium">{r.packing_number}</span><UnitTag row={r} className="ml-1.5" /><div className="text-paragraph-xs text-text-sub-600">{date(r.packing_date)}</div></Td>
             {showParty && <Td>{r.party_name}</Td>}
             <Td muted>{r.location_code}</Td>
             <Td className="whitespace-nowrap">{r.order_number}{r.di_no && <div className="text-paragraph-xs text-text-sub-600">DI {r.di_no}</div>}</Td>
@@ -113,18 +115,19 @@ function usePicked(rows: BillableLine[]) {
 
 /** Legacy Autopack (S5045): one GST invoice for one customer from whole packing list lines. */
 export function Autopack() {
-  const [params] = useSearchParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [partyId, setPartyId] = useState<number | null>(Number(params.get('party')) || null)
+  // The customer is the list's filter (applied with Search); the invoice date and series are inputs to making the invoice, so they stay immediate.
+  const f = useFilters({ party: '' })
+  const partyId = Number(f.applied.party) || null
   const [when, setWhen] = useState(today())
   const [seriesId, setSeriesId] = useState<number | ''>('')
   const series = useSeries('SI')
   const billable = useBillable(partyId, Boolean(partyId))
   const rows = useMemo(() => billable.data ?? [], [billable.data])
   const { picked, toggle, toggleAll } = usePicked(rows)
-  useEffect(() => { if (series.data && !seriesId) setSeriesId(series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id ?? '') }, [series.data, seriesId])
+  const seriesList = useDocSeries(series.data, when, seriesId || null, true, setSeriesId)
   // A customer with open 57F4 challans is billed as job work: pick the job work series (BJ) for them, the default for others.
   const openChallans = useQuery({
     queryKey: ['/gate/pending-challans', 'party', partyId],
@@ -132,12 +135,12 @@ export function Autopack() {
     enabled: Boolean(partyId),
   })
   useEffect(() => {
-    if (!series.data || !openChallans.data) return
-    const bj = series.data.find((s) => s.code === 'BJ')
-    const normal = series.data.find((s) => s.is_default) ?? series.data.find((s) => s.code !== 'BJ')
+    if (!openChallans.data || !seriesList.length) return
+    const bj = seriesList.find((s) => s.code === 'BJ')
+    const normal = seriesList.find((s) => s.is_default) ?? seriesList.find((s) => s.code !== 'BJ')
     const pick = (openChallans.data.length > 0 ? bj : normal) ?? normal
     if (pick) setSeriesId(pick.id)
-  }, [openChallans.data, series.data])
+  }, [openChallans.data, seriesList])
   const isPhone = useIsPhone()
   const locations = new Set(rows.filter((r) => picked.has(r.id)).map((r) => r.location))
   const make = useMutation({
@@ -162,11 +165,10 @@ export function Autopack() {
       <ErrorBanner error={make.error ?? billable.error} />
       {locations.size > 1 && <Notice tone="warning">The ticked lines are packed at different locations. One invoice can despatch from one location only.</Notice>}
       <Card flush>
-        <FilterBar>
-          <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="Pick the customer" /></div>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="Pick the customer" /></div>
           <InlineField label="Invoice date"><TextInput type="date" className="w-40" value={when} onChange={setWhen} /></InlineField>
-          <Select aria-label="Invoice series" className="w-56 max-md:w-full" value={seriesId} onChange={(v) => setSeriesId(Number(v))}
-            options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+          <SeriesSelect aria-label="Invoice series" className="w-72 max-md:w-full" list={seriesList} value={seriesId || null} onChange={setSeriesId} />
         </FilterBar>
         <div className="p-2">
           {partyId ? (
@@ -199,7 +201,8 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 export function PackingExpire() {
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [partyId, setPartyId] = useState<number | null>(null)
+  const f = useFilters({ party: '' })
+  const partyId = Number(f.applied.party) || null
   const [done, setDone] = useState('')
   const billable = useBillable(partyId)
   const rows = useMemo(() => billable.data ?? [], [billable.data])
@@ -207,7 +210,7 @@ export function PackingExpire() {
   const isPhone = useIsPhone()
   const history = useQuery({
     queryKey: ['/despatch/expired', partyId],
-    queryFn: () => api<{ id: number; packing_number: string; packing_date: string; party_name: string; item_code: string; item_name: string; qty: string; expired_at: string; expired_by: string }[]>(`/despatch/expired/${qs({ party: partyId })}`),
+    queryFn: () => api<{ id: number; packing_number: string; packing_date: string; party_name: string; item_code: string; item_name: string; qty: string; expired_at: string; expired_by: string }[]>(`/despatch/expired/${qs({ party: partyId })}`, { allUnits: true }),
   })
   const expire = useMutation({
     mutationFn: () => api<{ expired: number }>('/despatch/expire/', { method: 'POST', json: { lines: [...picked] } }),
@@ -231,8 +234,8 @@ export function PackingExpire() {
       {done && <Notice tone="success">{done}</Notice>}
       <div className="flex flex-col gap-6">
         <Card flush>
-          <FilterBar>
-            <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
+          <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+            <div className="w-80 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
           </FilterBar>
           <div className="p-2">
             <LineTable rows={rows} picked={picked} toggle={toggle} toggleAll={toggleAll} showParty />
@@ -258,7 +261,7 @@ export function PackingExpire() {
             <tbody>
               {(history.data ?? []).map((h) => (
                 <Tr key={h.id}>
-                  <Td>{h.packing_number} <span className="text-paragraph-xs text-text-sub-600">{date(h.packing_date)}</span></Td>
+                  <Td>{h.packing_number}<UnitTag row={h} className="ml-1.5" /> <span className="text-paragraph-xs text-text-sub-600">{date(h.packing_date)}</span></Td>
                   <Td>{h.party_name}</Td>
                   <Td><span className="font-medium">{h.item_code}</span> <span className="text-text-sub-600">{h.item_name}</span></Td>
                   <Td align="right" className="tabular-nums">{qty(h.qty)}</Td>

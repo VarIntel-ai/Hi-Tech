@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import django_filters
 from django.core.exceptions import ValidationError
+from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -11,8 +12,9 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
+from apps.core.grid import BOOL, CHOICE, DATE, NUMBER, Col
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party
 
@@ -30,6 +32,10 @@ from .serializers import (
 )
 
 MAX_UPLOAD = 5 * 1024 * 1024
+
+# The GST column of the order and bill lists: CGST + SGST + IGST + cess, so it can be filtered and sorted.
+_GST = ExpressionWrapper(F("cgst_amount") + F("sgst_amount") + F("igst_amount") + F("cess_amount"),
+                         output_field=DecimalField(max_digits=16, decimal_places=2))
 
 
 class DateFilter(django_filters.FilterSet):
@@ -52,7 +58,7 @@ class ReceiptFilter(DateFilter):
 class BillFilter(DateFilter):
     class Meta:
         model = PurchaseBill
-        fields = ["status", "party", "series"]
+        fields = ["status", "party", "series", "over_receipt_ok"]
 
 
 class CreatedByMixin:
@@ -74,6 +80,18 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
     filterset_class = OrderFilter
     search_fields = ["number", "party__name", "party__code", "quotation_ref"]
     ordering_fields = ["date", "number", "grand_total"]
+    # The list screen's grid: each column's filter box and heading sort (apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "type": Col("po_type", CHOICE),
+        "party": Col("party__name"),
+        "revision": Col("revision_no", NUMBER),
+        "taxable": Col("taxable_value", NUMBER),
+        "gst": Col("grid_gst", NUMBER, annotate=_GST),
+        "total": Col("grand_total", NUMBER),
+        "status": Col("status", CHOICE),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT or instance.revision_no:
@@ -95,6 +113,25 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
         require_perm(request, "purchase.cancel_purchaseorder")
         return self._fresh(services.close_order(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request))
 
+    def _order_line(self, request):
+        order = self.get_object()
+        line = order.lines.filter(pk=request.data.get("line") or 0).first()
+        if line is None:
+            raise ValidationError({"line": "Choose a line of this order."})
+        return line
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Close one line short (legacy PODATA.E_YN); the rest of the order stays open."""
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.close_order_line(self._order_line(request), reason=request.data.get("reason", ""),
+                                                     user=request.user, request=request))
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "purchase.cancel_purchaseorder")
+        return self._fresh(services.reopen_order_line(self._order_line(request), user=request.user, request=request))
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         require_perm(request, "purchase.cancel_purchaseorder")
@@ -109,7 +146,12 @@ class PurchaseOrderViewSet(CreatedByMixin, CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
-        return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None))
+        # One unit only: picks order lines into a material receipt of the working unit.
+        try:
+            on = parse_date(request.query_params.get("on") or "")
+        except ValueError:  # well formed but not a real day (2026-02-31)
+            raise ValidationError({"on": "Not a valid date."})
+        return Response(services.pending_po_lines(self.get_company(), party=request.query_params.get("party") or None, on=on))
 
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser])
     def import_sheet(self, request):
@@ -152,6 +194,19 @@ class MaterialReceiptViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = MaterialReceiptSerializer
     filterset_class = ReceiptFilter
     search_fields = ["number", "party__name", "party__code", "challan_no", "bill_no", "gate_entry__number"]
+    # The list screen's grid; "value" is the accepted quantity at the order rate, as the serializer's total_value.
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "gate_entry": Col("gate_entry__number"),
+        "challan": Col("challan_no"),
+        "bill": Col("bill_no"),
+        "value": Col("grid_value", NUMBER, annotate=Sum(ExpressionWrapper(
+            (F("lines__received_qty") - F("lines__rejected_qty")) * F("lines__rate"),
+            output_field=DecimalField(max_digits=20, decimal_places=4)))),
+        "status": Col("status", CHOICE),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != MaterialReceipt.Status.DRAFT:
@@ -179,6 +234,19 @@ class PurchaseBillViewSet(CreatedByMixin, CompanyScopedViewSet):
     filterset_class = BillFilter
     search_fields = ["number", "bill_no", "party__name", "party__code"]
     ordering_fields = ["date", "number", "grand_total"]
+    # The list screen's grid: each column's filter box and heading sort (apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"),
+        "date": Col("date", DATE),
+        "party": Col("party__name"),
+        "bill": Col("bill_no"),
+        "taxable": Col("taxable_value", NUMBER),
+        "gst": Col("grid_gst", NUMBER, annotate=_GST),
+        "total": Col("grand_total", NUMBER),
+        "net": Col("net_payable", NUMBER),
+        "status": Col("status", CHOICE),
+        "over_receipt": Col("over_receipt_ok", BOOL),
+    }
 
     def perform_destroy(self, instance):
         if instance.status != BillStatus.DRAFT:
@@ -207,7 +275,7 @@ class PurchaseBillViewSet(CreatedByMixin, CompanyScopedViewSet):
 def pending_mrn(request):
     """Authorised receipts not yet billed (legacy S7051 Pending MRN for Bill Pass)."""
     require_perm(request, "purchase.view_materialreceipt")
-    return Response(services.pending_mrn_lines(get_company(request), party=request.query_params.get("party") or None))
+    return Response(services.pending_mrn_lines(get_companies(request), party=request.query_params.get("party") or None))
 
 
 class CalcLine(serializers.Serializer):
@@ -216,6 +284,7 @@ class CalcLine(serializers.Serializer):
     rate = serializers.DecimalField(max_digits=14, decimal_places=4, default=Decimal(0))
     discount_pct = serializers.DecimalField(max_digits=5, decimal_places=2, default=Decimal(0))
     line_type = serializers.CharField(required=False, allow_blank=True, default="G")
+    gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True, default=None)
 
 
 class CalcInput(serializers.Serializer):
@@ -231,6 +300,7 @@ class CalcInput(serializers.Serializer):
     round_off = serializers.DecimalField(max_digits=6, decimal_places=2, default=Decimal(0))
     tds_rate = serializers.DecimalField(max_digits=5, decimal_places=3, default=Decimal(0))
     tds_basic = serializers.DecimalField(max_digits=16, decimal_places=2, default=Decimal(0))
+    non_gst = serializers.BooleanField(default=False)
 
 
 @api_view(["POST"])
@@ -250,7 +320,7 @@ def calculate(request):
             raise ValidationError({"lines": "Unknown item."})
         lines.append({**line, "item": items[line["item"]]})
     charges = d["packing_forwarding"] + d["freight"] + d["insurance"]
-    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges)
+    kind, info, totals = services.compute(company, party, d["date"], lines, charges=charges, non_gst=d["non_gst"])
     extra = services.bill_totals(d, totals)
     return Response({
         "supply_kind": kind,
@@ -269,16 +339,20 @@ def calculate(request):
 class IndentFilter(DateFilter):
     class Meta:
         model = Indent
-        fields = ["status", "priority", "department"]
+        fields = ["status", "priority", "department", "purpose"]
 
 
 class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     """Indent (purchase requisition): a department asks for material; purchase orders are made from approved indents."""
 
-    queryset = Indent.objects.select_related("series", "approved_by", "created_by").prefetch_related("lines__item__uom")
+    queryset = Indent.objects.select_related("series", "approved_by", "created_by", "department", "location").prefetch_related("lines__item__uom")
     serializer_class = IndentSerializer
     filterset_class = IndentFilter
-    search_fields = ["number", "department", "requested_by_name", "lines__item__code", "lines__item__name"]
+    search_fields = ["number", "department__name", "department__code", "requested_by_name", "lines__item__code", "lines__item__name"]
+    grid_fields = {
+        "number": "number", "date": "date", "purpose": "purpose", "department": "department__name", "asked_by": "requested_by_name",
+        "items": "lines__item__code", "needed_by": "required_by", "priority": "priority", "status": "status",
+    }
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -308,7 +382,7 @@ class IndentViewSet(CreatedByMixin, CompanyScopedViewSet):
     def pending_lines(self, request):
         p = request.query_params
         item = p.get("item")
-        return Response(buying.pending_indent_lines(self.get_company(), item=int(item) if str(item or "").isdigit() else None,
+        return Response(buying.pending_indent_lines(get_companies(request), item=int(item) if str(item or "").isdigit() else None,
                                                     department=p.get("department") or None))
 
     @action(detail=False, methods=["post"], url_path="make-order")
@@ -338,14 +412,28 @@ class IncomingInspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin
     serializer_class = IncomingInspectionSerializer
     filterset_fields = ["status", "mrn_line", "mrn_line__receipt"]
     search_fields = ["mrn_line__receipt__number", "mrn_line__item__code", "mrn_line__receipt__party__name", "report_no"]
+    grid_fields = {
+        "date": "date", "receipt": "mrn_line__receipt__number", "party": "mrn_line__receipt__party__name",
+        "item": "mrn_line__item__code", "accepted": "accepted_qty", "rejected": "rejected_qty",
+        "reason": "reject_reason__name", "report": "report_no", "by": "inspected_by__username", "status": "status",
+    }
 
     def get_queryset(self):
+        # Reading may cover every ticked unit; inspecting and cancelling work in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=get_company(self.request))
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, IncomingInspection)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, IncomingInspection)
 
     @action(detail=False)
     def pending(self, request):
         party = request.query_params.get("party")
-        return Response(buying.pending_incoming(get_company(request), party=int(party) if str(party or "").isdigit() else None))
+        return Response(buying.pending_incoming(get_companies(request), party=int(party) if str(party or "").isdigit() else None))
 
     @action(detail=False, methods=["post"])
     def inspect(self, request):
@@ -389,6 +477,10 @@ class PurchaseReturnViewSet(CreatedByMixin, CompanyScopedViewSet):
     serializer_class = PurchaseReturnSerializer
     filterset_class = ReturnFilter
     search_fields = ["number", "party__name", "party__code", "bill__bill_no", "reason"]
+    grid_fields = {
+        "number": "number", "date": "date", "party": "party__name", "bill": "bill__bill_no", "reason": "reason",
+        "value": "grand_total", "status": "status",
+    }
 
     def perform_destroy(self, instance):
         if instance.status != BillStatus.DRAFT:
@@ -415,6 +507,7 @@ class PurchaseReturnViewSet(CreatedByMixin, CompanyScopedViewSet):
     @action(detail=False, url_path="returnable")
     def returnable(self, request):
         """Receipt lines of a supplier that can still be returned, with what is billed."""
+        # One unit only: picks receipt lines into a purchase return of the working unit.
         company = self.get_company()
         party = request.query_params.get("party")
         if not str(party or "").isdigit():

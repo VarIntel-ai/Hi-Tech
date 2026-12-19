@@ -35,7 +35,8 @@ class ProductionFlowTests(TestCase):
         from apps.masters.models import Party
         cls.party = Party.objects.get(company=c, code="C005")
         when = date(2026, 11, 2)
-        StockMovement.objects.create(company=c, item=cls.part, location=cls.loc["JWS"], date=when, qty_in=1000, reference="test receipt")
+        StockMovement.objects.create(company=c, item=cls.part, location=cls.loc["JWS"], date=when, qty_in=1000, reference="test receipt",
+                                     owner=cls.party)  # the customer's own parts, for their job work
         StockMovement.objects.create(company=c, item=cls.chem, location=cls.loc["RMS"], date=when, qty_in=50, reference="test chemical")
 
     def setUp(self):

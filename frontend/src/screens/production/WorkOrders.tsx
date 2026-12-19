@@ -1,30 +1,87 @@
 import {
   RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiHammerLine, RiSaveLine,
-  RiSearchLine, RiStackLine,
+  RiStackLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
-  Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced, useParamState,
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
+  ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useParamState, useDebounced,
 } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { PhoneFilters, useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Requirement, Shift, WorkOrder, WorkOrderLine } from './types'
+import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }]
 const TYPES = [{ value: 'IN', label: 'In-house' }, { value: 'JW', label: 'Job work' }]
 
+const made = (r: WorkOrder) => r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0)
+
+const WO_COLUMNS: GridColumn<WorkOrder>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'type', label: 'Type', width: 110, filter: { options: TYPES }, cell: (r) => <span className="text-text-sub-600">{r.wo_type_display}</span>, text: (r) => r.wo_type_display },
+  { key: 'party', label: 'Customer', width: 220, filter: 'text', cell: (r) => <span title={r.party_name ?? ''}>{r.party_name}</span>, text: (r) => r.party_name },
+  { key: 'process', label: 'Process', width: 110, filter: 'text', cell: (r) => r.location_code },
+  { key: 'lot', label: 'Lot', width: 110, filter: 'text', cell: (r) => <span className="text-text-sub-600">{r.lot_no}</span>, text: (r) => r.lot_no },
+  { key: 'items', label: 'Items', width: 220, filter: 'text', text: (r) => r.lines.map((l) => l.item_code).join(', '), cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
+  { key: 'planned', label: 'Planned', width: 100, align: 'right', filter: 'number', text: (r) => r.plan_total, cell: (r) => qty(r.plan_total) },
+  { key: 'made', label: 'Made', width: 100, align: 'right', filter: 'number', text: made, cell: (r) => qty(made(r)) },
+  { key: 'status', label: 'Status', width: 150, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 export function WorkOrderList() {
+  return useIsPhone() ? <WorkOrderListPhone /> : <WorkOrderListGrid />
+}
+
+function WorkOrderListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [params] = useSearchParams()
+  const anyDate = Boolean(params.get('status'))
+  const grid = useGrid(WO_COLUMNS, { status: '', from: anyDate ? '' : firstOfMonth(), to: anyDate ? '' : today() }, '-date')
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<WorkOrder>>(`/production/work-orders/${qs({ ...grid.params, from: undefined, to: undefined, status, date_from: from, date_to: to, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/work-orders', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  const actions: GridAction[] = can('production.add_workorder')
+    ? [{ label: 'New work order', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/production/work-orders/new') }] : []
+  return (
+    <div>
+      <PageHeader title="Work orders" code="S4001" icon={RiHammerLine}
+        description="The production plan: which parts to run at which process, how many, on which machine. Approve it before production is entered against it." />
+      <DataGrid listKey="production-work-orders" title="Work orders" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/production/work-orders/${r.id}`)} actions={actions} noun="work orders"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty="No work orders match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="All statuses" options={STATUSES} onChange={(v) => f.apply({ status: v })} />
+        </>} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function WorkOrderListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
@@ -32,70 +89,24 @@ export function WorkOrderList() {
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
   const [from, setFrom] = useState(status ? '' : firstOfMonth())
   const [to, setTo] = useState(status ? '' : today())
-  const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<WorkOrder>('/production/work-orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/production/work-orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<WorkOrder>>(`/production/work-orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<WorkOrder>('/production/work-orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
   return (
     <div>
       <PageHeader title="Work orders" code="S4001" icon={RiHammerLine}
         description="The production plan: which parts to run at which process, how many, on which machine. Approve it before production is entered against it.">
         {can('production.add_workorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/work-orders/new">New work order</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, lot, customer, item"
-            from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
-          <CardList list={cards} noun="work orders" getKey={(r) => r.id} empty="No work orders in this period." onOpen={(r) => navigate(`/production/work-orders/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.number}
-                right={`${qty(r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0))} / ${qty(r.plan_total)}`}
-                subtitle={r.lines.map((l) => l.item_code).join(', ')}
-                meta={[date(r.date), r.location_code, r.party_name, r.lot_no && `lot ${r.lot_no}`].filter(Boolean).join(' · ')}
-                status={<StatusBadge status={r.status} label={r.status_display} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Number, lot, customer, item" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Type</Th><Th>Customer</Th><Th>Process</Th><Th>Lot</Th><Th>Items</Th><Th align="right">Planned</Th><Th align="right">Made</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/production/work-orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td muted>{r.wo_type_display}</Td>
-                  <Td>{r.party_name}</Td>
-                  <Td>{r.location_code}</Td>
-                  <Td muted>{r.lot_no}</Td>
-                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.plan_total)}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0))}</Td>
-                  <Td><StatusBadge status={r.status === 'C' ? 'C' : r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={10} icon={RiHammerLine}>No work orders in this period.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="work orders" />}
-      </Card>
-      )}
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, lot, customer, item"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="work orders" getKey={(r) => r.id} empty="No work orders in this period." onOpen={(r) => navigate(`/production/work-orders/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number}
+            right={`${qty(r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0))} / ${qty(r.plan_total)}`}
+            subtitle={r.lines.map((l) => l.item_code).join(', ')}
+            meta={[date(r.date), r.location_code, r.party_name, r.lot_no && `lot ${r.lot_no}`].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
     </div>
   )
 }
@@ -120,9 +131,7 @@ export function WorkOrderEditor() {
   const shifts = useProdList<Shift>('/production/shifts/')
   const isPhone = useIsPhone()
   useEffect(() => { if (wo.data) setForm({ ...wo.data }) }, [wo.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   const status = wo.data?.status ?? 'D'
   const editable = status === 'D' && can(isNew ? 'production.add_workorder' : 'production.change_workorder')
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
@@ -165,7 +174,7 @@ export function WorkOrderEditor() {
         {!isNew && status === 'D' && can('production.delete_workorder') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => remove.mutate()} disabled={remove.isPending}>Delete</Button>}
         {status === 'A' && can('production.approve_workorder') && <Button icon={RiArrowGoBackLine} onClick={() => act.mutate({ verb: 'unapprove' })} disabled={act.isPending}>Send back</Button>}
         {status === 'A' && can('production.close_workorder') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing(true)}>Close balance</Button>}
-        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={`/production/entries/new?location=${w?.location}`}>Enter production</ButtonLink>}
+        {status === 'A' && can('production.add_productionentry') && <ButtonLink icon={RiAddLine} to={fromThisUnit(`/production/entries/new?location=${w?.location}`)}>Enter production</ButtonLink>}
         {editable && <Button tone={isNew ? 'primary' : 'neutral'} icon={RiSaveLine} onClick={() => { setNotice(''); save.mutate() }} disabled={save.isPending}>Save</Button>}
         {!isNew && status === 'D' && can('production.approve_workorder') && <Button tone="primary" icon={RiCheckDoubleLine} onClick={() => act.mutate({ verb: 'approve' })} disabled={act.isPending}>Approve</Button>}
       </PageHeader>
@@ -176,7 +185,7 @@ export function WorkOrderEditor() {
         <Card title="Work order">
           <FormGrid as="fieldset" disabled={!editable}>
             <Field label="Series" error={fieldError(err, 'series')}>
-              <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })} options={(series.data ?? []).map((s) => ({ value: s.id, label: isNew ? `${s.code} — next ${s.preview}` : s.code }))} />
+              <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
             </Field>
             <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
             <Field label="Type"><Select value={form.wo_type ?? 'IN'} onChange={(v) => set({ wo_type: v as 'IN' | 'JW' })} options={TYPES} /></Field>

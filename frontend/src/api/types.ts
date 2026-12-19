@@ -35,9 +35,36 @@ export interface Company {
   invoice_tagline?: string
   einvoice_enabled: boolean
   allow_negative_stock: boolean
+  /** Reason a new NRGP challan starts with: BIN, RWK, REJ, ASIS or OTH. */
+  nrgp_default_reason?: string
+  receipt_store?: string
+  rejection_note_reopens_challans?: boolean
   round_off_invoice: boolean
+  /** Job work receipts need the F57 no. typed in, digits only. */
+  f57_mandatory: boolean
+  /** An invoice may go above the balance on the customer order. */
+  allow_over_order_invoice: boolean
+  /** Every purchase receipt line must come from a purchase order. */
+  purchase_receipt_needs_po: boolean
+  /** Authorised signatory printed under the signature (CMC AU_NAME / AU_STAT). */
+  signatory_name?: string
+  signatory_designation?: string
+  /** ISO form no. printed on purchase orders (CMC PO_FORM). */
+  po_form_no?: string
+  /** Person responsible for TDS and returns (CMC PER_*). */
+  responsible_person?: { name?: string; designation?: string; pan?: string; address?: string; city?: string; state?: string; pin?: string }
+  bank_micr?: string
+  /** A purchase receipt needs a gate entry first (CMC GE_YN). */
+  gate_entry_required?: boolean
+  /** One purchase receipt may take lines from several purchase orders (CMC MULTI_PO). */
+  multi_po_receipt?: boolean
+  /** New items / customer orders wait for authorisation. */
+  item_authorisation?: boolean
+  order_authorisation?: boolean
   is_active: boolean
   financial_years: FinancialYear[]
+  /** Whether e-invoices for this GSTIN can reach the portal: own / main login, missing, or not needed (test mode). */
+  einvoice_login?: 'own' | 'main' | 'missing' | 'not_needed'
 }
 
 export interface User {
@@ -51,11 +78,19 @@ export interface User {
   must_change_password?: boolean
 }
 
+/** The subscription (Varintel): a warning after valid_until, read-only after grace_until. */
+export interface Licence {
+  state: 'ok' | 'expired' | 'read_only'
+  valid_until: string | null
+  grace_until: string | null
+}
+
 export interface Session {
   token: string
   user: User
   companies: Company[]
   default_company: number | null
+  licence?: Licence
 }
 
 export interface State {
@@ -80,7 +115,21 @@ export interface NumberSeries {
   is_active: boolean
   /** Only for documents under this GSTIN; empty = any. */
   gstin?: string
+  no_back_date?: boolean
+  /** When numbering restarts: Y = every financial year, M = every month, D = every day (legacy SERIES.YMD). */
+  reset_period?: 'Y' | 'M' | 'D'
+  reset_period_display?: string
   preview: string
+  /** Fixed cash / bank (or sales) ledger of the series (legacy SERIES.BOOK_CODE). */
+  book_ledger?: number | null
+  book_ledger_name?: string
+  /** S = single entry (book line added by itself), D = both sides typed (legacy SERIES.SD_YN). */
+  entry_mode?: 'S' | 'D'
+  default_location?: number | null
+  default_rack?: number | null
+  default_department?: number | null
+  approver?: number | null
+  approver_name?: string
 }
 
 export interface Uom {
@@ -187,17 +236,50 @@ export interface EwayRoute {
 
 export interface RouteChoice { id: number | null; label: string; why_not: string; place: EwayPlace }
 
+export interface ItemGroup {
+  id: number
+  code: string
+  name: string
+  parent: number | null
+  parent_code: string
+  parent_name: string
+  code_prefix: string
+  prefix_digits: number
+  prefix_name_letter: boolean
+  needs_inspection: boolean
+  is_stocked: boolean
+  is_active: boolean
+  item_count: number | null
+  /** The next item code, for a group whose codes do not depend on the item's name. */
+  next_code: string
+}
+
+export interface HsnCatalogEntry {
+  id: number
+  code: string
+  description: string
+  is_service: boolean
+}
+
 export interface Item {
   id: number
   code: string
   name: string
   item_type: string
   item_type_display: string
+  group?: number | null
+  group_code?: string
+  group_name?: string
   uom: number
   uom_code: string
   hsn: number
   hsn_code: string
   drawing_no: string
+  model_no?: string
+  mrp?: string
+  is_fixed_asset?: boolean
+  remarks?: string
+  goods_hsn?: string
   sale_rate: Decimal
   weight_kg: Decimal
   pack_qty: Decimal
@@ -206,7 +288,46 @@ export interface Item {
   needs_inspection?: boolean
   plating_type?: string
   colour?: string
+  /** Where a receipt of this item goes by default */
+  store_location?: number | null
+  store_location_code?: string
+  store_rack?: number | null
+  store_rack_code?: string
+  /** Department that owns the item (CMC NITEM.D_CODE) */
+  department?: number | null
+  department_code?: string
   is_active: boolean
+  /** Item authorisation (CMC S1061): P = waiting, A = approved. */
+  approval_status?: 'P' | 'A'
+  approved_at?: string | null
+  /** With one shared item list (STK-04): the units (company ids) the item is ticked for. */
+  units?: number[]
+}
+
+/** Settings of the whole organisation (Administration › Group Branding). */
+export interface GroupSettings {
+  /** Units share one item list, each item ticked for the units that use it (STK-04). */
+  shared_item_list: boolean
+  /** Every unit of the organisation; may_use = the signed-in user may tick or untick it. */
+  units: { id: number; code: string; name: string; may_use: boolean }[]
+}
+
+/** An item code that means different items in different units: sharing the list waits until it is put right. */
+export interface SharedItemConflict {
+  code: string
+  units: string[]
+  fields: string[]
+  names: string[]
+}
+
+export interface Department {
+  id: number
+  code: string
+  name: string
+  is_active: boolean
+  /** Item authorisation (CMC S1061): P = waiting, A = approved. */
+  approval_status?: 'P' | 'A'
+  approved_at?: string | null
 }
 
 export interface PartyAddress {
@@ -247,11 +368,26 @@ export interface Party {
   is_active: boolean
   ledger: number | null
   addresses: PartyAddress[]
+  district?: string
+  cin?: string
+  iec?: string
+  /** Printed on purchase orders and bills instead of the name, when set. */
+  print_name?: string
+  contact3_name?: string
+  contact3_phone?: string
+  contact3_email?: string
+  /** PIN code of another state than the party's (a warning). */
+  pincode_warning?: string
   supplier_group?: number | null
   supplier_group_name?: string
   category?: number | null
   category_name?: string
   organisation_type?: '' | 'PUB' | 'PVT' | 'PART' | 'LLP' | 'PROP' | 'OTH'
+  supplier_type?: '' | 'MFR' | 'TRD' | 'D1' | 'D2' | 'SRV' | 'CNS' | 'OTH'
+  lead_days?: number
+  fax?: string
+  bank_micr?: string
+  gst_registered_on?: string | null
   organisation_other?: string
   msme?: '' | 'MICRO' | 'SMALL' | 'MEDIUM'
   udyam_no?: string
@@ -282,6 +418,13 @@ export interface Party {
   approved_by_name?: string
   approved_at?: string | null
   documents?: PartyDocument[]
+  tds_applicable?: boolean
+  tds_section?: number | null
+  tds_section_code?: string
+  tds_rate?: Decimal | null
+  tds_deductee?: '' | 'C' | 'N'
+  /** The TDS rate a new bill of this supplier starts with ('' = no TDS) */
+  tds_default_rate?: string
 }
 
 export interface PartyDocument {
@@ -342,6 +485,19 @@ export interface DocLine {
   rate: Decimal
   discount_pct: Decimal
   order_line?: number | null
+  /** Job work bill: the customer challans chosen for this line, knocked off before the oldest-first rest. */
+  challan_picks?: { receipt_line: number; qty: string }[]
+  /** On a debit / credit note: the bill line it corrects. */
+  against_line?: number | null
+  against_line_no?: number | null
+  /** Pieces per box (CMC AVG_QTY); 0 = not set. */
+  pack_qty?: Decimal
+  /** Boxes on the line (CMC T_CASE). */
+  packets?: number
+  /** Box breakdown as typed; empty = worked out from qty and pieces per box. */
+  box_breakdown?: string
+  /** The breakdown printed on the bill (typed, else CMC's rule), from the server. */
+  breakdown?: string
   hsn_code?: string
   uqc?: string
   discount_amount?: Decimal
@@ -388,6 +544,8 @@ interface TaxDocument {
   einvoice: EInvoiceBrief | null
   /** Whether this bill needs an IRN and why, and what the portal will check. */
   irn_info?: IrnInfo | null
+  /** Whether goods worth over Rs 50,000 move with this bill (job work: parts + bill). */
+  ewb_need?: { needed: boolean; goods_value: string; why: string } | null
   /** Live e-way bill numbers: the one made with the IRN and any made without it. */
   stage?: { ewb?: 'done' | 'waiting' | 'none'; irn: 'done' | 'waiting' | 'none' } | null
   ewb_numbers?: { no: string; id: number | null; date: string | null; valid_until: string | null; vehicle_no: string
@@ -423,6 +581,13 @@ export interface SalesInvoice extends TaxDocument {
   lr_date: string | null
   removal_at: string | null
   packages: number
+  /** Packages typed by hand rather than added up from the lines' boxes. */
+  packages_manual?: boolean
+  packing_note?: string
+  /** Documents through (CMC DOCU_T), carried from the last bill on a new one. */
+  doc_through?: string
+  /** Orders past their validity date (a warning; CMC bills anyway). */
+  order_warnings?: string[]
   gross_weight_kg: Decimal
   due_date: string | null
   emailed_at: string | null
@@ -436,6 +601,14 @@ export interface SalesInvoice extends TaxDocument {
   job_work_short: { line_no: number; item_code: string; missing_qty: Decimal }[]
   /** The place of supply the rules would choose; differs from place_of_supply when one was picked by hand. */
   place_of_supply_auto?: number | null
+  /** An e-way bill made on the portal by hand (CMC ST38_NO): printed when the app made none. */
+  manual_ewb_no?: string
+  manual_ewb_date?: string | null
+  /** Sale type as typed ('' = worked out), and the one the print shows (CMC S_TYPE). */
+  sale_type?: '' | 'TAX' | 'JOB' | 'SERVICE'
+  sale_type_shown?: 'TAX' | 'JOB' | 'SERVICE'
+  /** Credit days as billed: due date minus bill date. */
+  credit_days?: number | null
 }
 
 /** One challan line returned on a job work invoice ("Job work only" annexure). */
@@ -485,9 +658,22 @@ export interface SalesNote extends TaxDocument {
   note_type_display: string
   against_invoice: number | null
   against_invoice_number: string
-  reason: 'RATE' | 'REJ' | 'SHORT' | 'OTHER'
+  reason: 'RATE' | 'REJ' | 'WRONG' | 'SHORT' | 'OTHER'
   reason_display: string
+  /** GST return reason code (01 sales return ... 07 others); empty = the usual one for the reason. */
+  gst_reason: '' | '01' | '02' | '03' | '04' | '05' | '06' | '07'
+  gst_reason_display?: string
+  /** The customer's own debit note this note answers (CMC DNCN_NO / DNCN_DT). */
+  customer_ref_no: string
+  customer_ref_date: string | null
   location: number | null
+  /** How returned goods came back (CMC BILLMAS_DC VEH_NO, D_NAME, TRANSPORT, T_CASE, PACKING). */
+  vehicle_no?: string
+  driver_name?: string
+  transporter_name?: string
+  packages?: number
+  packing_note?: string
+  doc_through?: string
 }
 
 export interface OrderLine {
@@ -500,9 +686,33 @@ export interface OrderLine {
   rate: Decimal
   discount_pct: Decimal
   delivery_date: string | null
+  customer_po_line?: string
   pack_qty: Decimal
   remarks: string
   invoiced_qty?: Decimal
+  /** Short-closed (CMC PORDER.E_YN): no longer billed or packed. */
+  closed?: boolean
+  closed_at?: string | null
+  closed_by_name?: string
+  close_reason?: string
+}
+
+export interface OrderRevisionChange {
+  line: number | null
+  item_code: string
+  field: string
+  old: string | null
+  new: string | null
+}
+
+export interface OrderRevision {
+  id: number
+  revision_no: number
+  revision_date: string
+  reason: string
+  changes: OrderRevisionChange[]
+  changed_by_name: string
+  changed_at: string
 }
 
 export interface CustomerOrder {
@@ -514,11 +724,23 @@ export interface CustomerOrder {
   party_name: string
   ship_to: number | null
   customer_po_no: string
+  is_job_work?: boolean
   customer_po_date: string | null
   status: 'O' | 'C' | 'X'
   status_display: string
   remarks: string
+  /** Amendments (CMC REV_NO / REV_DT): 0 = never amended. */
+  revision_no?: number
+  revision_date?: string | null
+  valid_from?: string | null
+  valid_upto?: string | null
+  /** Past its valid-until date today. */
+  expired?: boolean
+  revisions?: OrderRevision[]
   lines: OrderLine[]
+  /** Authorisation (CMC S5018): P = waiting, A = authorised. */
+  approval_status?: 'P' | 'A'
+  authorised_at?: string | null
 }
 
 export interface PendingOrderLine {
@@ -537,6 +759,13 @@ export interface PendingOrderLine {
   discount_pct: Decimal
   /** Open order (qty 0): no quantity limit, so balance_qty means nothing. */
   open_ended: boolean
+  /** Pieces per box for the order line (else the item's standard pack). */
+  pack_qty?: Decimal
+  valid_upto?: string | null
+  /** The order's validity has ended (billing still allowed, as in CMC). */
+  expired?: boolean
+  /** Set when the row is a purchase-order line (purchase gate entries), not a customer order line. */
+  po_line?: number
 }
 
 export interface Preview {
@@ -597,9 +826,31 @@ export interface AuditEntry {
   object_repr: string
   changes: Record<string, unknown>
   ip_address: string | null
+  /** Documents only: the revision (full copy of header and lines) this action left. */
+  revision: number | null
+}
+
+export interface FieldChange { field: string; old: unknown; new: unknown }
+export interface LineChange { change: 'changed' | 'added' | 'removed'; line?: number; fields: FieldChange[] }
+export interface DocumentRevision {
+  revision: number
+  /** First copy of a document made before history was kept */
+  baseline: boolean
+  doc_no: string
+  doc_date: string | null
+  action: string
+  at: string | null
+  user_name: string
+  header: { field: string; value: unknown }[]
+  lines: Record<string, Record<string, unknown>[]>
+  header_changes?: FieldChange[]
+  line_changes?: Record<string, LineChange[]>
 }
 
 export interface GateEntryLine {
+  /** The item's own store and rack, for a receipt to start from (read only) */
+  store_location?: number | null
+  store_rack?: string
   id?: number
   line_no?: number
   item: number
@@ -609,8 +860,13 @@ export interface GateEntryLine {
   order_line: number | null
   order_number?: string
   order_date?: string | null
+  po_line?: number | null
   description?: string
   challan_qty: Decimal
+  rate?: Decimal
+  assessable_rate?: Decimal
+  alt_qty?: Decimal
+  alt_uom?: number | null
   remarks?: string
   received_qty?: Decimal
 }
@@ -642,6 +898,16 @@ export interface GateEntry {
   contact_no: string
   eway_bill_no: string
   eway_bill_date: string | null
+  no_eway_bill: boolean
+  no_eway_bill_reason: string
+  consignee: number | null
+  lr_date: string | null
+  driver_licence_no: string
+  vehicle_insurance_no: string
+  is_service: boolean
+  original_invoice: number | null
+  original_invoice_no: string
+  original_invoice_date: string | null
   pdir_received: boolean
   packets: number
   package_type: string
@@ -651,6 +917,7 @@ export interface GateEntry {
   cancel_reason: string
   total_challan_qty: Decimal
   has_bill_copy: boolean
+  has_legacy_bill_copy?: boolean
   receipt: { id: number; number: string; status: 'D' | 'A' | 'X' } | null
   lines: GateEntryLine[]
 }
@@ -667,10 +934,26 @@ export interface ReceiptLine {
   received_qty: Decimal
   rejected_qty: Decimal
   rate: Decimal
+  accepted_qty?: Decimal
   value?: Decimal
+  /** N normal, R rework (legacy P_TYPE) */
+  receive_type: 'N' | 'R'
+  receive_type_display?: string
+  /** Set by the server from the item: OK, or P awaiting inspection */
+  inspection?: 'OK' | 'P'
+  inspection_display?: string
   location: number | null
   location_code?: string
   rack: string
+}
+
+export interface Rack {
+  id: number
+  location: number
+  location_code: string
+  code: string
+  name: string
+  is_active: boolean
 }
 
 export interface JobWorkReceipt {
@@ -697,6 +980,8 @@ export interface JobWorkReceipt {
   transporter: string
   vehicle_no: string
   job_work: string
+  /** N normal, C capital job work (legacy JW_TYPE); blank = not said */
+  job_work_type: '' | 'N' | 'C'
   remarks: string
   status: 'D' | 'A' | 'X'
   status_display: string
@@ -727,6 +1012,22 @@ export interface PendingChallanRow {
   rejected_qty: Decimal
   balance_qty: Decimal
   age_days: number
+}
+
+/** Pending challans added up for one party and item (?group=item). */
+export interface PendingChallanTotal {
+  party: number
+  party_code: string
+  party_name: string
+  item: number
+  item_code: string
+  item_name: string
+  challans: number
+  received_qty: Decimal
+  dispatched_qty: Decimal
+  rejected_qty: Decimal
+  balance_qty: Decimal
+  oldest_age_days: number
 }
 
 /* ------------------------------------------------------------------ purchase */
@@ -764,6 +1065,10 @@ export interface PurchaseOrderLine extends TaxAmounts {
   received_qty?: Decimal
   indent_line?: number | null
   indent_number?: string
+  /** Closed short on its own (legacy PODATA.E_YN); nothing more is received on it. */
+  is_closed?: boolean
+  closed_at?: string | null
+  close_reason?: string
 }
 
 export type PoStatus = 'D' | 'A' | 'C' | 'X'
@@ -788,6 +1093,8 @@ export interface PurchaseOrder {
   valid_upto: string | null
   shipping_at: string
   payment_terms: string
+  /** Days of credit (legacy POMAS.CR_DAYS); new orders start with the supplier's. */
+  credit_days?: number | null
   terms: string
   special_instructions: string
   remarks: string
@@ -831,15 +1138,25 @@ export interface MaterialReceiptLine {
   po_number?: string
   po_date?: string | null
   po_qty?: Decimal | null
+  /** 'F' = free of cost: valued at the assessable rate */
+  po_line_type?: string
+  /** Returnable receipt: the returnable issue line the goods come back against */
+  returnable_issue_line?: number | null
+  issue_number?: string
+  issue_date?: string | null
+  issue_qty?: Decimal | null
   item: number
   item_code?: string
   item_name?: string
   uom?: string
+  challan_qty?: Decimal | null
   received_qty: Decimal
   rejected_qty: Decimal
   accepted_qty?: Decimal
   billed_qty?: Decimal
   rate: Decimal
+  /** Value per unit of free-supply material (rate 0), for stock value */
+  assessable_rate?: Decimal
   value?: Decimal
   location: number | null
   location_code?: string
@@ -856,6 +1173,9 @@ export interface MaterialReceipt {
   party: number
   party_code: string
   party_name: string
+  /** N = normal purchase, R = goods back from a returnable issue */
+  receipt_type: 'N' | 'R'
+  receipt_type_display?: string
   gate_entry: number | null
   gate_entry_number: string
   challan_no: string
@@ -909,10 +1229,30 @@ export interface PurchaseBillLine extends TaxAmounts {
   item: number | null
   item_code?: string
   item_name?: string
+  gstr2_ref?: string
   description: string
   qty: Decimal
   rate: Decimal
   discount_pct: Decimal
+  /** Ledger debited (service / expense lines); null = the bill's purchase ledger */
+  account?: number | null
+  account_name?: string
+  /** GST % typed on a service / expense line; null = the item's HSN rate */
+  typed_gst_rate?: Decimal | null
+}
+
+export type PurchaseBillType = 'M' | 'S' | 'E'
+
+export interface TdsSection {
+  id: number
+  code: string
+  name: string
+  rate_company: Decimal
+  rate_other: Decimal
+  threshold: Decimal
+  ledger: number
+  ledger_name: string
+  is_active: boolean
 }
 
 export interface PurchaseBill {
@@ -936,6 +1276,13 @@ export interface PurchaseBill {
   vehicle_no: string
   eway_bill_no: string
   itc_eligible: boolean
+  bill_type?: PurchaseBillType
+  bill_type_display?: string
+  non_gst?: boolean
+  purchase_account?: number | null
+  purchase_account_name?: string
+  tds_section?: number | null
+  tds_section_code?: string
   packing_forwarding: Decimal
   freight: Decimal
   insurance: Decimal
@@ -950,6 +1297,10 @@ export interface PurchaseBill {
   net_payable: Decimal
   rate_difference_ok: boolean
   rate_differences: { line_no: number; item_code: string; bill_rate: Decimal; po_rate: Decimal }[]
+  /** Billing more than was received on a receipt line, passed by someone with the right, with a reason */
+  over_receipt_ok: boolean
+  over_receipt_reason: string
+  over_receipt: { line_no: number; item_code: string; receipt: string; balance: Decimal; billed: Decimal; excess: Decimal }[]
   due_date: string | null
   remarks: string
   taxable_value: Decimal
@@ -1168,6 +1519,10 @@ export interface LedgerAccount {
   system_key: string
   opening_balance: string
   is_active: boolean
+  /** Kept bill by bill (legacy ACMAS.DREF_YN = 0): in outstanding / ageing, bills asked on vouchers. */
+  billwise?: boolean
+  depreciable?: boolean
+  depreciation_rate?: string
 }
 
 export interface Book {
@@ -1201,6 +1556,9 @@ export interface AccountVoucherLine {
   bill_side: '' | 'R' | 'P'
   allocations: Allocation[]
   on_account_amount?: string | null
+  /** Paid / received for another unit of the group; null = this unit */
+  for_company?: number | null
+  for_company_code?: string
 }
 
 export interface AccountVoucher {
@@ -1231,6 +1589,10 @@ export interface AccountVoucher {
   cancel_reason: string
   lines: AccountVoucherLine[]
   created_at: string
+  mirror_of?: number | null
+  mirror_of_number?: string
+  mirror_of_unit?: string
+  mirrors?: { id: number; unit: string; number: string; status: 'D' | 'P' | 'X' }[]
 }
 
 export interface OpenBill {
@@ -1246,7 +1608,7 @@ export interface OpenBill {
 }
 
 export interface PartyBills {
-  party: { id: number; name: string; party_type: 'C' | 'S' | 'B' } | null
+  party: { id: number; name: string; party_type: 'C' | 'S' | 'B'; billwise?: boolean } | null
   bills: OpenBill[]
 }
 

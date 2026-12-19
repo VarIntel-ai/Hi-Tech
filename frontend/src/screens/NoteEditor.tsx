@@ -1,37 +1,65 @@
 import { ShareMenu } from '../components/ShareMenu'
+import { DocThroughField } from '../components/DocThrough'
 import {
-  RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileCopyLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
-  RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiUser3Line,
+  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileCopyLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
+  RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Page } from '../api/client'
 import type { DocLine, Location, NumberSeries, Party, SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
 import { blankLine, LinesGrid } from '../components/LinesGrid'
 import { Lookup } from '../components/Lookup'
-import { Button, ButtonLink, Card, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, TextInput } from '../components/ui'
-import { dateTime, date as fmtDate, money, today } from '../format'
+import { Button, ButtonLink, Card, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th } from '../components/ui'
+import { dateTime, date as fmtDate, money, qty as fmtQty, today } from '../format'
 import { Totals } from './InvoiceEditor'
+import { SeriesSelect, useDocSeries } from '../series'
 
 type Form = Omit<Partial<SalesNote>, 'lines'> & { lines: DocLine[] }
 
 const REASONS = [
   { value: 'RATE', label: 'Rate difference' },
   { value: 'REJ', label: 'Rejection / return (goods come back into stock)' },
+  { value: 'WRONG', label: 'Wrong bill / correction (job work parts go back on the challans)' },
   { value: 'SHORT', label: 'Short supply' },
   { value: 'OTHER', label: 'Other' },
 ]
 
+/** The reason the GST return asks for; left empty, the usual one for the note's reason is used. */
+const GST_REASONS = [
+  { value: '', label: 'Usual for the reason' },
+  { value: '01', label: '01 Sales return' },
+  { value: '02', label: '02 Post sale discount' },
+  { value: '03', label: '03 Deficiency in service' },
+  { value: '04', label: '04 Correction in invoice' },
+  { value: '05', label: '05 Change in place of supply' },
+  { value: '06', label: '06 Finalization of provisional assessment' },
+  { value: '07', label: '07 Others' },
+]
+
+/** Reasons where the quantity is what is credited back, so a line takes the bill line's rate. */
+const QTY_REASONS = ['REJ', 'WRONG', 'SHORT']
+
 /** Debit and credit notes against sales (legacy S7055 DC_GST). */
+/** A new credit note and a new debit note (?type=DN) are separate editors, so switching between the two shortcuts while one
+ *  is open starts the right kind of note instead of keeping the first one's form. */
 export function NoteEditor() {
+  const { id } = useParams()
+  const [params] = useSearchParams()
+  return <NoteForm key={`${id}:${id === 'new' ? (params.get('type') ?? '') : ''}`} />
+}
+
+function NoteForm() {
   const { id } = useParams()
   const isNew = id === 'new'
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { can } = useSession()
-  const [form, setForm] = useState<Form>({ note_type: 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null })
+  const { can, company } = useSession()
+  // A new note opens as a debit note when asked for one (?type=DN, as the home page's shortcut does); otherwise as a credit note.
+  const [params] = useSearchParams()
+  const [form, setForm] = useState<Form>({ note_type: isNew && params.get('type') === 'DN' ? 'DN' : 'CN', reason: 'RATE', date: today(), lines: [blankLine()], remarks: '', against_invoice: null, location: null, gst_reason: '', customer_ref_no: '', customer_ref_date: null, vehicle_no: '', driver_name: '', transporter_name: '', packages: 0, packing_note: '', doc_through: '' })
   const [cancelling, setCancelling] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -58,34 +86,35 @@ export function NoteEditor() {
   })
   const sellerGstin = (form.against_invoice ? againstInvoice.data?.seller_gstin : undefined)
     ?? locations.data?.results.find((l) => l.id === form.location)?.seller_gstin ?? ''
-  const seriesList = useMemo(
+  const gstinSeries = useMemo(
     () => (series.data ?? []).filter((s) => !s.gstin || !sellerGstin || s.gstin === sellerGstin),
     [series.data, sellerGstin],
   )
-  useEffect(() => {
-    if (status === 'D' && seriesList.length && !seriesList.some((s) => s.id === form.series)) {
-      setForm((f) => ({ ...f, series: seriesList.find((s) => s.is_default)?.id ?? seriesList[0]?.id }))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seriesList, form.series])
+  const seriesList = useDocSeries(gstinSeries, form.date, form.series, status === 'D', (id) => setForm((f) => ({ ...f, series: id })))
 
   const editable = status === 'D' && (isNew ? can('sales.add_salesnote') : can('sales.change_salesnote'))
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
-  // A full return or a rate correction usually covers the bill's own items: copy them in to edit, not retype.
-  const copyBillLines = () => {
-    const bill = againstInvoice.data
-    if (!bill) return
-    set({
-      lines: bill.lines.filter((l) => l.item).map((l) => ({
-        ...blankLine(), item: l.item, item_code: l.item_code, description: l.description, qty: l.qty,
-        rate: form.reason === 'RATE' ? '0' : l.rate, discount_pct: l.discount_pct || '0',
-      })),
-    })
-  }
+  const billLines = againstInvoice.data?.lines ?? []
+  const setLine = (i: number, patch: Partial<DocLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
+  // A bill line as a note line: same item, the billed quantity, and the bill's rate (zero for a rate difference).
+  const fromBillLine = (b: DocLine): DocLine => ({
+    ...blankLine(), item: b.item, item_code: b.item_code, description: b.description, qty: b.qty,
+    rate: QTY_REASONS.includes(form.reason ?? '') ? b.rate : '0', discount_pct: b.discount_pct, hsn_code: b.hsn_code, uqc: b.uqc,
+    against_line: b.id ?? null,
+  })
+  // Add a bill line to the note.
+  const addBillLine = (b: DocLine) => set({ lines: [...form.lines.filter((l) => l.item), fromBillLine(b)] })
+  // A full return or a rate correction usually covers all the bill's items: copy them in to edit, not retype.
+  const copyBillLines = () => set({ lines: billLines.filter((l) => l.item).map(fromBillLine) })
 
   const payload = () => ({
     ...form,
-    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct }) => ({ item, description, qty, rate, discount_pct: discount_pct || '0' })),
+    customer_ref_date: form.customer_ref_date || null,
+    packages: form.packages || 0,
+    lines: form.lines.filter((l) => l.item).map(({ item, description, qty, rate, discount_pct, against_line, pack_qty, packets, box_breakdown }) => ({
+      item, description, qty, rate, discount_pct: discount_pct || '0', against_line: against_line ?? null,
+      pack_qty: pack_qty || '0', packets: packets || 0, box_breakdown: box_breakdown ?? '',
+    })),
   })
   const save = useMutation({
     mutationFn: () =>
@@ -147,13 +176,19 @@ export function NoteEditor() {
                 <Lookup<SalesInvoice> endpoint="/sales/invoices/" value={form.against_invoice ?? null} disabled={!form.party}
                   params={{ party: form.party, status: 'P' }}
                   display={(i) => `${i.number} · ${fmtDate(i.date)} · ₹${money(i.grand_total)}`}
-                  onChange={(iid) => set({ against_invoice: iid })} aria-label="Against invoice" />
+                  onChange={(iid) => set({ against_invoice: iid, lines: form.lines.map((l) => ({ ...l, against_line: null })) })} aria-label="Against invoice" />
+              </Field>
+              <Field label="Customer's debit note no." hint="The number on the customer's own debit note">
+                <TextInput value={form.customer_ref_no ?? ''} onChange={(v) => set({ customer_ref_no: v })} maxLength={30} />
+              </Field>
+              <Field label="Debit note date">
+                <TextInput type="date" value={form.customer_ref_date ?? ''} onChange={(v) => set({ customer_ref_date: v || null })} />
               </Field>
               {editable && form.against_invoice && (
                 <div className="col-span-full flex flex-wrap items-center gap-2">
                   <Button icon={RiFileCopyLine} onClick={copyBillLines} disabled={!againstInvoice.data}>Copy the bill's items</Button>
                   <span className="text-paragraph-xs text-text-sub-600">
-                    {form.reason === 'RATE' ? 'Quantities come over; enter the rate difference on each line.' : 'Items, quantities and rates come over; change what differs.'}
+                    {QTY_REASONS.includes(form.reason ?? '') ? 'Items, quantities and rates come over; change what differs.' : 'Quantities come over; enter the rate difference on each line.'}
                   </span>
                 </div>
               )}
@@ -167,12 +202,12 @@ export function NoteEditor() {
                   options={[{ value: 'CN', label: 'Credit note (reduces what the customer owes)' }, { value: 'DN', label: 'Debit note (increases it)' }]} />
               </Field>
               <Field label="Series" error={fieldError(err, 'series')}>
-                <Select value={form.series ?? ''} onChange={(v) => set({ series: Number(v) })}
-                  options={seriesList.map((s) => ({ value: s.id, label: !form.number ? `${s.code} — next ${s.preview}` : s.code }))} />
+                <SeriesSelect list={seriesList} value={form.series} disabled={status !== 'D'} onChange={(id) => set({ series: id })} />
               </Field>
               <Field label="Number"><TextInput readOnly value={form.number || '(on posting)'} /></Field>
               <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
               <Field label="Reason"><Select value={form.reason ?? 'RATE'} options={REASONS} onChange={(v) => set({ reason: v as SalesNote['reason'] })} /></Field>
+              <Field label="GST reason"><Select value={form.gst_reason ?? ''} options={GST_REASONS} onChange={(v) => set({ gst_reason: v as SalesNote['gst_reason'] })} /></Field>
               {form.reason === 'REJ' && form.note_type === 'CN' && (
                 <Field label="Receive goods into" error={fieldError(err, 'location')} wide>
                   <Select value={form.location ?? ''} placeholder="Select location" onChange={(v) => set({ location: v ? Number(v) : null })}
@@ -181,12 +216,77 @@ export function NoteEditor() {
               )}
             </FormGrid>
           </Card>
+          <Card title="Transport" icon={RiTruckLine} description="How returned goods came back: printed on the note">
+            <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
+              <Field label="Vehicle no." error={fieldError(err, 'vehicle_no')}>
+                <TextInput value={form.vehicle_no ?? ''} maxLength={15} onChange={(v) => set({ vehicle_no: v.toUpperCase().replace(/\s/g, '') })} />
+              </Field>
+              <Field label="Driver" error={fieldError(err, 'driver_name')}>
+                <TextInput value={form.driver_name ?? ''} maxLength={60} onChange={(v) => set({ driver_name: v })} />
+              </Field>
+              <Field label="Transporter" error={fieldError(err, 'transporter_name')} wide>
+                <TextInput value={form.transporter_name ?? ''} maxLength={100} onChange={(v) => set({ transporter_name: v })} />
+              </Field>
+              <Field label="Packages" error={fieldError(err, 'packages')} hint="Boxes or packages that came back">
+                <TextInput type="number" min={0} value={String(form.packages ?? 0)} onChange={(v) => set({ packages: Math.max(0, Math.floor(Number(v) || 0)) })} />
+              </Field>
+              <Field label="Packing" error={fieldError(err, 'packing_note')} hint="As printed, e.g. 1 TROLLY">
+                <TextInput value={form.packing_note ?? ''} maxLength={40} onChange={(v) => set({ packing_note: v })} />
+              </Field>
+              <DocThroughField base="/sales/notes" isNew={isNew} kind="note" value={form.doc_through} error={fieldError(err, 'doc_through')}
+                onChange={(v) => set({ doc_through: v })} />
+            </FormGrid>
+          </Card>
         </fieldset>
 
         <Card title="Items" icon={RiShoppingCart2Line} description="For a rate difference, enter the quantity and the difference in rate per unit." bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
-          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines} />
+          <LinesGrid lines={form.lines} onChange={(lines) => set({ lines })} readOnly={!editable} computed={editable ? undefined : note.data?.lines}
+            party={form.party} date={form.date} showCustomerCode showBoxes />
         </Card>
+
+        {Boolean(form.against_invoice) && (
+          <Card title="Bill lines corrected" icon={RiFileTextLine} bodyClassName="p-3"
+            description={`Which line of the invoice each note line corrects. A wrong-bill${company?.rejection_note_reopens_challans === false ? '' : ' or rejection'} note on a job work bill puts the parts back on the challans that bill line took them from.`}>
+            <Table dense>
+              <thead><tr><Th>Note line</Th><Th>Item</Th><Th align="right">Qty</Th><Th>Against bill line</Th></tr></thead>
+              <tbody>
+                {form.lines.filter((l) => l.item).length === 0 && <tr><Td colSpan={4} className="py-4 text-center text-text-soft-400">No lines yet. Add them from the bill below.</Td></tr>}
+                {form.lines.map((l, i) => l.item ? (
+                  <tr key={l._k ?? l.id ?? i}>
+                    <Td>{i + 1}</Td>
+                    <Td>{l.item_code}</Td>
+                    <Td align="right">{fmtQty(l.qty)}</Td>
+                    <Td>{editable
+                      ? <Select aria-label={`Bill line for note line ${i + 1}`} value={l.against_line ? String(l.against_line) : ''} placeholder="Not linked"
+                          onChange={(v) => setLine(i, { against_line: v ? Number(v) : null })}
+                          options={billLines.filter((b) => b.item === l.item).map((b) => ({ value: String(b.id), label: `Line ${b.line_no} · ${fmtQty(b.qty)} @ ₹${money(b.rate)}` }))} />
+                      : (l.against_line_no ? `Line ${l.against_line_no}` : '—')}</Td>
+                  </tr>
+                ) : null)}
+              </tbody>
+            </Table>
+            {editable && billLines.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-2 px-2 text-label-sm text-text-strong-950">Invoice {againstInvoice.data?.number} lines</p>
+                <Table dense>
+                  <thead><tr><Th>Line</Th><Th>Item</Th><Th align="right">Billed</Th><Th align="right">Rate</Th><Th /></tr></thead>
+                  <tbody>
+                    {billLines.map((b) => (
+                      <tr key={b.id}>
+                        <Td>{b.line_no}</Td>
+                        <Td><span className="font-medium">{b.item_code}</span><span className="block text-paragraph-xs text-text-sub-600">{b.description}</span></Td>
+                        <Td align="right">{fmtQty(b.qty)}</Td>
+                        <Td align="right">{money(b.rate)}</Td>
+                        <Td align="right"><Button icon={RiAddLine} onClick={() => addBillLine(b)}>Add to note</Button></Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
+            )}
+          </Card>
+        )}
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
           <div className="flex min-w-0 flex-col gap-6">

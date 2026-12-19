@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import OpenItem
 from apps.core.models import Company, CompanyMembership, NumberSeries
 from apps.inventory.models import stock_on_hand
-from apps.masters.models import Item, Location, Party
+from apps.masters.models import Department, Item, Location, Party
 from apps.production.models import Reason
 from apps.purchase.models import Indent
 
@@ -61,9 +61,10 @@ class BuyingTests(TestCase):
             {"id": l["id"], "item": l["item"], "qty": l["qty"], "rate": rate, "indent_line": l["indent_line"]}]}, format="json"))
 
     def test_indent_to_order(self):
-        body = {"series": self.series["IN"].pk, "date": "2026-10-01", "department": "Plating", "requested_by_name": "Line in-charge",
+        plating = Department.objects.create(company=self.company, code="PLT", name="Plating")
+        body = {"series": self.series["IN"].pk, "date": "2026-10-01", "department": plating.pk, "requested_by_name": "Line in-charge",
                 "required_by": "2026-10-10", "lines": [{"item": self.caustic.pk, "qty": "50", "purpose": "Degreasing tank"}]}
-        self.assertEqual(self.client.post("/api/purchase/indents/", {**body, "department": ""}, format="json").status_code, 400)
+        self.assertEqual(self.client.post("/api/purchase/indents/", {**body, "department": None}, format="json").status_code, 400)
         dup = {**body, "lines": body["lines"] * 2}
         self.assertEqual(self.client.post("/api/purchase/indents/", dup, format="json").status_code, 400)
         indent = self._ok(self.client.post("/api/purchase/indents/", body, format="json"), 201)
@@ -113,7 +114,8 @@ class BuyingTests(TestCase):
         client = APIClient()
         client.force_authenticate(user)
         client.credentials(HTTP_X_COMPANY=str(self.company.pk))
-        res = client.post("/api/purchase/indents/", {"series": self.series["IN"].pk, "date": "2026-10-01", "department": "Stores",
+        res = client.post("/api/purchase/indents/", {"series": self.series["IN"].pk, "date": "2026-10-01",
+                                                     "department": Department.objects.get_or_create(company=self.company, code="ST01", defaults={"name": "Stores"})[0].pk,
                                                      "lines": [{"item": self.caustic.pk, "qty": "5"}]}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(client.post(f"/api/purchase/indents/{res.data['id']}/approve/").status_code, 403)

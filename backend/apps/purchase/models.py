@@ -25,11 +25,12 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgStamped
 
 ZERO = Decimal(0)
 
 
-class Amounts(models.Model):
+class Amounts(OrgStamped):
     """GST totals shared by orders and bills."""
 
     taxable_value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
@@ -47,7 +48,7 @@ class Amounts(models.Model):
         return self.cgst_amount + self.sgst_amount + self.igst_amount + self.cess_amount
 
 
-class LineAmounts(models.Model):
+class LineAmounts(OrgStamped):
     hsn_code = models.CharField(max_length=8, blank=True)
     uqc = models.CharField(max_length=3, blank=True)
     qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
@@ -102,6 +103,8 @@ class PurchaseOrder(Amounts):
     valid_upto = models.DateField(null=True, blank=True)
     shipping_at = models.CharField(max_length=300, blank=True, help_text="Delivery address, if not our own")
     payment_terms = models.CharField(max_length=200, blank=True)
+    # Legacy POMAS.CR_DAYS: days of credit the supplier gives on this order (new orders start with the party's).
+    credit_days = models.PositiveIntegerField(null=True, blank=True, help_text="Days of credit; empty = the supplier's credit days")
     terms = models.TextField(blank=True, help_text="Terms and conditions printed on the order")
     special_instructions = models.TextField(blank=True)
     remarks = models.CharField(max_length=300, blank=True)
@@ -147,12 +150,21 @@ class PurchaseOrderLine(LineAmounts):
     eta = models.DateField(null=True, blank=True, help_text="Expected arrival")
     ship_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
+    # Legacy PODATA.E_YN: one line closed short while the rest of the order stays open. Nothing more is received on it.
+    is_closed = models.BooleanField(default=False)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    close_reason = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ["line_no"]
 
     def __str__(self):
         return f"{self.order.number}/{self.line_no}"
+
+    @property
+    def is_open_ended(self):
+        """Open order line (legacy PODATA.O_QTY 0): no quantity limit, received against until the order is closed."""
+        return self.qty == 0
 
     def received_qty(self, exclude_receipt=None):
         """Accepted quantity on receipts that are not cancelled (drafts count, to stop over-receiving)."""
@@ -168,11 +180,16 @@ class PurchaseOrderLine(LineAmounts):
 # ---------------------------------------------------------------- material receipt
 
 
-class MaterialReceipt(models.Model):
+class MaterialReceipt(OrgStamped):
     class Status(models.TextChoices):
         DRAFT = "D", "Awaiting authorisation"
         AUTHORISED = "A", "Authorised"
         CANCELLED = "X", "Cancelled"
+
+    class ReceiptType(models.TextChoices):
+        # Legacy CMMAS.R_TYPE: N = goods bought, R = our goods coming back on a returnable issue (series JA).
+        NORMAL = "N", "Normal (purchase)"
+        RETURNABLE = "R", "Returnable (back from a returnable issue)"
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
@@ -180,6 +197,7 @@ class MaterialReceipt(models.Model):
     number = models.CharField(max_length=16)
     date = models.DateField()
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT, related_name="material_receipts")
+    receipt_type = models.CharField(max_length=1, choices=ReceiptType.choices, default=ReceiptType.NORMAL)
     gate_entry = models.ForeignKey(
         "gate.GateEntry", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_receipts"
     )
@@ -211,7 +229,7 @@ class MaterialReceipt(models.Model):
         return f"MRN {self.number}"
 
 
-class MaterialReceiptLine(models.Model):
+class MaterialReceiptLine(OrgStamped):
     receipt = models.ForeignKey(MaterialReceipt, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     po_line = models.ForeignKey(
@@ -221,6 +239,13 @@ class MaterialReceiptLine(models.Model):
     received_qty = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
     rejected_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0, validators=[MinValueValidator(0)])
     rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, help_text="Net rate per unit (from the order)")
+    # Legacy CMDATA.LD_RATE / ASS_RATE: what a free-supply line (rate 0) is worth, so its stock is not valued at 0.
+    assessable_rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)],
+                                          help_text="Value per unit of free-supply material (rate 0); used for stock value")
+    # Legacy CMDATA.MIID: on a returnable receipt, the returnable issue line these goods come back against.
+    returnable_issue_line = models.ForeignKey(
+        "inventory.ReturnableIssueLine", null=True, blank=True, on_delete=models.PROTECT, related_name="receipt_lines",
+    )
     location = models.ForeignKey("masters.Location", on_delete=models.PROTECT)
     rack = models.CharField(max_length=20, blank=True)
     remarks = models.CharField(max_length=200, blank=True)
@@ -235,6 +260,15 @@ class MaterialReceiptLine(models.Model):
     @property
     def accepted_qty(self):
         return self.received_qty - self.rejected_qty
+
+    @property
+    def stock_rate(self):
+        """Rate the stock is valued at: the bought rate, else (free supply) the assessable rate (CMC GROSS_AMT)."""
+        return self.rate if self.rate else self.assessable_rate
+
+    @property
+    def value(self):
+        return (self.accepted_qty * self.stock_rate).quantize(Decimal("0.01"))
 
     def inspected(self):
         """(accepted, rejected) on incoming inspections that are not cancelled."""
@@ -276,7 +310,16 @@ class BillStatus(models.TextChoices):
 
 
 class PurchaseBill(Amounts):
-    """Supplier's invoice, passed against material receipts (legacy Purchase Bill Entry (GST))."""
+    """Supplier's invoice, passed against material receipts (legacy Purchase Bill Entry (GST)).
+
+    Legacy MBMAS.MB_TYPE: M = material bill against receipts, R = service / expense bill (72% of High Tech's bills).
+    Service and expense bills have no receipts; each line names its ledger (MBDATA.SAC_CODE) and its own GST rate.
+    """
+
+    class BillType(models.TextChoices):
+        MATERIAL = "M", "Material (against receipts)"
+        SERVICE = "S", "Service"
+        EXPENSE = "E", "Expense / fixed asset"
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
@@ -293,6 +336,12 @@ class PurchaseBill(Amounts):
     vehicle_no = models.CharField(max_length=15, blank=True)
     eway_bill_no = models.CharField(max_length=12, blank=True)
     itc_eligible = models.BooleanField(default=True, help_text="Claim input tax credit (legacy GST MODVAT)")
+    bill_type = models.CharField(max_length=1, choices=BillType.choices, default=BillType.MATERIAL)
+    non_gst = models.BooleanField(default=False, help_text="Non-GST supply: no GST on the bill (GSTR-3B table 5, legacy IS_NONGST)")
+    purchase_account = models.ForeignKey(
+        "accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Ledger for lines that name none (legacy PAC_CODE); empty = Purchase within state / inter-state")
+    tds_section = models.ForeignKey("accounts.TdsSection", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     packing_forwarding = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     freight = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     insurance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -310,6 +359,10 @@ class PurchaseBill(Amounts):
     rate_difference_ok = models.BooleanField(
         default=False, help_text="Accept bill rates higher than the purchase order rates"
     )
+    over_receipt_ok = models.BooleanField(
+        default=False, help_text="Accept billing more than was received on a receipt line (stock stays at the receipt)"
+    )
+    over_receipt_reason = models.CharField(max_length=200, blank=True, help_text="Why the bill is for more than was received")
     due_date = models.DateField(null=True, blank=True)
     remarks = models.CharField(max_length=300, blank=True)
     voucher = models.ForeignKey("accounts.Voucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
@@ -328,7 +381,10 @@ class PurchaseBill(Amounts):
                 fields=["company", "financial_year", "number"], condition=~Q(number=""), name="uniq_purchase_bill_number"
             )
         ]
-        permissions = [("post_purchasebill", "Can post purchase bill"), ("cancel_purchasebill", "Can cancel purchase bill")]
+        permissions = [
+            ("post_purchasebill", "Can post purchase bill"), ("cancel_purchasebill", "Can cancel purchase bill"),
+            ("bill_over_receipt", "Can bill more than was received"),
+        ]
 
     def __str__(self):
         return f"Purchase bill {self.number or '(draft #%s)' % self.pk} / {self.bill_no}"
@@ -346,6 +402,12 @@ class PurchaseBillLine(LineAmounts):
     )
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     description = models.CharField(max_length=300, blank=True)
+    gstr2_ref = models.CharField("GSTR-2A/2B ref.", max_length=40, blank=True,
+                                 help_text="The supplier's invoice line in GSTR-2A/2B this line was matched with")
+    account = models.ForeignKey("accounts.LedgerAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                help_text="Expense / asset / purchase ledger debited (legacy MBDATA.SAC_CODE); empty = the bill's")
+    typed_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,
+                                         help_text="GST % typed on a service / expense line; empty = the item's HSN rate")
 
     class Meta:
         ordering = ["line_no"]
@@ -354,8 +416,14 @@ class PurchaseBillLine(LineAmounts):
 # ---------------------------------------------------------------- indent
 
 
-class Indent(models.Model):
-    """A department's request for material (purchase requisition). Purchase orders are made from approved indents."""
+class Indent(OrgStamped):
+    """A department's request for material. Purpose PURCHASE (purchase requisition): purchase orders are made from
+    approved indents. Purpose ISSUE (legacy REQMAS / REQMASRI, series RQ): material to be sent out from the store on a
+    returnable issue (sandblasting, repair); approved ones are picked into a returnable issue."""
+
+    class Purpose(models.TextChoices):
+        PURCHASE = "P", "Purchase"
+        ISSUE = "I", "Issue (returnable / repair)"
 
     class Status(models.TextChoices):
         DRAFT = "D", "Awaiting approval"
@@ -372,7 +440,10 @@ class Indent(models.Model):
     series = models.ForeignKey(NumberSeries, on_delete=models.PROTECT)
     number = models.CharField(max_length=16)
     date = models.DateField()
-    department = models.CharField(max_length=60)
+    purpose = models.CharField(max_length=1, choices=Purpose.choices, default=Purpose.PURCHASE)
+    department = models.ForeignKey("masters.Department", on_delete=models.PROTECT, related_name="indents")
+    location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                 help_text="Store the material is to be issued from (issue requisitions)")
     requested_by_name = models.CharField(max_length=100, blank=True, help_text="Person asking for the material")
     required_by = models.DateField(null=True, blank=True)
     priority = models.CharField(max_length=1, choices=Priority.choices, default=Priority.NORMAL)
@@ -395,17 +466,26 @@ class Indent(models.Model):
         return f"Indent {self.number}"
 
 
-class IndentLine(models.Model):
+class IndentLine(OrgStamped):
     indent = models.ForeignKey(Indent, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     qty = models.DecimalField(max_digits=14, decimal_places=3)
+    rate = models.DecimalField(max_digits=14, decimal_places=4, default=0, validators=[MinValueValidator(0)],
+                               help_text="Value per unit (issue requisitions, legacy REQDATARI.RATE)")
     required_by = models.DateField(null=True, blank=True)
     purpose = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ["line_no"]
         constraints = [models.CheckConstraint(condition=Q(qty__gt=0), name="indentline_qty_positive")]
+
+    def issued_qty(self, exclude_issue=None):
+        """Quantity on returnable issues that are not cancelled (drafts count, so the same need isn't issued twice)."""
+        qs = self.returnable_issue_lines.exclude(issue__status="X")
+        if exclude_issue is not None:
+            qs = qs.exclude(issue=exclude_issue)
+        return sum((l.qty for l in qs.only("qty")), ZERO)
 
     def __str__(self):
         return f"{self.indent.number}/{self.line_no}"
@@ -421,7 +501,7 @@ class IndentLine(models.Model):
 # ---------------------------------------------------------------- incoming inspection
 
 
-class IncomingInspection(models.Model):
+class IncomingInspection(OrgStamped):
     """Quality check of purchased material held in the QC store: accepted goes to its store, rejected to the rejection store."""
 
     class Status(models.TextChoices):

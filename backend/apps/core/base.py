@@ -3,9 +3,11 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
 
 from . import audit
-from .context import get_company
+from .context import get_companies, get_company
 from .limits import limit_choices
 
 
@@ -71,6 +73,17 @@ def _has_company(model):
     return any(f.name == "company" and f.concrete for f in model._meta.get_fields())
 
 
+class LastDocThroughMixin:
+    """CMC carries "Doc. Through" (DOCU_T) from the last document into the next one: GET .../last-doc-through/ gives the
+    value of the unit's latest document of this kind (blank too, once someone clears it), for a new document to start with."""
+
+    @action(detail=False, url_path="last-doc-through")
+    def last_doc_through(self, request):
+        model = self.get_queryset().model
+        last = model.objects.filter(company=self.get_company()).order_by("-id").values_list("doc_through", flat=True).first()
+        return Response({"doc_through": last or ""})
+
+
 class CompanyScopedViewSet(viewsets.ModelViewSet):
     """CRUD scoped to the X-Company company, with an audit entry for every change."""
 
@@ -78,7 +91,16 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
         return get_company(self.request)
 
     def get_queryset(self):
+        # Reading may cover every unit ticked in the header (X-Companies); changing always works in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return super().get_queryset().filter(company__in=get_companies(self.request))
         return super().get_queryset().filter(company=self.get_company())
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, self.get_queryset().model)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, self.get_queryset().model)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -102,6 +124,7 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_update(self, serializer):
         self._lock(serializer.instance)
+        audit.keep_baseline(serializer.instance)
         before = audit.snapshot(serializer.instance)
         instance = serializer.save()
         audit.record("UPDATE", instance, request=self.request, changes=audit.diff(before, audit.snapshot(instance)))
@@ -111,3 +134,25 @@ class CompanyScopedViewSet(viewsets.ModelViewSet):
         self._lock(instance)
         audit.record("DELETE", instance, request=self.request, changes=audit.snapshot(instance))
         instance.delete()
+
+
+def with_units(response, request, model):
+    """With several units ticked, each row says its unit: `_unit` (id) and `_unit_code`, so the screen can label the
+    row and open it in its own unit. With one unit nothing is added."""
+    companies = get_companies(request)
+    if len(companies) < 2 or not hasattr(response, "data"):
+        return response
+    data = response.data
+    rows = data.get("results") if isinstance(data, dict) and isinstance(data.get("results"), list) else data
+    rows = rows if isinstance(rows, list) else [rows] if isinstance(rows, dict) else []
+    ids = [r["id"] for r in rows if isinstance(r, dict) and "id" in r]
+    if not ids:
+        return response
+    codes = {c.pk: c.code for c in companies}
+    owner = dict(model.objects.filter(pk__in=ids).values_list("pk", "company_id"))
+    for r in rows:
+        unit = owner.get(r.get("id")) if isinstance(r, dict) else None
+        if unit is not None:
+            r["_unit"] = unit
+            r["_unit_code"] = codes.get(unit, "")
+    return response

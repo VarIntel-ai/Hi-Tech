@@ -12,6 +12,7 @@ from django.db import models
 from django.db.models import Q, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries, State
+from apps.core.tenancy import OrgStamped
 
 
 class DocStatus(models.TextChoices):
@@ -30,7 +31,7 @@ class InvoiceType(models.TextChoices):
     DEEMED_EXPORT = "DEXP", "Deemed export"
 
 
-class CustomerOrder(models.Model):
+class CustomerOrder(OrgStamped):
     class Status(models.TextChoices):
         OPEN = "O", "Open"
         CLOSED = "C", "Closed"
@@ -45,8 +46,24 @@ class CustomerOrder(models.Model):
     ship_to = models.ForeignKey("masters.PartyAddress", null=True, blank=True, on_delete=models.PROTECT)
     customer_po_no = models.CharField(max_length=40, blank=True)
     customer_po_date = models.DateField(null=True, blank=True)
+    is_job_work = models.BooleanField(default=False, help_text="Job work order (the customer's own material is worked on)")
     status = models.CharField(max_length=1, choices=Status.choices, default=Status.OPEN)
     remarks = models.CharField(max_length=300, blank=True)
+    # Authorisation (legacy POMAST.A_YN / AUTH_USER, screen S5018 Customer Order Authorization). Orders are authorised
+    # unless saved as waiting; the home screen lists the ones waiting.
+    approval_status = models.CharField(max_length=1, choices=[("P", "Waiting for authorisation"), ("A", "Authorised")], default="A")
+    authorised_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    authorised_at = models.DateTimeField(null=True, blank=True)
+    # Amendments (legacy POMAST.REV_NO / REV_DT): the order is changed in place and each change is kept in
+    # CustomerOrderRevision. Validity (E_FROM / VD_UPTO): billing after valid_upto warns but is not blocked.
+    revision_no = models.PositiveSmallIntegerField(default=0, help_text="0 = never amended")
+    revision_date = models.DateField(null=True, blank=True)
+    valid_from = models.DateField(null=True, blank=True, help_text="Effective from (legacy E_FROM)")
+    valid_upto = models.DateField(null=True, blank=True, help_text="Valid until (legacy VD_UPTO); usually the year end")
+    amended_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="amendments",
+        help_text="The earlier order this one replaced (legacy P_COID, for old amendments made as new orders)",
+    )
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -54,12 +71,37 @@ class CustomerOrder(models.Model):
     class Meta:
         ordering = ["-date", "-id"]
         unique_together = [("company", "financial_year", "number")]
+        permissions = [("authorise_customerorder", "Can authorise customer orders")]
 
     def __str__(self):
         return f"Order {self.number}"
 
+    def expired_on(self, when):
+        """True when the order's validity has ended before `when` (CMC warns, it does not block)."""
+        return bool(self.valid_upto and when and when > self.valid_upto)
 
-class CustomerOrderLine(models.Model):
+
+class CustomerOrderRevision(OrgStamped):
+    """One amendment of a customer order: what it looked like before, and what changed."""
+
+    order = models.ForeignKey(CustomerOrder, on_delete=models.CASCADE, related_name="revisions")
+    revision_no = models.PositiveSmallIntegerField()
+    revision_date = models.DateField()
+    reason = models.CharField(max_length=200, blank=True)
+    before = models.JSONField(default=dict, help_text="The order and its lines as they were before this amendment")
+    changes = models.JSONField(default=list, help_text="What this amendment changed, one entry per field")
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["order", "revision_no"]
+        unique_together = [("order", "revision_no")]
+
+    def __str__(self):
+        return f"{self.order.number} rev {self.revision_no}"
+
+
+class CustomerOrderLine(OrgStamped):
     """One item on a customer order. qty 0 means an open order: no quantity limit (legacy PO_QTY = 0)."""
 
     order = models.ForeignKey(CustomerOrder, on_delete=models.CASCADE, related_name="lines")
@@ -69,9 +111,19 @@ class CustomerOrderLine(models.Model):
     rate = models.DecimalField(max_digits=14, decimal_places=4)
     discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     delivery_date = models.DateField(null=True, blank=True)
+    customer_po_line = models.CharField("Customer PO line", max_length=10, blank=True, help_text="Line no. on the customer's PO")
     pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0,
                                    help_text="Quantity per packet for this customer (legacy AVG_QTY); 0 = item standard")
     remarks = models.CharField(max_length=200, blank=True)
+    # Short close of one line while the order stays open (legacy PORDER.E_YN).
+    closed = models.BooleanField(default=False, help_text="Short-closed: nothing more is billed or packed on this line")
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    close_reason = models.CharField(max_length=200, blank=True)
+    amended_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+        help_text="The line of an earlier order this one replaced (legacy PORDER.P_PORDERID)",
+    )
 
     class Meta:
         ordering = ["line_no"]
@@ -90,7 +142,7 @@ class CustomerOrderLine(models.Model):
         return self.qty == 0
 
 
-class TaxDocument(models.Model):
+class TaxDocument(OrgStamped):
     """Fields shared by invoices and debit/credit notes."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -99,6 +151,7 @@ class TaxDocument(models.Model):
     number = models.CharField(max_length=16, blank=True, help_text="Allocated when the document is posted")
     date = models.DateField()
     status = models.CharField(max_length=1, choices=DocStatus.choices, default=DocStatus.DRAFT)
+    doc_through = models.CharField(max_length=100, blank=True, help_text="Documents through, as typed (legacy DOCU_T); a new document starts with the last one's value")
     party = models.ForeignKey("masters.Party", on_delete=models.PROTECT)
     # Buyer details as printed, frozen at posting time.
     bill_name = models.CharField(max_length=200, blank=True)
@@ -136,7 +189,7 @@ class TaxDocument(models.Model):
         return self.cgst_amount + self.sgst_amount + self.igst_amount + self.cess_amount
 
 
-class TaxLine(models.Model):
+class TaxLine(OrgStamped):
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
     description = models.CharField(max_length=300, blank=True)
@@ -154,10 +207,32 @@ class TaxLine(models.Model):
     cess_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     cess_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     line_total = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    # Boxes (legacy BILLDATA.AVG_QTY, T_CASE, P_SIZE1/P_SIZE2), printed on the bill.
+    pack_qty = models.DecimalField(max_digits=12, decimal_places=3, default=0,
+                                   help_text="Pieces per box (legacy AVG_QTY); 0 = not set")
+    packets = models.PositiveIntegerField(default=0, help_text="Boxes on this line (legacy T_CASE)")
+    box_breakdown = models.CharField(
+        max_length=60, blank=True,
+        help_text="Box breakdown as typed, e.g. '30 X 42 + 29 X 1'; empty = worked out from qty and pieces per box",
+    )
 
     class Meta:
         abstract = True
         ordering = ["line_no"]
+
+    @property
+    def breakdown(self):
+        """The box breakdown printed on the bill: as typed, else CMC's rule (full boxes, then the odd box)."""
+        from .boxes import breakdown_text
+
+        return self.box_breakdown or breakdown_text(self.qty, self.pack_qty)
+
+
+class SaleType(models.TextChoices):
+    """The sale type CMC prints under the title (BILLMAS.S_TYPE)."""
+    TAX = "TAX", "Tax invoice"
+    JOB_WORK = "JOB", "Job work sale"
+    SERVICE = "SERVICE", "Service invoice"
 
 
 class SalesInvoice(TaxDocument):
@@ -190,7 +265,9 @@ class SalesInvoice(TaxDocument):
     lr_no = models.CharField(max_length=20, blank=True)
     lr_date = models.DateField(null=True, blank=True)
     removal_at = models.DateTimeField(null=True, blank=True, help_text="Date and time of removal of goods")
-    packages = models.PositiveIntegerField(default=0)
+    packages = models.PositiveIntegerField(default=0, help_text="Total boxes; the sum of the lines' boxes unless typed")
+    packages_manual = models.BooleanField(default=False, help_text="Packages typed by hand, not added up from the lines")
+    packing_note = models.CharField(max_length=40, blank=True, help_text="Packing as printed, e.g. '13 BIN' (legacy PACKING)")
     gross_weight_kg = models.DecimalField(max_digits=12, decimal_places=3, default=0)
     due_date = models.DateField(null=True, blank=True)
     emailed_at = models.DateTimeField(null=True, blank=True)
@@ -201,6 +278,13 @@ class SalesInvoice(TaxDocument):
     driver_mobile = models.CharField(max_length=10, blank=True)
     vehicle_type = models.CharField(max_length=1, default="R", choices=[("R", "Regular"), ("O", "Over dimensional cargo")])
     distance_auto = models.BooleanField(default=False, help_text="Let the portal work out the distance from the PIN codes")
+    # An e-way bill made on the portal by hand (legacy BILLMAS.ST38_NO): printed when the app made none itself.
+    manual_ewb_no = models.CharField(max_length=12, blank=True, help_text="E-way bill no. made on the portal by hand (12 digits)")
+    manual_ewb_date = models.DateField(null=True, blank=True)
+    # Our vendor code in the customer's books (CMC BILLMAS.V_CODE), kept as it was when the bill was posted.
+    vendor_code = models.CharField(max_length=30, blank=True)
+    sale_type = models.CharField(max_length=7, choices=SaleType.choices, blank=True,
+                                 help_text="Blank = worked out: job work, service when every line is a service (HSN 99..), else tax")
 
     class Meta(TaxDocument.Meta):
         constraints = [
@@ -212,6 +296,25 @@ class SalesInvoice(TaxDocument):
 
     def __str__(self):
         return f"Invoice {self.number or '(draft #%s)' % self.pk}"
+
+    def get_sale_type(self, lines=None):
+        """The sale type as typed, else job work for a job work bill, service when every line is a service (HSN
+        starting 99, as all 32 of CMC's SERVICE bills are and none of its TAX INVOICE ones), else tax invoice."""
+        if self.sale_type:
+            return self.sale_type
+        if self.job_work:
+            return SaleType.JOB_WORK
+        lines = list(self.lines.all()) if lines is None else lines
+        if lines and all((l.hsn_code or "").startswith("99") for l in lines):
+            return SaleType.SERVICE
+        return SaleType.TAX
+
+    @property
+    def credit_days(self):
+        """Credit days as billed: the due date frozen on the bill, not the party's value today."""
+        if self.due_date and self.date:
+            return (self.due_date - self.date).days
+        return None
 
     # --- e-way bill route -------------------------------------------------------------------------------------------
     def dispatch_from(self):
@@ -263,9 +366,12 @@ class SalesInvoiceLine(TaxLine):
     order_line = models.ForeignKey(
         CustomerOrderLine, null=True, blank=True, on_delete=models.PROTECT, related_name="invoice_lines"
     )
+    # Job work: the customer challans the user chose for this line, [{"receipt_line": id, "qty": "150"}]. They are
+    # knocked off first; whatever they don't cover is matched oldest challan first (allocate_job_work).
+    challan_picks = models.JSONField(default=list, blank=True)
 
 
-class JobWorkReturn(models.Model):
+class JobWorkReturn(OrgStamped):
     """Which customer challan (job work receipt line) the parts on a job work invoice line came in on.
 
     Filled oldest challan first when the invoice is saved; printed as the invoice's
@@ -282,21 +388,6 @@ class JobWorkReturn(models.Model):
         ordering = ["invoice_line__line_no", "id"]
 
 
-class JobWorkChoice(models.Model):
-    """A challan picked by hand for a job work invoice, when parts went back in a different order from arrival.
-
-    The invoice's parts of that item are set against these challans first (up to qty each); anything not
-    covered falls back to the oldest open challans."""
-
-    invoice = models.ForeignKey(SalesInvoice, on_delete=models.CASCADE, related_name="job_work_choices")
-    receipt_line = models.ForeignKey("gate.JobWorkReceiptLine", on_delete=models.PROTECT, related_name="+")
-    qty = models.DecimalField(max_digits=14, decimal_places=3)
-
-    class Meta:
-        ordering = ["id"]
-        constraints = [models.UniqueConstraint(fields=["invoice", "receipt_line"], name="uniq_jobworkchoice")]
-
-
 class SalesNote(TaxDocument):
     class NoteType(models.TextChoices):
         CREDIT = "CN", "Credit note"
@@ -305,15 +396,39 @@ class SalesNote(TaxDocument):
     class Reason(models.TextChoices):
         RATE = "RATE", "Rate difference"
         REJECTION = "REJ", "Rejection / return"
+        WRONG = "WRONG", "Wrong bill / correction"
         SHORT = "SHORT", "Short supply"
         OTHER = "OTHER", "Other"
 
+    class GstReason(models.TextChoices):
+        """The reason the GST return asks for (CMC BILLMAS_DC.REASON_FOR)."""
+        SALES_RETURN = "01", "01 Sales return"
+        DISCOUNT = "02", "02 Post sale discount"
+        DEFICIENCY = "03", "03 Deficiency in service"
+        CORRECTION = "04", "04 Correction in invoice"
+        POS_CHANGE = "05", "05 Change in place of supply"
+        FINALIZATION = "06", "06 Finalization of provisional assessment"
+        OTHERS = "07", "07 Others"
+
     note_type = models.CharField(max_length=2, choices=NoteType.choices)
     against_invoice = models.ForeignKey(SalesInvoice, null=True, blank=True, on_delete=models.PROTECT, related_name="notes")
+    # A rejection note on a job work bill puts its parts back on the challans: the company's setting when it was posted.
+    reopens_challans = models.BooleanField(default=True)
     reason = models.CharField(max_length=5, choices=Reason.choices, default=Reason.RATE)
+    gst_reason = models.CharField(max_length=2, choices=GstReason.choices, blank=True)
+    customer_ref_no = models.CharField(max_length=30, blank=True,
+                                       help_text="The customer's own debit note number this note answers (CMC DNCN_NO)")
+    customer_ref_date = models.DateField(null=True, blank=True, help_text="Date of the customer's debit note (CMC DNCN_DT)")
     location = models.ForeignKey(
         "masters.Location", null=True, blank=True, on_delete=models.PROTECT, help_text="Receive returned goods into"
     )
+    # How returned goods came back (legacy BILLMAS_DC.VEH_NO, D_NAME, TRANSPORT, T_CASE, PACKING); same shapes as on
+    # the invoice, printed in the note's transport block.
+    vehicle_no = models.CharField(max_length=15, blank=True)
+    driver_name = models.CharField(max_length=60, blank=True)
+    transporter_name = models.CharField(max_length=100, blank=True)
+    packages = models.PositiveIntegerField(default=0, help_text="Boxes or packages that came back")
+    packing_note = models.CharField(max_length=40, blank=True, help_text="Packing as printed, e.g. '1 TROLLY' (legacy PACKING)")
 
     class Meta(TaxDocument.Meta):
         constraints = [
@@ -330,6 +445,31 @@ class SalesNote(TaxDocument):
     def returns_stock(self):
         return self.note_type == self.NoteType.CREDIT and self.reason == self.Reason.REJECTION
 
+    @property
+    def puts_parts_back(self):
+        """On a job work bill, the parts it credits count as still with us, on the challans the bill took them from.
+        CMC does this for wrong-bill notes (D_TYPE S: 96 knock-off rows, 87,751 parts) without any stock entry; the
+        app also does it for rejection returns, whose parts come back into stock, when the company's setting says so at
+        posting (reopens_challans)."""
+        if self.note_type != self.NoteType.CREDIT:
+            return False
+        return self.reason == self.Reason.WRONG or (self.reason == self.Reason.REJECTION and self.reopens_challans)
+
+    def get_gst_reason(self):
+        """The GST reason, or the usual one for the note's reason when none was picked."""
+        if self.gst_reason:
+            return self.gst_reason
+        if self.reason == self.Reason.REJECTION:
+            return self.GstReason.SALES_RETURN
+        if self.reason == self.Reason.WRONG:
+            return self.GstReason.CORRECTION
+        return self.GstReason.OTHERS
+
 
 class SalesNoteLine(TaxLine):
     note = models.ForeignKey(SalesNote, on_delete=models.CASCADE, related_name="lines")
+    customer_item_code = models.CharField(max_length=40, blank=True)
+    against_line = models.ForeignKey(
+        SalesInvoiceLine, null=True, blank=True, on_delete=models.PROTECT, related_name="note_lines",
+        help_text="The bill line this line corrects (CMC REF_BILLDATAID)",
+    )

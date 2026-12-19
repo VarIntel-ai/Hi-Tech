@@ -3,11 +3,11 @@
  * Screens use these instead of raw HTML so the look stays consistent.
  */
 import {
-  RiAlertFill, RiArrowLeftSLine, RiArrowRightSLine, RiCheckboxCircleFill, RiErrorWarningFill, RiInformationFill,
+  RiAlertFill, RiArrowLeftSLine, RiSearchLine, RiArrowRightSLine, RiCheckboxCircleFill, RiErrorWarningFill, RiInformationFill,
   type RemixiconComponentType,
 } from '@remixicon/react'
 import {
-  createContext, useContext, useEffect, useId, useState,
+  createContext, useCallback, useContext, useEffect, useId, useState,
   type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref,
   type TdHTMLAttributes, type ThHTMLAttributes,
 } from 'react'
@@ -229,11 +229,8 @@ export function TextInput({ value, onChange, size = 'small', icon: Icon, suffix,
           onChange={(e) => onChange?.(e.target.value)}
           className={cn(align === 'right' && 'text-right tabular-nums', inputClassName)}
           {...rest}
-          onFocus={(e) => {
-            // Clicking into a number box selects what is there, so typing replaces a 0 instead of adding to it.
-            if (rest.type === 'number') { const el = e.currentTarget; setTimeout(() => el.select(), 0) }
-            rest.onFocus?.(e)
-          }}
+          // A number box selects what it holds on focus, so typing 120 over the default 1 gives 120, not 1201.
+          onFocus={(e) => { if (rest.type === 'number') e.currentTarget.select(); rest.onFocus?.(e) }}
         />
         {suffix && <Input.InlineAffix>{suffix}</Input.InlineAffix>}
       </Input.Wrapper>
@@ -338,7 +335,7 @@ interface CardProps {
 
 export function Card({ title, description, actions, children, className, bodyClassName, flush, icon: Icon }: CardProps) {
   return (
-    <section className={cn('print-plain min-w-0 rounded-2xl bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200', className)}>
+    <section className={cn('app-card print-plain min-w-0 rounded-2xl bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200', className)}>
       {(title || actions) && (
         <header className="flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3.5">
           {Icon && (
@@ -359,8 +356,51 @@ export function Card({ title, description, actions, children, className, bodyCla
 }
 
 /** Bar of filters above a list. */
-export function FilterBar({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3', className)}>{children}</div>
+/** The filters above a list. With `onSearch`, the filters only change a draft: the list follows them when the user
+ *  presses Search (or Enter in a box). The button is lit while there are changes not searched yet.
+ *  `extra` goes at the far right (e.g. the Columns button), outside the search. */
+export function FilterBar({ children, className, onSearch, dirty, extra }: {
+  children: ReactNode; className?: string; onSearch?: () => void; dirty?: boolean; extra?: ReactNode
+}) {
+  const cls = cn('flex flex-wrap items-center gap-3 border-b border-stroke-soft-200 px-5 py-3', className)
+  if (!onSearch) return <div className={cls}>{children}{extra && <><span className="flex-1" />{extra}</>}</div>
+  return (
+    <form role="search" className={cls} onSubmit={(e) => { e.preventDefault(); onSearch() }}>
+      {children}
+      <Button type="submit" tone={dirty ? 'primary' : 'neutral'} icon={RiSearchLine} aria-label="Search with these filters"
+        title={dirty ? 'Filters changed: press Search (or Enter) to show the list for them' : undefined}>Search</Button>
+      {extra && <><span className="flex-1" />{extra}</>}
+    </form>
+  )
+}
+
+/** A list's filters: `draft` is what the boxes show, `applied` what the list shows. `apply()` (the Search button) makes the
+ *  draft the list's filters and keeps them in the page address, so a refresh, a shared link or Back shows the same list.
+ *  A filter at its default is left out of the address. `apply({ status: '' })` changes some filters and searches at once. */
+export function useFilters<T extends Record<string, string>>(defaults: T) {
+  const [params, setParams] = useSearchParams()
+  const keys = Object.keys(defaults) as (keyof T & string)[]
+  const read = (): T => Object.fromEntries(keys.map((k) => [k, params.has(k) ? params.get(k)! : defaults[k]])) as T
+  const applied = read()
+  const sig = keys.map((k) => `${k}=${applied[k]}`).join('&')
+  const [draft, setDraft] = useState<T>(applied)
+  // The address changed from outside (a dashboard link, Back, a "show all" button): the boxes follow it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => setDraft(read()), [sig])
+  const set = useCallback((k: keyof T & string) => (v: string) => setDraft((d) => ({ ...d, [k]: v })), [])
+  const apply = (changes?: Partial<T>) => {
+    const next = { ...draft, ...changes } as T
+    const url = new URLSearchParams(window.location.search)
+    url.delete('page')
+    for (const k of keys) {
+      if (next[k] === defaults[k]) url.delete(k)
+      else url.set(k, next[k])
+    }
+    setDraft(next)
+    setParams(url)
+  }
+  const dirty = keys.some((k) => draft[k] !== applied[k])
+  return { draft, applied, set, apply, dirty }
 }
 
 export function PageHeader({ title, code, description, children, icon: Icon, badge }: { title: ReactNode; code?: string; description?: ReactNode; children?: ReactNode; icon?: RemixiconComponentType; badge?: ReactNode }) {
@@ -503,23 +543,59 @@ export function Tf({ align, className, children, ...rest }: TdHTMLAttributes<HTM
   )
 }
 
-export function Pager({ page, count, hasPrev, hasNext, onPage, noun = 'records' }: { page: number; count: number; hasPrev: boolean; hasNext: boolean; onPage: (page: number) => void; noun?: string }) {
-  if (!hasPrev && !hasNext) return null
+/** Under a list: how many records there are, which ones are shown, and buttons to move between pages.
+ *  The server sends 50 a page unless `pageSize` says otherwise; with `onPageSize` the user can pick 25 to 500. */
+export function Pager({ page, count, hasPrev, hasNext, onPage, noun = 'records', pageSize = 50, onPageSize }: {
+  page: number; count: number; hasPrev: boolean; hasNext: boolean; onPage: (page: number) => void; noun?: string
+  pageSize?: number; onPageSize?: (size: number) => void
+}) {
+  if (!count) return null
+  const pages = Math.max(1, Math.ceil(count / pageSize))
+  const first = (page - 1) * pageSize + 1
+  const last = Math.min(count, page * pageSize)
   return (
-    <div className="flex items-center justify-between gap-3 px-5 py-3">
-      <span className="text-paragraph-sm text-text-sub-600">
-        Page {page} · {count} {noun}
+    <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+      <span className="text-paragraph-sm text-text-sub-600" aria-live="polite">
+        Showing <b className="font-medium text-text-strong-950 tabular-nums">{first.toLocaleString('en-IN')}–{last.toLocaleString('en-IN')}</b> of{' '}
+        <b className="font-medium text-text-strong-950 tabular-nums">{count.toLocaleString('en-IN')}</b> {noun}
+        {pages > 1 && <> · page {page.toLocaleString('en-IN')} of {pages.toLocaleString('en-IN')}</>}
       </span>
-      <div className="flex gap-2">
-        <Button size="xsmall" icon={RiArrowLeftSLine} disabled={!hasPrev} onClick={() => onPage(page - 1)}>
-          Previous
-        </Button>
-        <Button size="xsmall" iconRight={RiArrowRightSLine} disabled={!hasNext} onClick={() => onPage(page + 1)}>
-          Next
-        </Button>
+      <div className="flex items-center gap-2">
+        {onPageSize && (
+          <label className="flex items-center gap-1.5 text-paragraph-sm text-text-sub-600">
+            Rows
+            <select aria-label="Rows per page" value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))}
+              className="h-8 rounded-lg bg-bg-white-0 px-2 text-paragraph-sm text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+              {[25, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+        )}
+        {pages > 1 && <>
+          <Button size="xsmall" disabled={!hasPrev} onClick={() => onPage(1)} aria-label="First page">First</Button>
+          <Button size="xsmall" icon={RiArrowLeftSLine} disabled={!hasPrev} onClick={() => onPage(page - 1)}>Previous</Button>
+          <Button size="xsmall" iconRight={RiArrowRightSLine} disabled={!hasNext} onClick={() => onPage(page + 1)}>Next</Button>
+          <Button size="xsmall" disabled={!hasNext} onClick={() => onPage(pages)} aria-label="Last page">Last</Button>
+        </>}
       </div>
     </div>
   )
+}
+
+/** A list's page and rows per page, kept in the page address (?page=, ?size=) so a refresh stays on the same page.
+ *  Searching with new filters goes back to page 1 (useFilters drops ?page=). */
+export function usePage(defaultSize = 50): { page: number; size: number; setPage: (p: number) => void; setSize: (n: number) => void } {
+  const [params, setParams] = useSearchParams()
+  const page = Math.max(1, Number(params.get('page')) || 1)
+  const size = Number(params.get('size')) || defaultSize
+  const write = (changes: Record<string, number>) => {
+    const url = new URLSearchParams(window.location.search)
+    for (const [k, v] of Object.entries(changes)) {
+      if ((k === 'page' && v === 1) || (k === 'size' && v === defaultSize)) url.delete(k)
+      else url.set(k, String(v))
+    }
+    setParams(url)
+  }
+  return { page, size, setPage: (p) => write({ page: p }), setSize: (n) => write({ size: n, page: 1 }) }
 }
 
 /* -------------------------------------------------------------------- stat */
@@ -608,9 +684,18 @@ export function ReasonDialog({ title, onSubmit, onClose, busy, children, confirm
 /* ------------------------------------------------------------------- hooks */
 
 /** useState whose first value comes from the URL (?name=), so a home-screen tile can open a list already filtered. */
+/** A filter kept in the page address (?name=value), so a refresh, a shared link or Back shows the same list.
+ *  The fallback is used while the address doesn't carry the filter; choosing the fallback removes it from the address. */
 export function useParamState(name: string, fallback = ''): [string, (v: string) => void] {
-  const [params] = useSearchParams()
-  const [value, setValue] = useState(params.get(name) ?? fallback)
+  const [params, setParams] = useSearchParams()
+  const value = params.has(name) ? params.get(name)! : fallback
+  const setValue = useCallback((v: string) => {
+    // Read the address afresh: several filters can change in one click, each must keep the others.
+    const next = new URLSearchParams(window.location.search)
+    if (v === fallback) next.delete(name)
+    else next.set(name, v)
+    setParams(next, { replace: true })
+  }, [name, fallback, setParams])
   return [value, setValue]
 }
 
@@ -623,12 +708,41 @@ export function useDebounced<T>(value: T, ms = 400): T {
   return debounced
 }
 
-/** Centered loading text. */
-export function Loading({ children = 'Loading…' }: { children?: ReactNode }) {
+/** Coat building up: a part hangs on its jig and an even finish rises over it, then fades for the next coat.
+ *  Drawn in outline in the brand colour (index.css .ld-art); still for people who turn motion off. */
+export function LoadingArt({ className }: { className?: string }) {
+  return (
+    <svg viewBox="22 5 52 57" className={cn('ld-art', className)} aria-hidden="true" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M25 9h46M38 9v12m20-12v12" opacity="0.45" />
+      <rect x="29" y="21" width="38" height="33" rx="5" opacity="0.8" />
+      <rect className="ld-coat" x="33" y="25" width="30" height="26" rx="2" fill="currentColor" stroke="none" />
+      <circle cx="38" cy="27" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="58" cy="27" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M40 59h16" opacity="0.2" />
+    </svg>
+  )
+}
+
+/** Loading: `page` fills the screen (sign-in check, a whole screen loading), the default sits in a panel or list,
+ *  `compact` in a small box. The art is large enough to read from a distance on the shop floor. */
+export function Loading({ children = 'Loading…', compact, page }: { children?: ReactNode; compact?: boolean; page?: boolean }) {
+  const list = !page && !compact
+  const art = (
+    <div role="status" aria-live="polite"
+      className={cn('flex flex-col items-center justify-center text-center',
+        page ? 'min-h-dvh gap-6 pb-[8vh]' : compact ? 'gap-2 py-6' : 'gap-3 py-12',
+        // Phones: a list on its way shows grey cards (below) instead; the words stay for screen readers.
+        list && 'max-md:sr-only')}>
+      <LoadingArt className={cn('w-auto', page ? 'h-[clamp(160px,30vh,280px)]' : compact ? 'h-10' : 'h-28')} />
+      <span className={cn('text-text-sub-600', page ? 'text-paragraph-lg' : 'text-paragraph-sm')}>{children}</span>
+    </div>
+  )
+  if (!list) return art
   return (
     <>
-      <p className="py-16 text-center text-paragraph-sm text-text-sub-600 max-md:sr-only" role="status">{children}</p>
-      {/* Phones: grey cards shaped like the list that is coming, instead of a line of text. */}
+      {art}
+      {/* Phones: grey cards shaped like the list that is coming, instead of the picture. */}
       <div className="skeleton-list md:hidden" aria-hidden="true">
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className="skeleton-card">

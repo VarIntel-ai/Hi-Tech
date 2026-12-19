@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
@@ -11,7 +11,10 @@ import * as Tooltip from './alignui/tooltip'
 import { ThemeProvider } from './theme'
 import './index.css'
 
-const queryClient = new QueryClient({
+const queryClient: QueryClient = new QueryClient({
+  // Any save, authorisation or cancellation can change where a document sits in its flow: the process chain
+  // cards on screen refetch after every successful change.
+  mutationCache: new MutationCache({ onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['/gate/process-chain'] }) } }),
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,

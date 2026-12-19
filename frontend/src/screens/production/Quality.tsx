@@ -9,13 +9,15 @@ import { useSession } from '../../auth/session'
 import { ShareMenu } from '../../components/ShareMenu'
 import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { useIsPhone } from '../../platform/screen'
+import { DataGrid, useGrid, type GridColumn } from '../../components/DataGrid'
 import {
-  Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, Loading, Modal, Notice, PageHeader, Pager,
+  Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, Loading, Modal, Notice, PageHeader,
   Select, StatusBadge, Table, Td, TextInput, Th, Tr,
 } from '../../components/ui'
 import { date, dateTime, qty, today } from '../../format'
 import { useProdList } from './Masters'
 import { HOLD_REASONS, type Inspection, type InspectionParameter, type Lot, type PendingQc, type Reason } from './types'
+import { UnitTag } from '../../components/UnitTag'
 
 const n = (v: string | number | null | undefined) => Number(v || 0)
 
@@ -31,24 +33,58 @@ function LotFacts({ lot }: { lot: Lot }) {
   ]} />
 }
 
+const RESULTS = [{ value: 'OK', label: 'Accepted' }, { value: 'NG', label: 'Not OK' }, { value: 'HL', label: 'On hold' }]
+const itemText = (i: Inspection) => `${i.lot.item_code} ${i.lot.item_name}`
+const itemCell = (i: Inspection) => <span><span className="font-medium">{i.lot.item_code}</span> <span className="text-text-sub-600">{i.lot.item_name}</span></span>
+const entryCell = (i: Inspection) => <span className="font-medium text-text-strong-950">{i.lot.entry_number}<UnitTag row={i} className="ml-1.5" /></span>
+const decided = (i: Inspection) => i.result === 'HL' && Boolean(i.decision_at)
+
+const DONE_COLUMNS: GridColumn<Inspection>[] = [
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (i) => date(i.date), cell: (i) => date(i.date) },
+  { key: 'entry', label: 'Production', width: 130, fixed: true, filter: 'text', text: (i) => i.lot.entry_number, cell: entryCell },
+  { key: 'item', label: 'Item', width: 280, filter: 'text', text: itemText, cell: itemCell },
+  { key: 'lot', label: 'Lot', width: 90, align: 'right', filter: 'number', text: (i) => i.lot.ok_qty, cell: (i) => qty(i.lot.ok_qty) },
+  { key: 'accepted', label: 'Accepted', width: 100, align: 'right', filter: 'number', text: (i) => i.accepted_qty, cell: (i) => qty(i.accepted_qty) },
+  { key: 'rejected', label: 'Rejected', width: 100, align: 'right', filter: 'number', text: (i) => i.rejected_qty,
+    cell: (i) => (n(i.rejected_qty) ? <span className="text-error-base">{qty(i.rejected_qty)}</span> : '') },
+  { key: 'hold', label: 'Hold', width: 90, align: 'right', filter: 'number', text: (i) => i.hold_qty, cell: (i) => (n(i.hold_qty) ? qty(i.hold_qty) : '') },
+  { key: 'result', label: 'Result', width: 130, filter: { options: RESULTS }, text: (i) => (decided(i) ? 'Hold decided' : i.result_display),
+    cell: (i) => <StatusBadge status={decided(i) ? 'OK' : i.result} label={decided(i) ? 'Hold decided' : i.result_display} /> },
+  { key: 'by', label: 'By', width: 130, filter: 'text', text: (i) => i.inspected_by_name, cell: (i) => <span className="text-text-sub-600">{i.inspected_by_name}</span> },
+]
+
+const HELD_COLUMNS: GridColumn<Inspection>[] = [
+  { key: 'date', label: 'Inspected', width: 110, filter: 'date', text: (i) => date(i.date), cell: (i) => date(i.date) },
+  { key: 'entry', label: 'Production', width: 130, fixed: true, filter: 'text', text: (i) => i.lot.entry_number, cell: entryCell },
+  { key: 'party', label: 'Customer', width: 200, filter: 'text', text: (i) => i.lot.party_name, cell: (i) => i.lot.party_name },
+  { key: 'item', label: 'Item', width: 280, filter: 'text', text: itemText, cell: itemCell },
+  { key: 'hold', label: 'On hold', width: 100, align: 'right', filter: 'number', text: (i) => i.hold_qty, cell: (i) => <span className="font-medium">{qty(i.hold_qty)}</span> },
+  { key: 'hold_reason', label: 'Why', width: 180, filter: { options: HOLD_REASONS }, text: (i) => i.hold_reason_display, cell: (i) => i.hold_reason_display },
+  { key: 'remarks', label: 'Remarks', width: 220, filter: 'text', cell: (i) => <span className="text-text-sub-600">{i.remarks}</span>, text: (i) => i.remarks },
+]
+
 /** Legacy S1509 / S1511 pending list: production lots waiting for inspection, and inspections done. */
 export function QcPending() {
+  return useIsPhone() ? <QcPendingPhone /> : <QcPendingGrid />
+}
+
+function QcPendingGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
   // The open tab is in the address (?tab=done), so a refresh stays on it.
   const [params, setParams] = useSearchParams()
   const tab: 'pending' | 'done' = params.get('tab') === 'done' ? 'done' : 'pending'
   const setTab = (t: 'pending' | 'done') => setParams((p) => { const n = new URLSearchParams(p); if (t === 'done') n.set('tab', 'done'); else n.delete('tab'); return n })
-  const [result, setResult] = useState('')
-  const [page, setPage] = useState(1)
-  const isPhone = useIsPhone()
-  const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/'), enabled: tab === 'pending' })
+  const grid = useGrid(DONE_COLUMNS, {}, '-date')
+  const { page, size } = grid
+  const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/', { oneUnit: true }), enabled: tab === 'pending' })
+  const fetchDone = (p: number, n: number) =>
+    api<Page<Inspection>>(`/production/inspections/${qs({ ...grid.params, page: p, page_size: n, is_cancelled: 'false' })}`, { allUnits: true })
   const done = useQuery({
-    queryKey: ['/production/inspections', 'done', result, page],
-    queryFn: () => api<Page<Inspection>>(`/production/inspections/${qs({ result, page, is_cancelled: 'false' })}`),
-    enabled: tab === 'done' && !isPhone, placeholderData: keepPreviousData,
+    queryKey: ['/production/inspections', 'done', grid.params, page, size],
+    queryFn: () => fetchDone(page, size),
+    enabled: tab === 'done', placeholderData: keepPreviousData,
   })
-  const doneCards = useLoadMore<Inspection>('/production/inspections/', { result, is_cancelled: 'false' }, isPhone && tab === 'done')
   return (
     <div>
       <PageHeader title="Production inspection" code="S1511" icon={RiShieldCheckLine}
@@ -61,8 +97,65 @@ export function QcPending() {
           ))}
         </div>
       </PageHeader>
-      <ErrorBanner error={pending.error ?? done.error} />
-      {isPhone ? (tab === 'pending' ? (
+      {tab === 'pending' && <ErrorBanner error={pending.error} />}
+      {tab === 'pending' ? (
+        <Card flush>
+          <div className="p-2">
+            <Table>
+              <thead><tr><Th>Production</Th><Th>Date</Th><Th align="right">Age</Th><Th>Work order / lot</Th><Th>Customer</Th><Th>Item</Th><Th align="right">Lot qty</Th><Th>Machine</Th><Th /></tr></thead>
+              <tbody>
+                {(pending.data ?? []).map((p) => (
+                  <Tr key={p.production_line}>
+                    <Td strong>{p.entry_number}<UnitTag row={p} className="ml-1.5" /></Td>
+                    <Td className="whitespace-nowrap">{date(p.date)}</Td>
+                    <Td align="right" className={cn(p.age_days > 1 && 'font-medium text-warning-base')}>{p.age_days}d</Td>
+                    <Td muted>{[p.wo_number, p.lot_no].filter(Boolean).join(' · ')}</Td>
+                    <Td>{p.party_name}</Td>
+                    <Td><span className="font-medium">{p.item_code}</span> <span className="text-text-sub-600">{p.item_name}</span></Td>
+                    <Td align="right" strong className="tabular-nums">{qty(p.ok_qty)} <span className="font-normal text-text-sub-600">{p.uom}</span></Td>
+                    <Td muted>{p.machine_code}</Td>
+                    <Td>{can('production.add_inspection') && <ButtonLink size="xsmall" tone="primary" icon={RiSearchEyeLine} to={`/quality/inspect/${p.production_line}`}>Inspect</ButtonLink>}</Td>
+                  </Tr>
+                ))}
+                {!pending.isLoading && !pending.data?.length && <EmptyRow colSpan={9} icon={RiShieldCheckLine}>Nothing waiting for inspection.</EmptyRow>}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+      ) : (
+        <DataGrid listKey="quality-inspections" title="Inspected lots" grid={grid} fetchPage={fetchDone} data={done.data} loading={done.isFetching} error={done.error}
+          rowKey={(i) => i.id} onOpen={(i) => navigate(`/quality/inspections/${i.id}`)} noun="inspections"
+          onRefresh={() => void done.refetch()} empty="No inspections match." />
+      )}
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function QcPendingPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  // The open tab is in the address (?tab=done), so a refresh stays on it.
+  const [params, setParams] = useSearchParams()
+  const tab: 'pending' | 'done' = params.get('tab') === 'done' ? 'done' : 'pending'
+  const setTab = (t: 'pending' | 'done') => setParams((p) => { const n = new URLSearchParams(p); if (t === 'done') n.set('tab', 'done'); else n.delete('tab'); return n })
+  const [result, setResult] = useState('')
+  const pending = useQuery({ queryKey: ['/production/inspections', 'pending'], queryFn: () => api<PendingQc[]>('/production/inspections/pending/', { oneUnit: true }), enabled: tab === 'pending' })
+  const doneCards = useLoadMore<Inspection>('/production/inspections/', { result, is_cancelled: 'false' }, tab === 'done')
+  return (
+    <div>
+      <PageHeader title="Production inspection" code="S1511" icon={RiShieldCheckLine}
+        description="Lots from posted production whose item needs QC. Accepted parts move from QC hold to the store; rejected ones to the rejection store.">
+        <div className="flex rounded-lg bg-bg-weak-50 p-1 ring-1 ring-inset ring-stroke-soft-200">
+          {(['pending', 'done'] as const).map((t) => (
+            <button key={t} type="button" onClick={() => setTab(t)} className={cn('rounded-md px-3 py-1 text-label-sm', tab === t ? 'bg-bg-white-0 text-text-strong-950 shadow-regular-xs' : 'text-text-sub-600')}>
+              {t === 'pending' ? `Waiting${pending.data ? ` (${pending.data.length})` : ''}` : 'Inspected'}
+            </button>
+          ))}
+        </div>
+      </PageHeader>
+      <ErrorBanner error={pending.error} />
+      {tab === 'pending' ? (
         <Cards items={pending.data ?? []} getKey={(p) => p.production_line} empty={pending.isLoading ? 'Loading…' : 'Nothing waiting for inspection.'}
           onOpen={can('production.add_inspection') ? (p) => navigate(`/quality/inspect/${p.production_line}`) : undefined}
           render={(p) => (
@@ -81,59 +174,6 @@ export function QcPending() {
                 status={<StatusBadge status={i.result === 'HL' && i.decision_at ? 'OK' : i.result} label={i.result === 'HL' && i.decision_at ? 'Hold decided' : i.result_display} />} />
             )} />
         </>
-      )) : tab === 'pending' ? (
-        <Card flush>
-          <div className="p-2">
-            <Table>
-              <thead><tr><Th>Production</Th><Th>Date</Th><Th align="right">Age</Th><Th>Work order / lot</Th><Th>Customer</Th><Th>Item</Th><Th align="right">Lot qty</Th><Th>Machine</Th><Th /></tr></thead>
-              <tbody>
-                {(pending.data ?? []).map((p) => (
-                  <Tr key={p.production_line}>
-                    <Td strong>{p.entry_number}</Td>
-                    <Td className="whitespace-nowrap">{date(p.date)}</Td>
-                    <Td align="right" className={cn(p.age_days > 1 && 'font-medium text-warning-base')}>{p.age_days}d</Td>
-                    <Td muted>{[p.wo_number, p.lot_no].filter(Boolean).join(' · ')}</Td>
-                    <Td>{p.party_name}</Td>
-                    <Td><span className="font-medium">{p.item_code}</span> <span className="text-text-sub-600">{p.item_name}</span></Td>
-                    <Td align="right" strong className="tabular-nums">{qty(p.ok_qty)} <span className="font-normal text-text-sub-600">{p.uom}</span></Td>
-                    <Td muted>{p.machine_code}</Td>
-                    <Td>{can('production.add_inspection') && <ButtonLink size="xsmall" tone="primary" icon={RiSearchEyeLine} to={`/quality/inspect/${p.production_line}`}>Inspect</ButtonLink>}</Td>
-                  </Tr>
-                ))}
-                {!pending.isLoading && !pending.data?.length && <EmptyRow colSpan={9} icon={RiShieldCheckLine}>Nothing waiting for inspection.</EmptyRow>}
-              </tbody>
-            </Table>
-          </div>
-        </Card>
-      ) : (
-        <Card flush>
-          <FilterBar>
-            <Select aria-label="Result" className="w-40" value={result} placeholder="All results" onChange={(v) => { setResult(v); setPage(1) }}
-              options={[{ value: 'OK', label: 'Accepted' }, { value: 'NG', label: 'Not OK' }, { value: 'HL', label: 'On hold' }]} />
-          </FilterBar>
-          <div className="p-2">
-            <Table>
-              <thead><tr><Th>Date</Th><Th>Production</Th><Th>Item</Th><Th align="right">Lot</Th><Th align="right">Accepted</Th><Th align="right">Rejected</Th><Th align="right">Hold</Th><Th>Result</Th><Th>By</Th></tr></thead>
-              <tbody>
-                {(done.data?.results ?? []).map((i) => (
-                  <Tr key={i.id} onClick={() => navigate(`/quality/inspections/${i.id}`)}>
-                    <Td className="whitespace-nowrap">{date(i.date)}</Td>
-                    <Td strong>{i.lot.entry_number}</Td>
-                    <Td><span className="font-medium">{i.lot.item_code}</span> <span className="text-text-sub-600">{i.lot.item_name}</span></Td>
-                    <Td align="right" className="tabular-nums">{qty(i.lot.ok_qty)}</Td>
-                    <Td align="right" className="tabular-nums">{qty(i.accepted_qty)}</Td>
-                    <Td align="right" className={cn('tabular-nums', n(i.rejected_qty) > 0 && 'text-error-base')}>{n(i.rejected_qty) ? qty(i.rejected_qty) : ''}</Td>
-                    <Td align="right" className="tabular-nums">{n(i.hold_qty) ? qty(i.hold_qty) : ''}</Td>
-                    <Td><StatusBadge status={i.result === 'HL' && i.decision_at ? 'OK' : i.result} label={i.result === 'HL' && i.decision_at ? 'Hold decided' : i.result_display} /></Td>
-                    <Td muted>{i.inspected_by_name}</Td>
-                  </Tr>
-                ))}
-                {!done.isLoading && !done.data?.results.length && <EmptyRow colSpan={9} icon={RiShieldCheckLine}>No inspections.</EmptyRow>}
-              </tbody>
-            </Table>
-          </div>
-          {done.data && <Pager page={page} count={done.data.count} hasPrev={Boolean(done.data.previous)} hasNext={Boolean(done.data.next)} onPage={setPage} noun="inspections" />}
-        </Card>
       )}
     </div>
   )
@@ -448,11 +488,33 @@ function DecideDialog({ insp, onClose, onDone }: { insp: Inspection; onClose: ()
 
 /** Legacy S1503 Deviation: held parts waiting for a decision. */
 export function HeldParts() {
+  return useIsPhone() ? <HeldPartsPhone /> : <HeldPartsGrid />
+}
+
+function HeldPartsGrid() {
   const navigate = useNavigate()
-  const list = useQuery({ queryKey: ['/production/inspections', 'held'], queryFn: () => api<Page<Inspection>>('/production/inspections/?on_hold=1') })
+  const grid = useGrid(HELD_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Inspection>>(`/production/inspections/${qs({ ...grid.params, on_hold: 1, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({ queryKey: ['/production/inspections', 'held', grid.params, page, size], queryFn: () => fetchPage(page, size), placeholderData: keepPreviousData })
+  return (
+    <div>
+      <PageHeader title="Held parts & deviation" code="S1503" icon={RiPauseCircleLine}
+        description="Parts QC put on hold (deviation, rework, segregation, waiting for a certificate). Open one to record the decision." />
+      <DataGrid listKey="quality-held" title="Held parts" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(i) => i.id} onOpen={(i) => navigate(`/quality/inspections/${i.id}`)} noun="held lots"
+        onRefresh={() => void list.refetch()} empty="Nothing on hold." />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function HeldPartsPhone() {
+  const navigate = useNavigate()
+  const list = useQuery({ queryKey: ['/production/inspections', 'held'], queryFn: () => api<Page<Inspection>>('/production/inspections/?on_hold=1', { allUnits: true }) })
   const rows = list.data?.results ?? []
-  const isPhone = useIsPhone()
-  if (isPhone) return (
+  return (
     <div>
       <PageHeader title="Held parts & deviation" code="S1503" icon={RiPauseCircleLine}
         description="Parts QC put on hold. Tap one to record the decision." />
@@ -466,34 +528,6 @@ export function HeldParts() {
             {i.remarks && <span className="text-paragraph-xs text-text-sub-600">{i.remarks}</span>}
           </span>
         )} />
-    </div>
-  )
-  return (
-    <div>
-      <PageHeader title="Held parts & deviation" code="S1503" icon={RiPauseCircleLine}
-        description="Parts QC put on hold (deviation, rework, segregation, waiting for a certificate). Open one to record the decision." />
-      <ErrorBanner error={list.error} />
-      <Card flush>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Inspected</Th><Th>Production</Th><Th>Customer</Th><Th>Item</Th><Th align="right">On hold</Th><Th>Why</Th><Th>Remarks</Th></tr></thead>
-            <tbody>
-              {rows.map((i) => (
-                <Tr key={i.id} onClick={() => navigate(`/quality/inspections/${i.id}`)}>
-                  <Td className="whitespace-nowrap">{date(i.date)}</Td>
-                  <Td strong>{i.lot.entry_number}</Td>
-                  <Td>{i.lot.party_name}</Td>
-                  <Td><span className="font-medium">{i.lot.item_code}</span> <span className="text-text-sub-600">{i.lot.item_name}</span></Td>
-                  <Td align="right" strong className="tabular-nums">{qty(i.hold_qty)}</Td>
-                  <Td>{i.hold_reason_display}</Td>
-                  <Td muted>{i.remarks}</Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={7} icon={RiPauseCircleLine}>Nothing on hold.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
     </div>
   )
 }

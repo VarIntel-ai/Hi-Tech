@@ -4,10 +4,12 @@ import {
 } from '@remixicon/react'
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
+import { SIGNOUT_REASON } from '../../api/client'
 import { useSession } from '../../auth/session'
 import { ChangeCompanyLink } from '../../components/AppGate'
 import { isNativeApp } from '../../platform/server'
-import { ErrorBanner, Field, fieldError, HintText, TextInput } from '../../components/ui'
+import { brandName, useBranding } from '../../branding'
+import { ErrorBanner, Field, fieldError, HintText, Notice, TextInput } from '../../components/ui'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from './Backdrop'
 import { PlantScene } from './PlantScene'
@@ -62,6 +64,7 @@ function ThemeSwitch() {
 /** The framed login layout: a teal plant panel with the live illustration, the form card on its right,
  *  and a curved help notch at the bottom left. */
 export function LoginShell({ children, note }: { children: ReactNode; note?: ReactNode }) {
+  const name = brandName(useBranding().data)
   return (
     <div className="login-page relative flex min-h-screen items-center justify-center overflow-hidden p-3 sm:p-6 lg:p-10">
       <span aria-hidden className="pl-blob left-[6%] top-[10%] size-40 bg-[#7FD1C7]" />
@@ -78,7 +81,7 @@ export function LoginShell({ children, note }: { children: ReactNode; note?: Rea
                 <svg viewBox="0 0 24 24" className="size-6" aria-hidden><path d="M5 19V5m0 7h7m0-7v14m4-14h4m-2 0v14" stroke="currentColor" strokeWidth="2.6" fill="none" strokeLinecap="round" /></svg>
               </div>
               <div className="leading-tight">
-                <div className="text-label-md">Hi-Tech</div>
+                <div className="text-label-md">{name}</div>
                 <div className="whitespace-nowrap text-paragraph-xs text-white/60">Job work · Plating · Billing</div>
               </div>
             </div>
@@ -115,7 +118,7 @@ export function LoginShell({ children, note }: { children: ReactNode; note?: Rea
           <footer className="relative z-10 flex flex-wrap justify-center gap-x-5 gap-y-1 px-6 pb-5 text-paragraph-xs text-white/55 lg:absolute lg:bottom-6 lg:right-10 lg:p-0 xl:right-14">
             <span className="flex items-center gap-1.5"><RiShieldCheckLine className="size-3.5" />Secure sign-in</span>
             <span>Sessions end after 12 hours</span>
-            <span>© {new Date().getFullYear()} Hi-Tech</span>
+            <span>© {new Date().getFullYear()} {name}</span>
           </footer>
         </div>
       </div>
@@ -143,6 +146,9 @@ export function Login() {
   const [busy, setBusy] = useState(false)
   const [forgot, setForgot] = useState(false)
   const [caps, onKey] = useCapsLock()
+  // Why the app signed this person out (e.g. outside the office network), shown until the next try.
+  const [reason, setReason] = useState(() => sessionStorage.getItem(SIGNOUT_REASON))
+  useEffect(() => { sessionStorage.removeItem(SIGNOUT_REASON) }, [])
   const navigate = useNavigate()
   if (user) return <Navigate to="/" replace />
 
@@ -150,6 +156,7 @@ export function Login() {
     e.preventDefault()
     setBusy(true)
     setError(null)
+    setReason(null)
     try {
       // Land on the app launcher once signed in (set first so the ERP screens never flash).
       navigate(isNativeApp() ? '/' : '/apps', { replace: true })
@@ -170,6 +177,7 @@ export function Login() {
         <p className="mt-1.5 text-paragraph-sm text-text-sub-600">Sign in with the username and password from your administrator.</p>
         <div className="mt-7 flex flex-col gap-3.5">
           {Boolean(error) && <ErrorBanner error={error} />}
+          {reason && !error && <Notice tone="warning" className="mb-0">{reason}</Notice>}
           <Field label="Username">
             <div className="relative">
               <TextInput size="medium" autoFocus autoComplete="username" autoCapitalize="none" spellCheck={false}

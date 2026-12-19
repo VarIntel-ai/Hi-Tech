@@ -1,29 +1,31 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
-  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine, RiSearchLine,
+  RiAddLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckLine, RiCloseCircleLine, RiDeleteBinLine, RiFileList3Line, RiSaveLine,
   RiShieldCheckLine, RiShoppingBag3Line, RiStopCircleLine, RiTruckLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, qs, type Page } from '../../api/client'
-import type { Item, Location, NumberSeries, Party } from '../../api/types'
+import { api, qs, type Page, fromThisUnit } from '../../api/client'
+import type { Department, Item, Location, NumberSeries, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Modal,
-  Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useFilters, useDebounced,
 } from '../../components/ui'
 import { date, money, qty, today } from '../../format'
 import { PhoneFilters, SupplierStrip, sumTax, TotalsList, useParty } from './common'
+import { UnitTag } from '../../components/UnitTag'
+import { defaultSeriesId } from '../../series'
 
 function useSeries(docType: string) {
   return useQuery({ queryKey: ['/number-series', docType], queryFn: () => api<NumberSeries[]>(`/number-series/?doc_type=${docType}&is_active=true`) })
 }
-const defaultSeries = (s?: NumberSeries[]) => s?.find((x) => x.is_default)?.id ?? s?.[0]?.id ?? null
 
 /** Shared save / action / delete plumbing for a document with lines. */
 function useDoc<T extends { id: number; status: string }>(base: string, path: string, id: string | undefined, blank: Partial<T>) {
@@ -55,11 +57,19 @@ function useDoc<T extends { id: number; status: string }>(base: string, path: st
 const PRIORITIES = [{ value: 'N', label: 'Normal' }, { value: 'U', label: 'Urgent' }]
 const INDENT_STATUS = [{ value: 'D', label: 'Awaiting approval' }, { value: 'A', label: 'Approved' }, { value: 'C', label: 'Closed' }, { value: 'X', label: 'Cancelled' }]
 
-interface IndentLine { id?: number; item: number | null; item_code?: string; item_name?: string; uom?: string; qty: string; required_by: string | null; purpose: string; ordered_qty?: string }
+const PURPOSES = [{ value: 'P', label: 'Purchase' }, { value: 'I', label: 'Issue (returnable / repair)' }]
+
+interface IndentLine {
+  id?: number; item: number | null; item_code?: string; item_name?: string; uom?: string; qty: string; rate?: string; required_by: string | null; purpose: string
+  ordered_qty?: string; issued_qty?: string
+}
+interface DocRef { id: number; number: string; date: string; party_name: string; status: string }
 interface Indent {
-  id: number; series: number | null; number: string; date: string; department: string; requested_by_name: string; required_by: string | null
+  id: number; series: number | null; number: string; date: string; purpose: string; purpose_display: string
+  department: number | null; department_code: string; department_name: string; location: number | null; location_code: string
+  requested_by_name: string; required_by: string | null
   priority: string; priority_display: string; remarks: string; status: string; status_display: string; approved_by_name: string; cancel_reason: string
-  created_by_name: string; orders: { id: number; number: string; date: string; party_name: string; status: string }[]; lines: IndentLine[]
+  created_by_name: string; orders: DocRef[]; issues: DocRef[]; lines: IndentLine[]
 }
 interface PendingIndentLine {
   indent_line: number; indent: number; indent_number: string; indent_date: string; department: string; priority: string; item: number; item_code: string
@@ -67,71 +77,81 @@ interface PendingIndentLine {
   stock: string; last_rate: string
 }
 
+const INDENT_COLUMNS: GridColumn<Indent>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'purpose', label: 'For', width: 130, filter: { options: PURPOSES }, text: (r) => r.purpose_display,
+    cell: (r) => (r.purpose === 'I' ? <StatusBadge status="D" label="issue" /> : 'Purchase') },
+  { key: 'department', label: 'Department', width: 160, filter: 'text', text: (r) => r.department_name, cell: (r) => r.department_name },
+  { key: 'asked_by', label: 'Asked by', width: 150, filter: 'text', cell: (r) => r.requested_by_name },
+  { key: 'items', label: 'Items', width: 240, filter: 'text', sortable: false, cell: (r) => r.lines.map((l) => l.item_code).join(', ') },
+  { key: 'needed_by', label: 'Needed by', width: 110, filter: 'date', text: (r) => date(r.required_by), cell: (r) => date(r.required_by) },
+  { key: 'priority', label: 'Priority', width: 100, filter: { options: PRIORITIES }, text: (r) => r.priority_display,
+    cell: (r) => (r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal') },
+  { key: 'status', label: 'Status', width: 150, filter: { options: INDENT_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function IndentList() {
+  return useIsPhone() ? <IndentListPhone /> : <IndentListGrid />
+}
+
+function IndentListGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
-  const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<Indent>('/purchase/indents/', { search: debounced, status, ordering: '-date' }, isPhone)
+  const grid = useGrid(INDENT_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Indent>>(`/purchase/indents/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
   const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/purchase/indents', debounced, status, page],
-    queryFn: () => api<Page<Indent>>(`/purchase/indents/${qs({ search: debounced, status, page, ordering: '-date' })}`),
+    queryKey: ['/purchase/indents', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const actions: GridAction[] = [
+    ...(can('purchase.view_purchaseorder') ? [{ label: 'Pending indents', icon: RiShoppingBag3Line, onClick: () => navigate('/purchase/pending-indents') }] : []),
+    ...(can('purchase.add_indent') ? [{ label: 'New indent', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/indents/new') }] : []),
+  ]
   return (
     <div>
       <PageHeader title="Indents" code="S2001" icon={RiFileList3Line}
-        description="A department asks for material. Once approved, purchase makes orders from it and it closes when everything is ordered.">
-        {can('purchase.view_purchaseorder') && <ButtonLink icon={RiShoppingBag3Line} to="/purchase/pending-indents">Pending indents</ButtonLink>}
-        {can('purchase.add_indent') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/indents/new">New indent</ButtonLink>}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, department, item" status={status} onStatus={setStatus} statuses={INDENT_STATUS} statusPlaceholder="All" />
-          <CardList list={cards} noun="indents" getKey={(r) => r.id} empty="No indents yet." onOpen={(r) => navigate(`/purchase/indents/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.number} right={r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : undefined}
-                subtitle={[r.department, r.requested_by_name].filter(Boolean).join(' · ')}
-                meta={[date(r.date), r.required_by && `needed by ${date(r.required_by)}`, r.lines.map((l) => l.item_code).join(', ')].filter(Boolean).join(' · ')}
-                status={<StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, department, item" aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={INDENT_STATUS} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Department</Th><Th>Asked by</Th><Th>Items</Th><Th>Needed by</Th><Th>Priority</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/indents/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.department}</Td><Td>{r.requested_by_name}</Td>
-                  <Td>{r.lines.map((l) => l.item_code).join(', ')}</Td><Td className="whitespace-nowrap">{date(r.required_by)}</Td>
-                  <Td>{r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : 'Normal'}</Td>
-                  <Td><StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={8} icon={RiFileList3Line}>No indents yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="indents" />}
-      </Card>
-      )}
+        description="A department asks for material. Once approved, purchase makes orders from it (or, for an issue requisition, the store sends it out on a returnable issue); it closes when everything is ordered or issued." />
+      <DataGrid listKey="purchase-indents" title="Indents" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/indents/${r.id}`)} actions={actions} noun="indents"
+        onRefresh={() => void list.refetch()} empty="No indents match." />
     </div>
   )
 }
 
-const blankIndentLine = (): IndentLine => ({ item: null, qty: '', required_by: null, purpose: '' })
+/** On a phone: the list as cards that load 30 at a time. */
+function IndentListPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<Indent>('/purchase/indents/', { search: debounced, status, ordering: '-date' }, true)
+  return (
+    <div>
+      <PageHeader title="Indents" code="S2001" icon={RiFileList3Line}
+        description="A department asks for material. Once approved, purchase makes orders from it (or, for an issue requisition, the store sends it out on a returnable issue); it closes when everything is ordered or issued.">
+        {can('purchase.view_purchaseorder') && <ButtonLink icon={RiShoppingBag3Line} to="/purchase/pending-indents">Pending indents</ButtonLink>}
+        {can('purchase.add_indent') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/indents/new">New indent</ButtonLink>}
+      </PageHeader>
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, department, item" status={status} onStatus={setStatus} statuses={INDENT_STATUS} statusPlaceholder="All" />
+      <CardList list={cards} noun="indents" getKey={(r) => r.id} empty="No indents yet." onOpen={(r) => navigate(`/purchase/indents/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number} right={r.priority === 'U' ? <StatusBadge status="X" label="urgent" /> : undefined}
+            subtitle={[r.department, r.requested_by_name].filter(Boolean).join(' · ')}
+            meta={[date(r.date), r.required_by && `needed by ${date(r.required_by)}`, r.lines.map((l) => l.item_code).join(', ')].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status === 'A' ? 'P' : r.status} label={r.status_display.toLowerCase()} />} />
+        )} />
+    </div>
+  )
+}
+
+const blankIndentLine = (): IndentLine => ({ item: null, qty: '', rate: '0', required_by: null, purpose: '' })
 
 export function IndentEditor() {
   const { id } = useParams()
@@ -139,9 +159,10 @@ export function IndentEditor() {
   const { can } = useSession()
   const series = useSeries('IN')
   const d = useDoc<Indent>('/purchase/indents', '/purchase/indents', id, {
-    date: today(), department: '', requested_by_name: '', required_by: null, priority: 'N', remarks: '', lines: [blankIndentLine()],
+    date: today(), purpose: 'P', department: null, location: null, requested_by_name: '', required_by: null, priority: 'N', remarks: '', lines: [blankIndentLine()],
   })
   const { form, setForm, status } = d
+  const forIssue = form.purpose === 'I'
   const [closing, setClosing] = useState<'' | 'cancel' | 'close'>('')
   const lines = form.lines ?? []
   const editable = status === 'D' && (d.isNew ? can('purchase.add_indent') : can('purchase.change_indent'))
@@ -152,9 +173,10 @@ export function IndentEditor() {
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? defaultSeries(series.data), date: form.date, department: form.department, requested_by_name: form.requested_by_name,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, purpose: form.purpose ?? 'P', department: form.department ?? null,
+    location: forIssue ? form.location ?? null : null, requested_by_name: form.requested_by_name,
     required_by: form.required_by || null, priority: form.priority, remarks: form.remarks,
-    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', required_by: l.required_by || null, purpose: l.purpose })),
+    lines: lines.filter((l) => l.item).map((l) => ({ item: l.item, qty: l.qty || '0', rate: forIssue ? l.rate || '0' : '0', required_by: l.required_by || null, purpose: l.purpose })),
   })
   return (
     <div>
@@ -166,22 +188,32 @@ export function IndentEditor() {
           <Button tone="primary" icon={RiCheckLine} disabled={d.act.isPending || d.save.isPending}
             onClick={async () => { if (editable) await d.save.mutateAsync(body()); d.act.mutate({ action: 'approve' }) }}>Approve</Button>
         )}
-        {status === 'A' && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiShoppingBag3Line} to="/purchase/pending-indents">Make purchase order</ButtonLink>}
+        {status === 'A' && !forIssue && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiShoppingBag3Line} to="/purchase/pending-indents">Make purchase order</ButtonLink>}
+        {status === 'A' && forIssue && can('inventory.add_returnableissue') && <ButtonLink tone="primary" icon={RiTruckLine} to={`/gate/returnable-issues/new?indent=${form.id}`}>Make returnable issue</ButtonLink>}
         {!d.isNew && status === 'D' && can('purchase.delete_indent') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this indent?') && d.remove.mutate()}>Delete</Button>}
         {status === 'A' && can('purchase.cancel_indent') && <Button icon={RiStopCircleLine} onClick={() => setClosing('close')}>Close (stop ordering)</Button>}
-        {(status === 'D' || (status === 'A' && !(form.orders ?? []).length)) && !d.isNew && can('purchase.cancel_indent') &&
+        {(status === 'D' || (status === 'A' && !(form.orders ?? []).length && !(form.issues ?? []).length)) && !d.isNew && can('purchase.cancel_indent') &&
           <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setClosing('cancel')}>Cancel</Button>}
       </PageHeader>
       <ErrorBanner error={d.error} />
       {status === 'X' && <Notice tone="error" className="mb-4">Cancelled: {form.cancel_reason}</Notice>}
       {status === 'C' && <Notice tone="success" className="mb-4">Closed{form.cancel_reason ? `: ${form.cancel_reason}` : ' — everything on it has been ordered'}.</Notice>}
-      {status === 'A' && <Notice tone="information" className="mb-4">Approved by {form.approved_by_name}. Purchase can now order it.</Notice>}
+      {status === 'A' && <Notice tone="information" className="mb-4">Approved{form.approved_by_name ? ` by ${form.approved_by_name}` : ''}. {forIssue ? 'The store can now send it out on a returnable issue.' : 'Purchase can now order it.'}</Notice>}
       <Card title="Indent">
         <FormGrid as="fieldset" disabled={!editable}>
           <Field label="Date" required error={err('date')}><TextInput type="date" value={form.date ?? ''} onChange={(v) => set({ date: v })} /></Field>
-          <Field label="Department" required error={err('department')} hint="Plating, maintenance, stores, office…">
-            <TextInput value={form.department ?? ''} onChange={(v) => set({ department: v })} maxLength={60} />
+          <Field label="For" hint={forIssue ? 'Material the store sends out and gets back (sandblasting, repair)' : 'Material to be bought'}>
+            <Select value={form.purpose ?? 'P'} onChange={(v) => set({ purpose: v })} options={PURPOSES} />
           </Field>
+          <Field label="Department" required error={err('department')}>
+            <Lookup<Department> endpoint="/masters/departments/" value={form.department ?? null} display={(x) => `${x.code} - ${x.name}`}
+              onChange={(v) => set({ department: v })} disabled={!editable} params={{ is_active: 'true' }} />
+          </Field>
+          {forIssue && (
+            <Field label="Issue from store" error={err('location')}>
+              <Lookup<Location> endpoint="/masters/locations/" value={form.location ?? null} display={(x) => `${x.code} - ${x.name}`} onChange={(v) => set({ location: v })} disabled={!editable} />
+            </Field>
+          )}
           <Field label="Asked by" error={err('requested_by_name')}><TextInput value={form.requested_by_name ?? ''} onChange={(v) => set({ requested_by_name: v })} maxLength={60} /></Field>
           <Field label="Needed by" error={err('required_by')}><TextInput type="date" value={form.required_by ?? ''} onChange={(v) => set({ required_by: v || null })} /></Field>
           <Field label="Priority"><Select value={form.priority ?? 'N'} onChange={(v) => set({ priority: v })} options={PRIORITIES} /></Field>
@@ -197,15 +229,17 @@ export function IndentEditor() {
               addLine={() => { setForm((f) => ({ ...f, lines: [...(f.lines ?? []), blankIndentLine()] })); return lines.length }} />
           ) : (
           <Table dense>
-            <thead><tr><Th>Item</Th><Th align="right">Quantity</Th><Th>Needed by</Th><Th>Purpose</Th>{!d.isNew && status !== 'D' && <Th align="right">Ordered</Th>}<Th /></tr></thead>
+            <thead><tr><Th>Item</Th><Th align="right">Quantity</Th>{forIssue && <Th align="right">Value per unit</Th>}<Th>Needed by</Th><Th>Purpose</Th>
+              {!d.isNew && status !== 'D' && <Th align="right">{forIssue ? 'Issued' : 'Ordered'}</Th>}<Th /></tr></thead>
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i}>
                   <Td className="min-w-72"><Lookup<Item> endpoint="/masters/items/" value={l.item} display={(it) => `${it.code} - ${it.name}`} onChange={(v) => setLine(i, { item: v })} disabled={!editable} aria-label="Item" /></Td>
                   <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.qty} onChange={(v) => setLine(i, { qty: v })} disabled={!editable} aria-label="Quantity" suffix={l.uom} /></Td>
+                  {forIssue && <Td align="right"><TextInput className="w-28" align="right" inputMode="decimal" value={l.rate ?? ''} onChange={(v) => setLine(i, { rate: v })} disabled={!editable} aria-label="Value per unit" /></Td>}
                   <Td><TextInput type="date" className="w-40" value={l.required_by ?? ''} onChange={(v) => setLine(i, { required_by: v || null })} disabled={!editable} aria-label="Needed by" /></Td>
                   <Td><TextInput value={l.purpose} onChange={(v) => setLine(i, { purpose: v })} disabled={!editable} aria-label="Purpose" maxLength={200} /></Td>
-                  {!d.isNew && status !== 'D' && <Td align="right" className="tabular-nums">{qty(l.ordered_qty)}</Td>}
+                  {!d.isNew && status !== 'D' && <Td align="right" className="tabular-nums">{qty(forIssue ? l.issued_qty : l.ordered_qty)}</Td>}
                   <Td>{editable && lines.length > 1 && <IconButton icon={RiDeleteBinLine} label="Remove line" onClick={() => set({ lines: lines.filter((_, j) => j !== i) })} />}</Td>
                 </tr>
               ))}
@@ -230,6 +264,20 @@ export function IndentEditor() {
               </tbody>
             </Table>
             )}
+          </div>
+        </Card>
+      )}
+      {(form.issues ?? []).length > 0 && (
+        <Card title="Returnable issues made from this requisition" className="mt-4" flush>
+          <div className="p-2">
+            <Table dense>
+              <thead><tr><Th>Issue</Th><Th>Date</Th><Th>Sent to</Th><Th>Status</Th></tr></thead>
+              <tbody>
+                {form.issues!.map((o) => (
+                  <tr key={o.id}><Td strong><Link to={`/gate/returnable-issues/${o.id}`}>{o.number}</Link></Td><Td>{date(o.date)}</Td><Td>{o.party_name}</Td><Td><StatusBadge status={o.status} /></Td></tr>
+                ))}
+              </tbody>
+            </Table>
           </div>
         </Card>
       )}
@@ -294,17 +342,17 @@ export function PendingIndents() {
   const { can } = useSession()
   const [picked, setPicked] = useState<Record<number, string>>({})
   const [party, setParty] = useState<number | null>(null)
-  const [department, setDepartment] = useState('')
-  const debounced = useDebounced(department, 300)
+  const f = useFilters({ department: '' })
+  const department = f.applied.department
   const series = useSeries('PO')
   const pending = useQuery({
-    queryKey: ['/purchase/indents/pending-lines', debounced],
-    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department: debounced })}`),
+    queryKey: ['/purchase/indents/pending-lines', department],
+    queryFn: () => api<PendingIndentLine[]>(`/purchase/indents/pending-lines/${qs({ department })}`, { oneUnit: true }),
   })
   const make = useMutation({
     mutationFn: () => api<{ id: number }>('/purchase/indents/make-order/', {
       method: 'POST',
-      json: { party, series: defaultSeries(series.data), date: today(), lines: Object.entries(picked).map(([k, v]) => ({ indent_line: Number(k), qty: v })) },
+      json: { party, series: defaultSeriesId(series.data, today()), date: today(), lines: Object.entries(picked).map(([k, v]) => ({ indent_line: Number(k), qty: v })) },
     }),
     onSuccess: (po) => navigate(`/purchase/orders/${po.id}`),
   })
@@ -322,7 +370,7 @@ export function PendingIndents() {
       </PageHeader>
       <ErrorBanner error={pending.error ?? make.error} />
       <div className="mb-3 flex flex-col gap-2">
-        <TextInput className="w-full" placeholder="Department" aria-label="Department" value={department} onChange={setDepartment} />
+        <TextInput className="w-full" placeholder="Department" aria-label="Department" value={department} onChange={(v) => f.apply({ department: v })} />
         {can('purchase.add_purchaseorder') && <Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
           display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" />}
       </div>
@@ -383,15 +431,14 @@ export function PendingIndents() {
       </PageHeader>
       <ErrorBanner error={pending.error ?? make.error} />
       <Card flush>
-        <FilterBar>
-          <TextInput className="w-56" placeholder="Department" aria-label="Department" value={department} onChange={setDepartment} />
-          {can('purchase.add_purchaseorder') && <>
-            <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
-              display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" /></div>
-            <Button tone="primary" icon={RiShoppingBag3Line} disabled={!party || !count || make.isPending} onClick={() => make.mutate()}>
-              Make purchase order{count ? ` (${count})` : ''}
-            </Button>
-          </>}
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty} extra={can('purchase.add_purchaseorder') && <>
+          <div className="w-80"><Lookup<Party> endpoint="/masters/parties/" params={{ supplier: 'true' }} value={party} placeholder="Supplier for the order"
+            display={(p) => `${p.code} - ${p.name}`} onChange={setParty} aria-label="Supplier" /></div>
+          <Button tone="primary" icon={RiShoppingBag3Line} disabled={!party || !count || make.isPending} onClick={() => make.mutate()}>
+            Make purchase order{count ? ` (${count})` : ''}
+          </Button>
+        </>}>
+          <TextInput className="w-56" placeholder="Department" aria-label="Department" value={f.draft.department} onChange={f.set('department')} />
         </FilterBar>
         <div className="p-2">
           <Table>
@@ -406,7 +453,7 @@ export function PendingIndents() {
                       if (v) next[r.indent_line] = r.balance_qty; else delete next[r.indent_line]
                       return next
                     })} /></Td>
-                    <Td strong className="whitespace-nowrap"><Link to={`/purchase/indents/${r.indent}`}>{r.indent_number}</Link>{r.priority === 'U' && <span className="ml-2"><StatusBadge status="X" label="urgent" /></span>}</Td>
+                    <Td strong className="whitespace-nowrap"><Link to={`/purchase/indents/${r.indent}`}>{r.indent_number}</Link><UnitTag row={r} className="ml-1.5" />{r.priority === 'U' && <span className="ml-2"><StatusBadge status="X" label="urgent" /></span>}</Td>
                     <Td>{r.department}</Td>
                     <Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
@@ -441,27 +488,60 @@ interface Inspection {
   rejected_qty: string; reject_reason_name: string; report_no: string; remarks: string; status: string; status_display: string; inspected_by_name: string
 }
 
+const INSPECTION_STATUS = [{ value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
+
+const INSPECTION_COLUMNS: GridColumn<Inspection>[] = [
+  { key: 'date', label: 'Date', width: 110, fixed: true, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'receipt', label: 'Receipt', width: 140, filter: 'text', text: (r) => r.receipt_number,
+    cell: (r) => <span className="font-medium text-text-strong-950">{r.receipt_number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'party', label: 'Supplier', width: 220, filter: 'text', cell: (r) => r.party_name },
+  { key: 'item', label: 'Item', width: 140, filter: 'text', cell: (r) => r.item_code },
+  { key: 'accepted', label: 'Accepted', width: 100, align: 'right', filter: 'number', text: (r) => r.accepted_qty, cell: (r) => qty(r.accepted_qty) },
+  { key: 'rejected', label: 'Rejected', width: 100, align: 'right', filter: 'number', text: (r) => r.rejected_qty, cell: (r) => qty(r.rejected_qty) },
+  { key: 'reason', label: 'Reason', width: 160, filter: 'text', cell: (r) => r.reject_reason_name },
+  { key: 'report', label: 'Report', width: 110, filter: 'text', cell: (r) => r.report_no },
+  { key: 'by', label: 'By', width: 110, filter: 'text', cell: (r) => <span className="text-text-sub-600">{r.inspected_by_name}</span>, text: (r) => r.inspected_by_name },
+  { key: 'status', label: 'Status', width: 110, filter: { options: INSPECTION_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+  { key: 'cancel', label: 'Cancel', width: 70, align: 'right', filter: false, text: () => '', cell: (r) => <CancelInspection row={r} /> },
+]
+
+/** Per-row "cancel inspection" button inside the done grid. */
+function CancelInspection({ row }: { row: Inspection }) {
+  const { can } = useSession()
+  const queryClient = useQueryClient()
+  const cancel = useMutation({
+    mutationFn: (id: number) => api(`/purchase/incoming-inspections/${id}/cancel/`, { method: 'POST', json: {} }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['/purchase/incoming-inspections'] }),
+    onError: (e) => window.alert(e instanceof Error ? e.message : 'Could not cancel the inspection.'),
+  })
+  if (row.status !== 'P' || !can('purchase.cancel_incominginspection')) return null
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <IconButton icon={RiCloseCircleLine} label="Cancel inspection" disabled={cancel.isPending}
+        onClick={() => confirm('Cancel this inspection? The quantity goes back to the QC store.') && cancel.mutate(row.id)} />
+    </span>
+  )
+}
+
 export function IncomingInspections() {
+  return useIsPhone() ? <IncomingInspectionsPhone /> : <IncomingInspectionsGrid />
+}
+
+/** On a phone: what waits for inspection, then the inspections done, as cards; a done one opens in a sheet. */
+function IncomingInspectionsPhone() {
   const { can } = useSession()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState<PendingIncoming | null>(null)
-  const [page, setPage] = useState(1)
-  const isPhone = useIsPhone()
-  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/') })
-  const done = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/purchase/incoming-inspections', 'done', page],
-    queryFn: () => api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ page, ordering: '-date' })}`),
-    placeholderData: keepPreviousData,
-  })
+  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
+  const rows = pending.data ?? []
+  const doneCards = useLoadMore<Inspection>('/purchase/incoming-inspections/', { ordering: '-date' }, true)
+  const [openDone, setOpenDone] = useState<Inspection | null>(null)
   const cancel = useMutation({
     mutationFn: (id: number) => api(`/purchase/incoming-inspections/${id}/cancel/`, { method: 'POST', json: {} }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['/purchase/incoming-inspections'] }),
   })
-  const rows = pending.data ?? []
-  const doneCards = useLoadMore<Inspection>('/purchase/incoming-inspections/', { ordering: '-date' }, isPhone)
-  const [openDone, setOpenDone] = useState<Inspection | null>(null)
-  if (isPhone) return (
+  return (
     <div>
       <PageHeader title="Incoming inspection" code="S3004" icon={RiShieldCheckLine}
         description="Items waiting in the QC store after the receipt. Tap one to inspect it.">
@@ -511,13 +591,30 @@ export function IncomingInspections() {
       </Sheet>
     </div>
   )
+}
+
+function IncomingInspectionsGrid() {
+  const { can } = useSession()
+  const [open, setOpen] = useState<PendingIncoming | null>(null)
+  const navigate = useNavigate()
+  const pending = useQuery({ queryKey: ['/purchase/incoming-inspections', 'pending'], queryFn: () => api<PendingIncoming[]>('/purchase/incoming-inspections/pending/', { oneUnit: true }) })
+  const grid = useGrid(INSPECTION_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Inspection>>(`/purchase/incoming-inspections/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
+  const done = useQuery({
+    queryKey: ['/purchase/incoming-inspections', 'done', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const rows = pending.data ?? []
   return (
     <div>
       <PageHeader title="Incoming inspection" code="S3004" icon={RiShieldCheckLine}
         description="Purchased items marked 'needs inspection' wait in the QC store after the receipt. Accepted quantity goes to the receiving store, rejected quantity to the rejection store.">
         <ButtonLink icon={RiArrowGoBackLine} to="/purchase/returns/new">Return rejected material</ButtonLink>
       </PageHeader>
-      <ErrorBanner error={pending.error ?? done.error ?? cancel.error} />
+      <ErrorBanner error={pending.error} />
       <Card title="Waiting for inspection" flush>
         <div className="p-2">
           <Table>
@@ -525,7 +622,7 @@ export function IncomingInspections() {
             <tbody>
               {rows.map((r) => (
                 <Tr key={r.mrn_line}>
-                  <Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
+                  <Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link><UnitTag row={r} className="ml-1.5" /></Td><Td className="whitespace-nowrap">{date(r.receipt_date)}</Td>
                   <Td>{r.party_name}</Td><Td>{r.item_code} <span className="text-paragraph-xs text-text-sub-600">{r.item_name}</span></Td>
                   <Td align="right" className="tabular-nums">{qty(r.received_qty)}</Td><Td align="right" strong className="tabular-nums">{qty(r.pending_qty)} {r.uom}</Td>
                   <Td muted>{r.qc_store} → {r.store}</Td>
@@ -538,27 +635,11 @@ export function IncomingInspections() {
           </Table>
         </div>
       </Card>
-      <Card title="Inspections done" className="mt-4" flush>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Date</Th><Th>Receipt</Th><Th>Supplier</Th><Th>Item</Th><Th align="right">Accepted</Th><Th align="right">Rejected</Th><Th>Reason</Th><Th>Report</Th><Th>By</Th><Th>Status</Th><Th /></tr></thead>
-            <tbody>
-              {(done.data?.results ?? []).map((r) => (
-                <Tr key={r.id}>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td><Td strong><Link to={`/purchase/receipts/${r.receipt}`}>{r.receipt_number}</Link></Td><Td>{r.party_name}</Td>
-                  <Td>{r.item_code}</Td><Td align="right" className="tabular-nums">{qty(r.accepted_qty)}</Td><Td align="right" className="tabular-nums">{qty(r.rejected_qty)}</Td>
-                  <Td>{r.reject_reason_name}</Td><Td>{r.report_no}</Td><Td muted>{r.inspected_by_name}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                  <Td align="right">{r.status === 'P' && can('purchase.cancel_incominginspection') &&
-                    <IconButton icon={RiCloseCircleLine} label="Cancel inspection" onClick={() => confirm('Cancel this inspection? The quantity goes back to the QC store.') && cancel.mutate(r.id)} />}</Td>
-                </Tr>
-              ))}
-              {done.data?.results.length === 0 && <EmptyRow colSpan={11} icon={RiShieldCheckLine}>No inspections yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {done.data && <Pager page={page} count={done.data.count} hasPrev={Boolean(done.data.previous)} hasNext={Boolean(done.data.next)} onPage={setPage} noun="inspections" />}
-      </Card>
+      <div className="mt-4">
+        <DataGrid listKey="purchase-inspections-done" title="Inspections done" grid={grid} fetchPage={fetchPage} data={done.data} loading={done.isFetching}
+          error={done.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/receipts/${r.receipt}`)} noun="inspections"
+          onRefresh={() => void done.refetch()} empty="No inspections match." />
+      </div>
       {open && <InspectDialog line={open} onClose={() => setOpen(null)} />}
     </div>
   )
@@ -614,64 +695,69 @@ interface Returnable {
   location: number; location_code: string; returnable_qty: string; billed_qty: string
 }
 
+const RETURN_COLUMNS: GridColumn<PurchaseReturn>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number || '—'}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'party', label: 'Supplier', width: 230, filter: 'text', cell: (r) => <span title={r.party_name}>{r.party_name}</span>, text: (r) => r.party_name },
+  { key: 'bill', label: 'Against bill', width: 180, filter: 'text', text: (r) => (r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : ''),
+    cell: (r) => (r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>) },
+  { key: 'reason', label: 'Reason', width: 220, filter: 'text', cell: (r) => r.reason },
+  { key: 'value', label: 'Value', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total, cell: (r) => money(r.grand_total) },
+  { key: 'status', label: 'Status', width: 120, filter: { options: RETURN_STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function PurchaseReturnList() {
+  return useIsPhone() ? <PurchaseReturnListPhone /> : <PurchaseReturnListGrid />
+}
+
+function PurchaseReturnListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const grid = useGrid(RETURN_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ ...grid.params, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/purchase/returns', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = can('purchase.add_purchasereturn')
+    ? [{ label: 'New return', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/returns/new') }] : []
+  return (
+    <div>
+      <PageHeader title="Purchase returns" code="S7049" icon={RiArrowGoBackLine}
+        description="Material sent back to a supplier. Against a passed bill it also makes a debit note that reduces what we owe the supplier." />
+      <DataGrid listKey="purchase-returns" title="Purchase returns" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/returns/${r.id}`)} actions={actions} noun="returns"
+        onRefresh={() => void list.refetch()} empty="No purchase returns match." />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function PurchaseReturnListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<PurchaseReturn>('/purchase/returns/', { search: debounced, status, ordering: '-date' }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/purchase/returns', debounced, status, page],
-    queryFn: () => api<Page<PurchaseReturn>>(`/purchase/returns/${qs({ search: debounced, status, page, ordering: '-date' })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<PurchaseReturn>('/purchase/returns/', { search: debounced, status, ordering: '-date' }, true)
   return (
     <div>
       <PageHeader title="Purchase returns" code="S7049" icon={RiArrowGoBackLine}
         description="Material sent back to a supplier. Against a passed bill it also makes a debit note that reduces what we owe the supplier.">
         {can('purchase.add_purchasereturn') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/returns/new">New return</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, supplier, bill no." status={status} onStatus={setStatus} statuses={RETURN_STATUS} statusPlaceholder="All" />
-          <CardList list={cards} noun="returns" getKey={(r) => r.id} empty="No purchase returns yet." onOpen={(r) => navigate(`/purchase/returns/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.number || 'Draft'} right={`₹${money(r.grand_total)}`} subtitle={r.party_name}
-                meta={[date(r.date), r.bill_no ? `bill ${r.bill_no}` : 'not billed yet', r.reason].filter(Boolean).join(' · ')}
-                status={<StatusBadge status={r.status} label={r.status_display.toLowerCase()} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, supplier, bill no." aria-label="Search" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" onChange={(v) => { setStatus(v); setPage(1) }} options={RETURN_STATUS} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Supplier</Th><Th>Against bill</Th><Th>Reason</Th><Th align="right">Value</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/returns/${r.id}`)}>
-                  <Td strong>{r.number || '—'}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name}</Td>
-                  <Td>{r.bill_no ? `${r.bill_no} · ${date(r.bill_date)}` : <span className="text-text-sub-600">not billed yet</span>}</Td>
-                  <Td>{r.reason}</Td><Td align="right" className="tabular-nums">{money(r.grand_total)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={7} icon={RiArrowGoBackLine}>No purchase returns yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="returns" />}
-      </Card>
-      )}
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, supplier, bill no." status={status} onStatus={setStatus} statuses={RETURN_STATUS} statusPlaceholder="All" />
+      <CardList list={cards} noun="returns" getKey={(r) => r.id} empty="No purchase returns yet." onOpen={(r) => navigate(`/purchase/returns/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number || 'Draft'} right={`₹${money(r.grand_total)}`} subtitle={r.party_name}
+            meta={[date(r.date), r.bill_no ? `bill ${r.bill_no}` : 'not billed yet', r.reason].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display.toLowerCase()} />} />
+        )} />
     </div>
   )
 }
@@ -702,7 +788,7 @@ export function PurchaseReturnEditor() {
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? defaultSeries(series.data), date: form.date, party: form.party, bill: form.bill || null, reason: form.reason,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, party: form.party, bill: form.bill || null, reason: form.reason,
     transporter: form.transporter, vehicle_no: form.vehicle_no, remarks: form.remarks,
     lines: lines.map((l) => ({ mrn_line: l.mrn_line, item: l.item, location: l.location, qty: l.qty || '0', rate: l.rate || '0', discount_pct: l.discount_pct || '0' })),
   })
@@ -727,7 +813,7 @@ export function PurchaseReturnEditor() {
         )}
         {!d.isNew && status === 'D' && can('purchase.delete_purchasereturn') && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => confirm('Delete this draft?') && d.remove.mutate()}>Delete</Button>}
         {!d.isNew && <ShareMenu pdf={`/purchase/returns/${id}/pdf/`} fileName={`Purchase return ${id}`} onError={setFileError} />}
-        {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={`/gst/eway-bills/new?purchase_return=${id}`}>E-way bill</ButtonLink>}
+        {status === 'P' && can('gst.manage_ewaybill') && <ButtonLink icon={RiTruckLine} to={fromThisUnit(`/gst/eway-bills/new?purchase_return=${id}`)}>E-way bill</ButtonLink>}
         {status === 'P' && can('purchase.cancel_purchasereturn') && <Button tone="danger" icon={RiCloseCircleLine} onClick={() => setCancelling(true)}>Cancel</Button>}
       </PageHeader>
       <ErrorBanner error={d.error ?? fileError} />

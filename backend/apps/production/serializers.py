@@ -277,7 +277,7 @@ class WorkOrderSerializer(CompanyScopedSerializer):
         fy = FinancialYear.for_date(validated["company"], validated["date"])
         fy.check_date(validated["date"])
         validated["financial_year"] = fy
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         wo = WorkOrder.objects.create(**validated)
         self._save_lines(wo, lines)
         return wo
@@ -447,7 +447,7 @@ class InspectionSerializer(serializers.ModelSerializer):
                   "dev_reject_qty", "dev_rework_qty", "readings"]
 
     def _name(self, user):
-        return (user.get_full_name() or user.username) if user else ""
+        return (user.get_full_name() or user.display_username) if user else ""
 
     def get_inspected_by_name(self, obj):
         return self._name(obj.inspected_by)

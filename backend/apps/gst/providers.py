@@ -127,10 +127,12 @@ class MockProvider(Provider):
         signed_qr = "MOCK." + base64.urlsafe_b64encode(json.dumps(qr_body).encode()).decode().rstrip("=")
         result = IrnResult(irn=irn, ack_no=ack_no, ack_date=now, signed_qr=signed_qr, raw={"mock": True, **qr_body})
         ewb = payload.get("EwbDtls")
-        if ewb and ewb.get("Distance"):
+        # Distance 0 asks the portal to work it out from the PIN codes; the real portal does, so practice does too
+        # (a day's validity, as for a short trip) rather than silently leaving the e-way bill out.
+        if ewb is not None and ewb.get("Distance") is not None:
             result.ewb_no = str(random.randint(10**11, 10**12 - 1))
             result.ewb_date = now
-            result.ewb_valid_until = _ewb_validity(now, ewb["Distance"])
+            result.ewb_valid_until = _ewb_validity(now, ewb["Distance"] or 1)
         return result
 
     def cancel_irn(self, gstin, irn, reason_code, remarks):

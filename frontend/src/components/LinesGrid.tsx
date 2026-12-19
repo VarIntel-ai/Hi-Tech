@@ -20,6 +20,25 @@ interface Props {
   party?: number | null
   date?: string
   showCustomerCode?: boolean
+  /** Bill lines: pieces per box, boxes and the box breakdown (CMC AVG_QTY, T_CASE, P_SIZE1/P_SIZE2). */
+  showBoxes?: boolean
+}
+
+const num = (v: number) => String(Number(v.toFixed(3)))
+
+/** Boxes for qty at pieces per box, as CMC counts them: ceil(qty / per box). */
+export function boxesFor(qty: string | number | undefined, perBox: string | number | undefined) {
+  const q = Number(qty || 0), p = Number(perBox || 0)
+  return p > 0 && q > 0 ? Math.ceil(q / p - 1e-9) : 0
+}
+
+/** CMC's box breakdown: "<per box> X <full boxes>", then the odd box "<rest> X 1" (e.g. 300 X 4 + 61 X 1). */
+export function breakdownText(qty: string | number | undefined, perBox: string | number | undefined) {
+  const q = Number(qty || 0), p = Number(perBox || 0)
+  if (!(p > 0 && q > 0)) return ''
+  const full = Math.floor(q / p + 1e-9)
+  const rest = Number((q - p * full).toFixed(3))
+  return [full ? `${num(p)} X ${full}` : '', rest > 0 ? `${num(rest)} X 1` : ''].filter(Boolean).join(' + ')
 }
 
 let seq = 0
@@ -47,7 +66,7 @@ export function LinesGrid(props: Props) {
 }
 
 /** Keeps the lines current and fills a line's rate, discount and part no. when its item is picked. */
-function useLineEditing({ lines, onChange, party, date }: Props) {
+function useLineEditing({ lines, onChange, party, date, showBoxes }: Props) {
   // Always the newest rows, so an answer that arrives late never rebuilds the grid from an old copy.
   const latest = useRef(lines)
   latest.current = lines
@@ -56,6 +75,11 @@ function useLineEditing({ lines, onChange, party, date }: Props) {
     onChange(next)
   }
   const set = (i: number, patch: Partial<DocLine>) => emit(latest.current.map((l, j) => (j === i ? { ...l, ...patch } : l)))
+  /** A new quantity or pieces per box counts the boxes again (they can still be typed over). */
+  const setCount = (i: number, patch: Partial<DocLine>) => {
+    const l = { ...latest.current[i], ...patch }
+    set(i, Number(l.pack_qty) > 0 ? { ...patch, packets: boxesFor(l.qty, l.pack_qty) } : patch)
+  }
 
   async function pickItem(i: number, id: number | null, record: Item | null) {
     if (!id || !record) {
@@ -63,25 +87,31 @@ function useLineEditing({ lines, onChange, party, date }: Props) {
       return
     }
     const key = rowKey(latest.current[i], i)
-    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null })
+    set(i, { item: id, item_code: record.code, description: record.name, rate: record.sale_rate, hsn_code: record.hsn_code, uqc: record.uom_code, order_line: null, against_line: null,
+      ...(showBoxes ? { pack_qty: record.pack_qty, packets: boxesFor(latest.current[i].qty, record.pack_qty), box_breakdown: '' } : {}) })
     if (!party) return
+    const typed = (l: DocLine) => [l.rate, l.discount_pct, l.customer_item_code].join('|')
+    const was = typed({ ...latest.current[i], rate: record.sale_rate } as DocLine)
     try {
       const r = await api<{ rate: string; discount_pct: string; customer_item_code: string }>(
         `/masters/parties/${party}/item-rate/${qs({ item: id, date })}`,
       )
-      // Apply to the same row, and only if it still holds this item.
+      // Apply to the same row, only if it still holds this item, and never over a rate, discount or part no.
+      // typed while the customer's rate was on the way.
       const j = latest.current.findIndex((l, n) => rowKey(l, n) === key)
-      if (j >= 0 && latest.current[j].item === id) set(j, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
+      if (j >= 0 && latest.current[j].item === id && typed(latest.current[j]) === was) {
+        set(j, { rate: r.rate, discount_pct: r.discount_pct, customer_item_code: r.customer_item_code })
+      }
     } catch {
       /* keep item defaults */
     }
   }
-  return { latest, emit, set, pickItem }
+  return { latest, emit, set, setCount, pickItem }
 }
 
 function WideLines(props: Props) {
-  const { lines, readOnly, computed, showCustomerCode } = props
-  const { latest, emit, set, pickItem } = useLineEditing(props)
+  const { lines, readOnly, computed, showCustomerCode, showBoxes } = props
+  const { latest, emit, set, setCount, pickItem } = useLineEditing(props)
 
   return (
     <div>
@@ -94,6 +124,7 @@ function WideLines(props: Props) {
             <col style={{ width: '9%' }} />
             <col style={{ width: '8.5%' }} />
             <col style={{ width: '5.5%' }} />
+            {showBoxes && <><col style={{ width: '5%' }} /><col style={{ width: '4%' }} /><col style={{ width: '8.5%' }} /></>}
             <col style={{ width: '11.5%' }} />
             <col style={{ width: '8.5%' }} />
             <col style={{ width: '7%' }} />
@@ -109,6 +140,11 @@ function WideLines(props: Props) {
             <Th align="right">Qty</Th>
             <Th align="right">Rate</Th>
             <Th align="right">Disc. %</Th>
+            {showBoxes && <>
+              <Th align="right" title="Pieces per box (from the order or the item's standard pack)">Per box</Th>
+              <Th align="right">Boxes</Th>
+              <Th title="Printed on the bill; leave empty to work it out from qty and pieces per box">Box breakdown</Th>
+            </>}
             <Th className={cn(!readOnly && 'calc-start')}>HSN · GST</Th>
             <Th align="right">Taxable</Th>
             <Th align="right">Tax</Th>
@@ -149,7 +185,7 @@ function WideLines(props: Props) {
                   <Td>{readOnly ? line.customer_item_code : <TextInput size="xsmall" aria-label="Customer part no." value={line.customer_item_code ?? ''} onChange={(v) => set(i, { customer_item_code: v })} />}</Td>
                 )}
                 <Td align="right">
-                  {readOnly ? <>{fmtQty(line.qty)}{line.uqc && <span className="ml-1 text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span>}</> : <TextInput size="xsmall" align="right" className="w-full" placeholder="0" aria-label="Quantity" type="number" step="any" value={line.qty} onChange={(v) => set(i, { qty: v })}
+                  {readOnly ? <>{fmtQty(line.qty)}{line.uqc && <span className="ml-1 text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span>}</> : <TextInput size="xsmall" align="right" className="w-full" placeholder="0" aria-label="Quantity" type="number" step="any" value={line.qty} onChange={(v) => (showBoxes ? setCount(i, { qty: v }) : set(i, { qty: v }))}
                     suffix={line.uqc ? <span className="text-paragraph-xs uppercase text-text-soft-400">{line.uqc}</span> : undefined} />}
                 </Td>
                 <Td align="right">
@@ -159,6 +195,22 @@ function WideLines(props: Props) {
                 <Td align="right">
                   {readOnly ? Number(line.discount_pct) : <TextInput size="xsmall" align="right" className="w-full" aria-label="Discount percent" type="number" step="any" value={line.discount_pct} onChange={(v) => set(i, { discount_pct: v })} />}
                 </Td>
+                {showBoxes && (readOnly ? (
+                  <>
+                    <Td align="right" muted>{Number(line.pack_qty) ? fmtQty(line.pack_qty!) : ''}</Td>
+                    <Td align="right">{line.packets || ''}</Td>
+                    <Td muted className="whitespace-nowrap text-paragraph-xs">{line.breakdown ?? (line.box_breakdown || breakdownText(line.qty, line.pack_qty))}</Td>
+                  </>
+                ) : (
+                  <>
+                    <Td><TextInput size="xsmall" align="right" className="w-full" aria-label="Pieces per box" type="number" step="any" min={0} placeholder="0"
+                      value={Number(line.pack_qty) ? line.pack_qty : ''} onChange={(v) => setCount(i, { pack_qty: v || '0' })} /></Td>
+                    <Td><TextInput size="xsmall" align="right" className="w-full" aria-label="Boxes" type="number" min={0} step={1} placeholder="0"
+                      value={line.packets ? String(line.packets) : ''} onChange={(v) => set(i, { packets: Math.max(0, Math.round(Number(v) || 0)) })} /></Td>
+                    <Td><TextInput size="xsmall" className="w-full" aria-label="Box breakdown" maxLength={60}
+                      placeholder={breakdownText(line.qty, line.pack_qty)} value={line.box_breakdown ?? ''} onChange={(v) => set(i, { box_breakdown: v })} /></Td>
+                  </>
+                ))}
                 {readOnly ? (
                   <>
                     <Td muted>{c.hsn_code}{c.gst_rate != null ? ` · ${Number(c.gst_rate)}%` : ''}</Td>
@@ -188,7 +240,12 @@ function WideLines(props: Props) {
             <tr className="lines-total text-label-sm text-text-strong-950">
               <td colSpan={showCustomerCode ? 3 : 2} className="px-3 py-2 text-text-sub-600">Total</td>
               <td className="px-3 py-2 text-right tabular-nums">{fmtQty(lines.reduce((s, l) => s + (l.item ? Number(l.qty || 0) : 0), 0))}</td>
+              {/* Rate, discount and HSN; with boxes: rate, discount, per box, then the boxes total, breakdown and HSN. */}
               <td colSpan={3} />
+              {showBoxes && <>
+                <td className="px-3 py-2 text-right tabular-nums">{lines.reduce((s, l) => s + (l.item ? Number(l.packets || 0) : 0), 0) || ''}</td>
+                <td colSpan={2} />
+              </>}
               <td className="px-3 py-2 text-right tabular-nums">{money(computed.reduce((s, c) => s + Number(c.taxable_value ?? 0), 0))}</td>
               <td className="px-3 py-2 text-right tabular-nums">
                 {money(computed.reduce((s, c) => s + ['cgst_amount', 'sgst_amount', 'igst_amount', 'cess_amount'].reduce((t, k) => t + Number((c as any)[k] ?? 0), 0), 0))}
@@ -215,8 +272,8 @@ function WideLines(props: Props) {
  * same way; a new line closed without an item is dropped again.
  */
 function PhoneLines(props: Props) {
-  const { lines, readOnly, computed, showCustomerCode } = props
-  const { latest, emit, set, pickItem } = useLineEditing(props)
+  const { lines, readOnly, computed, showCustomerCode, showBoxes } = props
+  const { latest, emit, set, setCount, pickItem } = useLineEditing(props)
   const [open, setOpen] = useState<{ key: string; isNew: boolean } | null>(null)
   const at = open ? lines.findIndex((l, i) => rowKey(l, i) === open.key) : -1
   const line = at >= 0 ? lines[at] : null
@@ -254,6 +311,7 @@ function PhoneLines(props: Props) {
                   {fmtQty(l.qty)}{l.uqc ? ` ${l.uqc.toUpperCase()}` : ''} × ₹{money(l.rate)}
                   {Number(l.discount_pct) ? ` · ${Number(l.discount_pct)}% off` : ''}
                   {lc.gst_rate != null ? ` · GST ${Number(lc.gst_rate)}%` : ''}
+                  {showBoxes && l.packets ? ` · ${l.packets} box${l.packets === 1 ? '' : 'es'}` : ''}
                 </span> : <span className="text-paragraph-sm text-text-sub-600">Tap to choose the item</span>}
                 {l.order_line && <span className="self-start rounded-full bg-primary-alpha-10 px-2 py-0.5 text-paragraph-xs text-primary-base">From order</span>}
               </span>
@@ -307,7 +365,7 @@ function PhoneLines(props: Props) {
             {line.description && <p className="-mt-2 text-paragraph-sm text-text-sub-600">{line.description}</p>}
             <div className="grid grid-cols-2 gap-3">
               <Field label={line.uqc ? `Quantity (${line.uqc.toUpperCase()})` : 'Quantity'}>
-                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0" value={line.qty} onChange={(v) => set(at, { qty: v })} />
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0" value={line.qty} onChange={(v) => (showBoxes ? setCount(at, { qty: v }) : set(at, { qty: v }))} />
               </Field>
               <Field label="Rate (₹)">
                 <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0.00" value={line.rate} onChange={(v) => set(at, { rate: v })} />
@@ -319,6 +377,22 @@ function PhoneLines(props: Props) {
                 <Field label="Customer part no.">
                   <TextInput size="medium" value={line.customer_item_code ?? ''} onChange={(v) => set(at, { customer_item_code: v })} />
                 </Field>
+              )}
+              {showBoxes && (
+                <>
+                  <Field label="Pieces per box">
+                    <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" min={0} placeholder="0"
+                      value={Number(line.pack_qty) ? line.pack_qty : ''} onChange={(v) => setCount(at, { pack_qty: v || '0' })} />
+                  </Field>
+                  <Field label="Boxes">
+                    <TextInput size="medium" align="right" type="number" inputMode="numeric" min={0} step={1} placeholder="0"
+                      value={line.packets ? String(line.packets) : ''} onChange={(v) => set(at, { packets: Math.max(0, Math.round(Number(v) || 0)) })} />
+                  </Field>
+                  <Field label="Box breakdown" className="col-span-2">
+                    <TextInput size="medium" maxLength={60} placeholder={breakdownText(line.qty, line.pack_qty)}
+                      value={line.box_breakdown ?? ''} onChange={(v) => set(at, { box_breakdown: v })} />
+                  </Field>
+                </>
               )}
             </div>
             <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-2xl bg-bg-white-0 p-4 text-paragraph-md ring-1 ring-inset ring-stroke-soft-200">

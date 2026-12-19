@@ -26,12 +26,21 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 
+from .logins import irp_login, missing_message
 from .providers import EwbResult, IrnResult, Provider, ProviderError
 
 log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 API_TOKEN_KEY = "sandbox:api-token"
-TAXPAYER_TOKEN_KEY = "sandbox:taxpayer-token:{gstin}"
+TAXPAYER_TOKEN_KEY = "sandbox:taxpayer-token:{gstin}"  # use taxpayer_token_key(): it adds the organisation
+
+
+def taxpayer_token_key(gstin):
+    """The cached portal session of `gstin` for the current organisation only: two organisations' units may carry
+    the same GSTIN, and one must never use the other's session (logins are per organisation, gst/logins.py)."""
+    from apps.core.tenancy import explicit_org_id
+
+    return TAXPAYER_TOKEN_KEY.format(gstin=gstin) + f":org{explicit_org_id() or 0}"
 
 
 class _AuthExpired(ProviderError):
@@ -154,19 +163,14 @@ class SandboxProvider(Provider):
         return token
 
     def taxpayer_token(self, gstin, force=False):
-        key = TAXPAYER_TOKEN_KEY.format(gstin=gstin)
+        key = taxpayer_token_key(gstin)
         token = None if force else cache.get(key)
         if token:
             return token
-        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(gstin) or {}
-        username = own.get("username") or settings.SANDBOX_IRP_USERNAME
-        password = own.get("password") or settings.SANDBOX_IRP_PASSWORD
-        if not username or not password:
-            raise ProviderError(
-                f"The e-invoice portal API login is not set up for {gstin}. Create an API user for this GSTIN on the "
-                "e-invoice portal (linked to Quicko/Sandbox as GSP) and set SANDBOX_IRP_USERNAME / SANDBOX_IRP_PASSWORD, "
-                "or add it to SANDBOX_IRP_CREDENTIALS for a plant with its own GSTIN."
-            )
+        login = irp_login(gstin)
+        if login is None:
+            raise ProviderError(missing_message(gstin))
+        username, password = login
         body = {"username": username, "password": password, "gstin": gstin}
         path = f"/gst/compliance/e-invoice/tax-payer/authenticate?force={'true' if force else 'false'}"
         try:

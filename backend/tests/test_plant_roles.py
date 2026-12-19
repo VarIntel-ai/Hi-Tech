@@ -90,11 +90,14 @@ class PlantRolesFlow(TestCase):
             "series": self.series("JR"), "date": DAY, "gate_entry": entry["id"],
             "lines": [{"gate_line": entry["lines"][0]["id"], "received_qty": "1000", "rejected_qty": "0", "rate": "3",
                        "location": self.loc["JWS"].pk}]}, format="json"), 201)
-        self.assertEqual(gate.post(f"/api/gate/job-work-receipts/{receipt['id']}/authorise/").status_code, 403)  # not the guard's call
+        # Everything arrived in full, so main's rule authorises the receipt as it is saved; only short receipts wait.
+        self.assertEqual(receipt["status"], "A")
+        self.assertEqual(gate.post(f"/api/gate/job-work-receipts/{receipt['id']}/unauthorise/").status_code, 403)  # not the guard's call
 
-        # 4. Receiving supervisor: checks the count and sends the parts in
+        # 4. Receiving supervisor: checks the count; may open the receipt for changes and authorise it again
         recv = self.as_("Receiving supervisor")
         self.ok(recv.get("/api/gate/pending-challans/"))
+        self.ok(recv.post(f"/api/gate/job-work-receipts/{receipt['id']}/unauthorise/"))
         self.ok(recv.post(f"/api/gate/job-work-receipts/{receipt['id']}/authorise/"))
 
         # 5. Production supervisor: BOM, work order, production

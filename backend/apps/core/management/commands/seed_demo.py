@@ -17,7 +17,8 @@ from django.contrib.auth.models import Group, Permission
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from apps.core.models import Company, CompanyMembership, DocType, FinancialYear, NumberSeries, State
+from apps.core.models import Company, CompanyMembership, DocType, FinancialYear, NumberSeries, Organisation, State
+from apps.core.tenancy import current_org_id, use_org
 from apps.core.validators import gstin_check_char
 from apps.inventory.models import StockMovement
 from apps.masters.models import Hsn, HsnRate, Item, Location, Party, PartyAddress, PartyCategory, PartyItem, SupplierGroup, Uom
@@ -41,16 +42,16 @@ PARTY_CATEGORIES = [
 ROLES = {
     "Administrator": {
         "view": ["auth.user", "auth.group", "core.*", "masters.*"],
-        "add": ["auth.user", "core.financialyear", "core.numberseries"],
+        "add": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
         "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
     },
     "Billing clerk": {
         # gate job work receipts: a job work bill lists the customer's open challans for its annexure
-        "view": ["masters.*", "sales.*", "despatch.*", "gate.jobworkreceipt", "gate.jobworkreceiptline", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
-        "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "change": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "delete": ["sales.salesinvoice", "sales.salesnote", "gst.ewaybill"],
-        "custom": ["sales.post_salesinvoice", "sales.post_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill"],
+        "view": ["masters.*", "sales.*", "despatch.*", "gate.nrgpchallan", "gate.nrgpline", "gate.jobworkreceipt", "gate.jobworkreceiptline", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
+        "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
+        "change": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
+        "delete": ["sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan"],
+        "custom": ["sales.post_salesinvoice", "sales.post_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "gate.post_nrgpchallan"],
     },
     "Despatch": {
         "view": ["masters.*", "sales.customerorder", "sales.customerorderline", "despatch.*", "inventory.stockmovement",
@@ -62,13 +63,14 @@ ROLES = {
     },
     "Accounts manager": {
         "view": ["*"],
-        "add": ["sales.*", "accounts.*", "gst.ewaybill", "inventory.stockmovement", "purchase.purchasebill", "purchase.purchasebillline"],
-        "change": ["sales.*", "accounts.*", "gst.ewaybill", "core.financialyear", "core.numberseries", "purchase.purchasebill",
+        "add": ["sales.*", "accounts.*", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline", "inventory.stockmovement", "purchase.purchasebill", "purchase.purchasebillline"],
+        "change": ["sales.*", "accounts.*", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline", "core.financialyear", "core.numberseries", "purchase.purchasebill",
                    "purchase.purchasebillline"],
-        "delete": ["sales.*", "purchase.purchasebill", "accounts.accountvoucher", "accounts.adjustment"],
+        "delete": ["sales.*", "purchase.purchasebill", "accounts.accountvoucher", "accounts.adjustment", "gate.nrgpchallan"],
         "custom": ["accounts.post_accountvoucher", "accounts.cancel_accountvoucher", "accounts.reconcile_accountvoucher",
                    "sales.post_salesinvoice", "sales.cancel_salesinvoice", "sales.post_salesnote",
-                   "sales.cancel_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "purchase.post_purchasebill", "purchase.cancel_purchasebill"],
+                   "sales.cancel_salesnote", "gst.retry_einvoice", "gst.manage_ewaybill", "purchase.post_purchasebill", "purchase.cancel_purchasebill",
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan", "core.view_management_dashboard"],
     },
     "Purchase": {
         "view": ["masters.*", "purchase.*", "gate.gateentry", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
@@ -95,10 +97,10 @@ ROLES = {
                  "purchase.purchaseorder", "purchase.purchaseorderline", "purchase.materialreceipt",
                  "purchase.materialreceiptline", "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                "inventory.stockissue", "inventory.stockissueline"],
+                "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.returnableissue", "inventory.returnableissueline"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.returnableissue"],
         "custom": [],
     },
     "Stores in-charge": {
@@ -106,11 +108,16 @@ ROLES = {
                  "purchase.materialreceipt", "purchase.materialreceiptline", "inventory.*",
                  "core.numberseries", "core.financialyear"],
         "add": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "inventory.stockmovement", "purchase.materialreceipt",
-                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
+                "purchase.materialreceiptline", "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
         "change": ["purchase.indent", "purchase.indentline", "gate.gateentry", "gate.jobworkreceipt", "purchase.materialreceipt", "purchase.materialreceiptline",
-                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge"],
-        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge"],
+                   "inventory.stockissue", "inventory.stockissueline", "inventory.itemmerge", "gate.nrgpchallan", "gate.nrgpline",
+                   "inventory.returnableissue", "inventory.returnableissueline", "masters.department"],
+        "delete": ["gate.jobworkreceipt", "purchase.materialreceipt", "inventory.stockissue", "inventory.itemmerge", "gate.nrgpchallan",
+                   "inventory.returnableissue"],
         "custom": ["inventory.post_stockissue", "inventory.cancel_stockissue", "inventory.post_itemmerge", "inventory.cancel_itemmerge",
+                   "inventory.post_returnableissue", "inventory.cancel_returnableissue", "purchase.approve_indent",
+                   "gate.post_nrgpchallan", "gate.cancel_nrgpchallan",
                    "gate.authorise_jobworkreceipt", "gate.cancel_jobworkreceipt", "gate.cancel_gateentry",
                    "purchase.authorise_materialreceipt", "purchase.cancel_materialreceipt"],
     },
@@ -154,13 +161,31 @@ def gstin(state_code, pan):
     return first + gstin_check_char(first)
 
 
+# Rights a role gets only by naming them under "custom", never through a wildcard such as "view core.*": the management
+# dashboard is its own decision (see core migration 0034), not part of "may view the company's settings".
+ONLY_BY_NAME = ["view_management_dashboard"]
+
+
+def _seed_org():
+    """The organisation the demo seed belongs to: always the first one (High Tech's on its server; made now on an empty
+    database, as at a first start). Its roles and logins (admin, billing) keep plain names, which only the first
+    organisation has, so seeding any other one would reset the first one's roles instead: that is refused."""
+    first = Organisation.objects.order_by("pk").first()
+    if first is None:
+        first = Organisation.objects.get(pk=current_org_id())
+    slug = os.environ.get("ERP_ORG", "").strip()
+    if slug and slug != first.slug:
+        raise CommandError(f"seed_demo only seeds the first organisation ({first.slug}), not {slug}.")
+    return first
+
+
 def _perms(action, specs):
     qs = Permission.objects.none()
     for spec in specs:
         app, _, model = spec.partition(".") if spec != "*" else ("*", "", "*")
         base = Permission.objects.filter(content_type__app_label__in=APPS if app == "*" else [app])
         if action != "custom":
-            base = base.filter(codename__startswith=f"{action}_")
+            base = base.filter(codename__startswith=f"{action}_").exclude(codename__in=ONLY_BY_NAME)
             if model not in ("*", ""):
                 base = base.filter(content_type__model=model)
         else:
@@ -184,6 +209,13 @@ class Command(BaseCommand):
         if not (demo or options.get("force")):
             raise CommandError("seed_demo adds demo data and resets role permissions. It only runs with SEED_DEMO=1 "
                                "(or --force). Do not run it on a live company database.")
+        # Live runs this at every start (SEED_DEMO=1). Unit codes are unique only within an organisation, so the whole
+        # seed works inside one: otherwise a second client with a unit HT1 makes get_or_create find two and the start
+        # fails for every client.
+        with use_org(_seed_org()):
+            self._seed()
+
+    def _seed(self):
         for name, spec in ROLES.items():
             group, _ = Group.objects.get_or_create(name=name)
             perms = Permission.objects.none()
@@ -254,10 +286,16 @@ class Command(BaseCommand):
         if fy is None:
             return
         for doc_type, code, name in ((DocType.STOCK_ISSUE, "NRI", "Non-returnable issue"), (DocType.ITEM_MERGE, "IM", "Item merging"),
-                                     (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return")):
+                                     (DocType.INDENT, "IND", "Indent"), (DocType.PURCHASE_RETURN, "PRN", "Purchase return"),
+                                     (DocType.NRGP, "NG", "NRGP challan"), (DocType.RETURNABLE_ISSUE, "RGP", "Returnable issue (RGP out)")):
             NumberSeries.objects.get_or_create(
                 company=company, financial_year=fy, doc_type=doc_type, code=code,
                 defaults={"name": name, "prefix": f"{code}/26-27/", "is_default": True})
+        from apps.masters.models import Department
+
+        for code, name in (("AC01", "ACCOUNTS"), ("PR01", "PURCHASE DEPARTMENT"), ("QA01", "QUALITY ASSURANCE"),
+                           ("SA01", "DISPATCH & MARKETING"), ("ST01", "STORE DEPARTMENT")):
+            Department.objects.get_or_create(company=company, code=code, defaults={"name": name})
 
     def _seed_gate(self, company):
         """Gate entry / job work demo setup. Added later, so it also runs for existing companies."""
@@ -290,7 +328,7 @@ class Command(BaseCommand):
 
         so_series = NumberSeries.objects.get(company=company, financial_year=fy, doc_type=DocType.CUSTOMER_ORDER)
         order = CustomerOrder.objects.create(
-            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk),
+            company=company, financial_year=fy, series=so_series, number=NumberSeries.allocate(so_series.pk, date(2026, 4, 10)),
             date=date(2026, 4, 10), party=party, customer_po_no="DC/26-27/049", customer_po_date=date(2026, 4, 8),
             remarks="Job work order (demo)",
         )

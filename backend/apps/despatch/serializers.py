@@ -357,7 +357,7 @@ class PackingListSerializer(CompanyScopedSerializer):
         fy.check_date(validated["date"])
         validated["series"] = NumberSeries.in_year(validated["series"], fy)
         validated["financial_year"] = fy
-        validated["number"] = NumberSeries.allocate(validated["series"].pk)
+        validated["number"] = NumberSeries.allocate(validated["series"].pk, validated["date"])
         packing = PackingList.objects.create(**validated)
         _replace(packing.lines, PackingLine, "packing_list", packing, lines)
         services.refresh_weights(packing)

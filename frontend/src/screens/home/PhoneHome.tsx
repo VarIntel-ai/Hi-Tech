@@ -22,7 +22,6 @@ import { ButtonLink, cn, ErrorBanner } from '../../components/ui'
 import { today as localToday } from '../../format'
 import { isNativeApp } from '../../platform/server'
 import { AttentionRow, TONE_ICON } from './Dashboard'
-import { GlobalSearch } from './search'
 import { productionIdle, salesIdle } from './quiet'
 import { useMayOpen, useShowAll } from './shared'
 import {
@@ -54,10 +53,9 @@ export function PhoneHome() {
 
       {isNativeApp() && <DashboardCard d={d} />}
 
-      <GlobalSearch className="mt-4 w-full" />
-
+      {/* Search is in the header (and "Search" in the bottom bar), as on every screen. */}
       {(can('sales.add_salesinvoice') || can('sales.add_customerorder')) && (
-        <div className="ph-actions mt-3">
+        <div className="ph-actions mt-4">
           {can('sales.add_salesinvoice') && <ButtonLink tone="primary" size="medium" to="/sales/invoices/new" icon={RiAddLine}>New bill</ButtonLink>}
           {can('sales.add_customerorder') && <ButtonLink size="medium" to="/sales/orders/new" icon={RiShoppingCart2Line}>New order</ButtonLink>}
         </div>

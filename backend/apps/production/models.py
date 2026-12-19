@@ -20,12 +20,13 @@ from django.db import models
 from django.db.models import Q, Sum
 
 from apps.core.models import Company, FinancialYear, NumberSeries
+from apps.core.tenancy import OrgStamped
 
 ZERO = Decimal(0)
 QTY = dict(max_digits=14, decimal_places=3)
 
 
-class _Master(models.Model):
+class _Master(OrgStamped):
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     code = models.CharField(max_length=10)
     name = models.CharField(max_length=60)
@@ -76,7 +77,7 @@ class Reason(_Master):
         unique_together = [("company", "code")]
 
 
-class QualitySettings(models.Model):
+class QualitySettings(OrgStamped):
     """Default stores for production and QC (legacy ITLOC)."""
 
     company = models.OneToOneField(Company, on_delete=models.PROTECT, related_name="quality_settings")
@@ -100,7 +101,7 @@ class Approval(models.TextChoices):
     APPROVED = "A", "Approved"
 
 
-class Bom(models.Model):
+class Bom(OrgStamped):
     """What one unit of an item needs at a process (location), by revision. Approved revisions are locked."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -135,7 +136,7 @@ class Bom(models.Model):
         return qs.order_by("-rev_no", "-id").first()
 
 
-class BomLine(models.Model):
+class BomLine(OrgStamped):
     bom = models.ForeignKey(Bom, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     component = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -152,7 +153,7 @@ class BomLine(models.Model):
         return (Decimal(made) * self.qty * (1 + self.waste_pct / 100)).quantize(Decimal("0.001"))
 
 
-class InspectionPlan(models.Model):
+class InspectionPlan(OrgStamped):
     """Check sheet: what to measure on an item, by revision (legacy INSMAS/INSPARA)."""
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
@@ -178,7 +179,7 @@ class InspectionPlan(models.Model):
         return cls.objects.filter(item=item, status=Approval.APPROVED).order_by("-rev_no").first()
 
 
-class InspectionParameter(models.Model):
+class InspectionParameter(OrgStamped):
     plan = models.ForeignKey(InspectionPlan, on_delete=models.CASCADE, related_name="parameters")
     line_no = models.PositiveSmallIntegerField()
     parameter = models.CharField(max_length=100, help_text="e.g. Coating thickness")
@@ -198,7 +199,7 @@ class InspectionParameter(models.Model):
         return self.lsl is not None or self.usl is not None
 
 
-class WorkOrder(models.Model):
+class WorkOrder(OrgStamped):
     """Production plan / work order (legacy WOMAS, S4001). Approved orders can be produced against."""
 
     class Type(models.TextChoices):
@@ -240,7 +241,7 @@ class WorkOrder(models.Model):
         return f"WO {self.number}"
 
 
-class WorkOrderLine(models.Model):
+class WorkOrderLine(OrgStamped):
     work_order = models.ForeignKey(WorkOrder, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     item = models.ForeignKey("masters.Item", on_delete=models.PROTECT, related_name="+")
@@ -262,7 +263,7 @@ class WorkOrderLine(models.Model):
         return self.plan_qty - self.produced_qty(exclude_entry)
 
 
-class ProductionEntry(models.Model):
+class ProductionEntry(OrgStamped):
     """Daily production entry (legacy PMMAS, S4004; posting = S4006 authorisation)."""
 
     class Status(models.TextChoices):
@@ -297,7 +298,7 @@ class ProductionEntry(models.Model):
         return f"Production {self.number or '(draft #%s)' % self.pk}"
 
 
-class ProductionLine(models.Model):
+class ProductionLine(OrgStamped):
     entry = models.ForeignKey(ProductionEntry, on_delete=models.CASCADE, related_name="lines")
     line_no = models.PositiveSmallIntegerField()
     wo_line = models.ForeignKey(WorkOrderLine, on_delete=models.PROTECT, related_name="production_lines")
@@ -320,7 +321,7 @@ class ProductionLine(models.Model):
         return self.prod_qty - self.rej_qty
 
 
-class ProductionReason(models.Model):
+class ProductionReason(OrgStamped):
     """Rejected quantity by reason (kind R) or breakdown hours by reason (kind B). Legacy PMDATAD."""
 
     line = models.ForeignKey(ProductionLine, on_delete=models.CASCADE, related_name="reasons")
@@ -328,7 +329,7 @@ class ProductionReason(models.Model):
     qty = models.DecimalField(**QTY, validators=[MinValueValidator(Decimal("0.001"))], help_text="Parts, or hours for breakdowns")
 
 
-class ProductionConsumption(models.Model):
+class ProductionConsumption(OrgStamped):
     """Material used, worked out from the BOM (legacy backflush MIDATA)."""
 
     line = models.ForeignKey(ProductionLine, on_delete=models.CASCADE, related_name="consumption")
@@ -338,7 +339,7 @@ class ProductionConsumption(models.Model):
     is_customer_supplied = models.BooleanField(default=False)
 
 
-class Inspection(models.Model):
+class Inspection(OrgStamped):
     """Quality inspection of one production lot (legacy frmCMINSPARA), with the deviation decision on held parts."""
 
     class Result(models.TextChoices):
@@ -386,7 +387,7 @@ class Inspection(models.Model):
         return f"QC {self.production_line_id} {self.result}"
 
 
-class InspectionReading(models.Model):
+class InspectionReading(OrgStamped):
     inspection = models.ForeignKey(Inspection, on_delete=models.CASCADE, related_name="readings")
     parameter = models.ForeignKey(InspectionParameter, on_delete=models.PROTECT, related_name="+")
     values = models.JSONField(default=list, blank=True, help_text="Measured values, one per sample")

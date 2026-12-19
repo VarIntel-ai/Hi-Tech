@@ -5,6 +5,7 @@ import {
 import { useEffect, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../auth/session'
+import { brandName, useBranding } from '../../branding'
 import { useTheme } from '../../theme'
 import { FactoryBackdrop } from '../auth/Backdrop'
 
@@ -113,6 +114,7 @@ function SoonApp({ app, onOpen }: { app: App; onOpen: () => void }) {
 
 export function Launcher() {
   const { user, company, logout, can } = useSession()
+  const name = brandName(useBranding().data)
   const { resolved, setMode } = useTheme()
   const navigate = useNavigate()
   const [opening, setOpening] = useState<string | null>(null)
@@ -141,7 +143,7 @@ export function Launcher() {
           <div className="flex min-w-0 items-center gap-2.5">
             <img src="/favicon.svg" alt="" className="size-8 shrink-0" />
             <div className="min-w-0 leading-tight">
-              <div className="text-label-sm text-text-strong-950">Hi-Tech</div>
+              <div className="text-label-sm text-text-strong-950">{name}</div>
               <div className="truncate text-paragraph-xs text-text-sub-600">{company?.name ?? 'Workspace'}</div>
             </div>
           </div>
@@ -189,7 +191,7 @@ export function Launcher() {
 
         <footer className="flex items-center gap-2 pb-5 text-paragraph-xs text-text-sub-600">
           <RiShieldCheckLine className="size-4 shrink-0" />
-          One Hi-Tech sign-in for every app. Apps with a lock are not switched on for your company yet.
+          One {name} sign-in for every app. Apps with a lock are not switched on for your company yet.
         </footer>
       </div>
     </div>

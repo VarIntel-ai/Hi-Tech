@@ -8,10 +8,11 @@ import { CardFigures, Cards } from '../../components/CardList'
 import { Sheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Modal, Notice, PageHeader, Select, Table, Td, TextInput, Th, Tr,
+  Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, Modal, Notice, PageHeader, Select, Table, Td, TextInput, Th, Tr, useFilters,
 } from '../../components/ui'
 import { qty, today } from '../../format'
 import { useSeries } from '../purchase/common'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 interface PlanRow {
   item: number; item_code: string; item_name: string; uom: string; parties: { id: number; name: string }[]
@@ -94,9 +95,8 @@ export function ProductionPlan() {
   const now = new Date()
   const queryClient = useQueryClient()
   const { can } = useSession()
-  const [year, setYear] = useState(String(now.getFullYear()))
-  const [month, setMonth] = useState(String(now.getMonth() + 1))
-  const [upto, setUpto] = useState('')
+  const f = useFilters({ year: String(now.getFullYear()), month: String(now.getMonth() + 1), upto: '' })
+  const { year, month, upto } = f.applied
   const [plan, setPlan] = useState<Record<number, string>>({})
   const [confirming, setConfirming] = useState(false)
   const [made, setMade] = useState<{ id: number; number: string; location: string; lines: number }[]>([])
@@ -133,9 +133,9 @@ export function ProductionPlan() {
         <Notice tone="warning" className="mb-4">No approved BOM for {data.data?.missing_bom.join(', ')}: they can't be planned yet.</Notice>
       )}
       <div className="mb-3 grid grid-cols-2 gap-2">
-        <Select aria-label="Month" value={month} onChange={setMonth} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} />
-        <Select aria-label="Year" value={year} onChange={setYear} options={years} />
-        <InlineField label="Up to day" className="col-span-2"><TextInput className="w-full" type="number" inputMode="numeric" placeholder="All days" value={upto} onChange={setUpto} /></InlineField>
+        <Select aria-label="Month" value={month} onChange={(v) => f.apply({ month: v })} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} />
+        <Select aria-label="Year" value={year} onChange={(v) => f.apply({ year: v })} options={years} />
+        <InlineField label="Up to day" className="col-span-2"><TextInput className="w-full" type="number" inputMode="numeric" placeholder="All days" value={upto} onChange={(v) => f.apply({ upto: v })} /></InlineField>
       </div>
       <Cards items={rows} getKey={(r) => r.item} marked={(r) => n(plan[r.item]) > 0 && Boolean(r.bom)}
         empty={data.isLoading ? 'Loading…' : 'No customer schedule for this month. Enter schedules on the Monthly schedule screen.'}
@@ -208,10 +208,10 @@ export function ProductionPlan() {
         <Notice tone="warning" className="mb-4">No approved BOM for {data.data?.missing_bom.join(', ')}: their material is not counted and they can't be planned yet.</Notice>
       )}
       <Card flush title="Plan" className="mb-4">
-        <FilterBar>
-          <InlineField label="Month"><Select className="w-40" value={month} onChange={setMonth} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} /></InlineField>
-          <InlineField label="Year"><Select className="w-28" value={year} onChange={setYear} options={years} /></InlineField>
-          <InlineField label="Deliveries up to day"><TextInput className="w-24" type="number" placeholder="All" value={upto} onChange={setUpto} /></InlineField>
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="Month"><Select className="w-40" value={f.draft.month} onChange={f.set('month')} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} /></InlineField>
+          <InlineField label="Year"><Select className="w-28" value={f.draft.year} onChange={f.set('year')} options={years} /></InlineField>
+          <InlineField label="Deliveries up to day"><TextInput className="w-24" type="number" placeholder="All" value={f.draft.upto} onChange={f.set('upto')} /></InlineField>
         </FilterBar>
         <div className="p-2">
           <Table dense>
@@ -261,7 +261,8 @@ function MakeDialog({ rows, plan, busy, error, onClose, onSubmit }: {
   const series = useSeries('WO')
   const [pick, setPick] = useState<number | null>(null)
   const [when, setWhen] = useState(today())
-  const chosen = pick ?? series.data?.find((s) => s.is_default)?.id ?? series.data?.[0]?.id ?? null
+  const seriesList = useDocSeries(series.data, when, pick, true, setPick)
+  const chosen = pick
   const shared = rows.filter((r) => r.is_jobwork && r.parties.length > 1)
   return (
     <Modal title="Make draft work orders" icon={RiHammerLine} onClose={onClose}
@@ -272,8 +273,7 @@ function MakeDialog({ rows, plan, busy, error, onClose, onSubmit }: {
       </>}>
       <div className="flex flex-col gap-3">
         <ErrorBanner error={error} />
-        <InlineField label="Series"><Select className="w-64" value={chosen ?? ''} onChange={(v) => setPick(Number(v))}
-          options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} /></InlineField>
+        <InlineField label="Series"><SeriesSelect className="w-72" list={seriesList} value={chosen} onChange={setPick} /></InlineField>
         <InlineField label="Date"><TextInput type="date" className="w-44" value={when} onChange={setWhen} /></InlineField>
         <ul className="text-paragraph-sm text-text-sub-600">
           {rows.map((r) => <li key={r.item}>{r.item_code}: <span className="font-medium text-text-strong-950">{qty(plan[r.item])}</span> at {r.bom_location}</li>)}

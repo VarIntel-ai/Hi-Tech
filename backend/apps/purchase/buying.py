@@ -32,7 +32,7 @@ from .models import (
     PurchaseOrderLine,
     PurchaseReturn,
 )
-from .services import LINE_FIELDS, compute, recalculate_order, supply_kind
+from .services import LINE_FIELDS, compute, recalculate_order, supply_kind, tag_unit, units_of
 
 K = LedgerAccount.SystemKey
 ZERO = Decimal(0)
@@ -54,7 +54,7 @@ def approve_indent(indent, *, user=None, request=None):
         raise ValidationError("Add at least one item.")
     indent.status, indent.approved_by, indent.approved_at = Indent.Status.APPROVED, user, timezone.now()
     indent.save(update_fields=["status", "approved_by", "approved_at", "updated_at"])
-    audit.record("POST", indent, user=user, request=request, changes={"approved": True})
+    audit.record("APPROVE", indent, user=user, request=request, changes={"approved": True, "screen": "Indent"})
     return indent
 
 
@@ -64,7 +64,7 @@ def cancel_indent(indent, *, reason, close=False, user=None, request=None):
     indent = Indent.objects.select_for_update().get(pk=indent.pk)
     if not reason:
         raise ValidationError({"reason": "Give a reason."})
-    ordered = any(l.ordered_qty() for l in indent.lines.all())
+    ordered = any(l.ordered_qty() or l.issued_qty() for l in indent.lines.all())
     if close:
         if indent.status != Indent.Status.APPROVED:
             raise ValidationError("Only an approved indent can be closed.")
@@ -73,7 +73,7 @@ def cancel_indent(indent, *, reason, close=False, user=None, request=None):
         if indent.status in (Indent.Status.CANCELLED, Indent.Status.CLOSED):
             raise ValidationError("This indent is already closed or cancelled.")
         if ordered:
-            raise ValidationError("Purchase orders are made against this indent. Close it instead, so the rest is not ordered.")
+            raise ValidationError("Purchase orders or returnable issues are made against this indent. Close it instead, so the rest is not used.")
         indent.status = Indent.Status.CANCELLED
     indent.cancel_reason = reason[:200]
     indent.save(update_fields=["status", "cancel_reason", "updated_at"])
@@ -101,6 +101,8 @@ def check_order_indents(order):
             continue
         if il.indent.company_id != order.company_id or il.item_id != line.item_id:
             raise ValidationError(f"Line {line.line_no}: the indent line is for another item.")
+        if il.indent.purpose != Indent.Purpose.PURCHASE:
+            raise ValidationError(f"Line {line.line_no}: {il.indent} is an issue requisition; it is issued from the store, not ordered.")
         if il.indent.status not in (Indent.Status.APPROVED, Indent.Status.CLOSED):
             raise ValidationError(f"Line {line.line_no}: {il.indent} is not approved.")
         others = il.ordered_qty(exclude_order=order)
@@ -114,14 +116,15 @@ def refresh_order_indents(order):
 
 
 def pending_indent_lines(company, *, item=None, department=None):
+    units = units_of(company)
     lines = (
-        IndentLine.objects.filter(indent__company=company, indent__status=Indent.Status.APPROVED)
-        .select_related("indent", "item__uom").order_by("indent__date", "indent_id", "line_no")
+        IndentLine.objects.filter(indent__company__in=units, indent__status=Indent.Status.APPROVED, indent__purpose=Indent.Purpose.PURCHASE)
+        .select_related("indent__department", "item__uom").order_by("indent__date", "indent_id", "line_no")
     )
     if item:
         lines = lines.filter(item_id=item)
     if department:
-        lines = lines.filter(indent__department__iexact=department)
+        lines = lines.filter(indent__department_id=department) if str(department).isdigit() else lines.filter(indent__department__name__iexact=department)
     today = timezone.localdate()
     rows = []
     for l in lines:
@@ -130,13 +133,13 @@ def pending_indent_lines(company, *, item=None, department=None):
         if balance <= 0:
             continue
         need = l.required_by or l.indent.required_by
-        rows.append({
+        rows.append(tag_unit({
             "indent_line": l.pk, "indent": l.indent_id, "indent_number": l.indent.number, "indent_date": l.indent.date,
-            "department": l.indent.department, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
+            "department": l.indent.department.name, "department_id": l.indent.department_id, "priority": l.indent.priority, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "qty": _q(l.qty), "ordered_qty": _q(ordered), "balance_qty": _q(balance),
             "required_by": need, "overdue": bool(need and need < today), "purpose": l.purpose,
-            "stock": _q(stock_on_hand(l.item)), "last_rate": str(last_rate(company, l.item) or ""),
-        })
+            "stock": _q(stock_on_hand(l.item, owner=None)), "last_rate": str(last_rate(l.indent.company_id, l.item) or ""),
+        }, l.indent.company_id, units))
     return rows
 
 
@@ -162,7 +165,7 @@ def order_from_indent(company, *, party, series, date, lines, user=None):
     if party.company_id != company.pk:
         raise ValidationError({"party": "Unknown supplier."})
     order = PurchaseOrder.objects.create(
-        company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk), date=date, party=party,
+        company=company, financial_year=fy, series=series, number=NumberSeries.allocate(series.pk, date), date=date, party=party,
         valid_from=date, created_by=user,
     )
     for n, row in enumerate(lines, start=1):
@@ -184,21 +187,24 @@ def order_from_indent(company, *, party, series, date, lines, user=None):
 # ---------------------------------------------------------------- incoming inspection
 
 
-def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, rate=ZERO, reference, source):
+def _move(company, item, location, when, *, qty_in=ZERO, qty_out=ZERO, rate=ZERO, reference, source, owner_id=None):
     StockMovement.objects.create(company=company, item=item, location=location, date=when, qty_in=qty_in, qty_out=qty_out,
-                                 rate=rate, reference=reference[:60], source_model=source._meta.label, source_id=source.pk)
+                                 rate=rate, reference=reference[:60], source_model=source._meta.label, source_id=source.pk,
+                                 owner_id=owner_id)
 
 
 def _reverse(source, reference, *, check=True):
     for m in list(StockMovement.objects.filter(source_model=source._meta.label, source_id=source.pk)):
-        if check and m.qty_in > 0 and not source.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True) < m.qty_in:
+        if check and m.qty_in > 0 and not source.company.allow_negative_stock and stock_on_hand(m.item, m.location, lock=True, owner=m.owner) < m.qty_in:
             raise ValidationError(f"{m.item.code} at {m.location.code} has already been used or sent out; it can't be taken back.")
-        _move(m.company, m.item, m.location, m.date, qty_in=m.qty_out, qty_out=m.qty_in, rate=m.rate, reference=reference, source=source)
+        _move(m.company, m.item, m.location, m.date, qty_in=m.qty_out, qty_out=m.qty_in, rate=m.rate, reference=reference, source=source,
+              owner_id=m.owner_id)
 
 
 def pending_incoming(company, *, party=None):
+    units = units_of(company)
     lines = (
-        MaterialReceiptLine.objects.filter(receipt__company=company, receipt__status=MaterialReceipt.Status.AUTHORISED,
+        MaterialReceiptLine.objects.filter(receipt__company__in=units, receipt__status=MaterialReceipt.Status.AUTHORISED,
                                            qc_location__isnull=False)
         .select_related("receipt__party", "item__uom", "location", "qc_location").order_by("receipt__date", "receipt_id", "line_no")
     )
@@ -209,12 +215,12 @@ def pending_incoming(company, *, party=None):
         pending = l.inspection_pending()
         if pending <= 0:
             continue
-        rows.append({
+        rows.append(tag_unit({
             "mrn_line": l.pk, "receipt": l.receipt_id, "receipt_number": l.receipt.number, "receipt_date": l.receipt.date,
             "party": l.receipt.party_id, "party_name": l.receipt.party.name, "item": l.item_id, "item_code": l.item.code,
             "item_name": l.item.name, "uom": l.item.uom.code, "received_qty": _q(l.accepted_qty), "pending_qty": _q(pending),
             "store": l.location.code, "qc_store": l.qc_location.code, "age_days": (timezone.localdate() - l.receipt.date).days,
-        })
+        }, l.receipt.company_id, units))
     return rows
 
 
@@ -244,7 +250,7 @@ def inspect(company, *, mrn_line, date, accepted, rejected, reject_reason=None, 
         report_no=report_no[:30], remarks=remarks[:300], inspected_by=user,
     )
     ref = f"Incoming QC {line.receipt.number}"
-    stock_on_hand(line.item, line.qc_location, lock=True)
+    stock_on_hand(line.item, line.qc_location, lock=True, owner=None)
     _move(company, line.item, line.qc_location, date, qty_out=accepted + rejected, rate=line.rate, reference=ref, source=insp)
     if accepted:
         _move(company, line.item, line.location, date, qty_in=accepted, rate=line.rate, reference=ref, source=insp)
@@ -352,10 +358,10 @@ def post_return(ret, *, user=None, request=None):
         if l.item.is_stocked:
             need[(l.item, l.location)] = need.get((l.item, l.location), ZERO) + l.qty
     for (item, location), qty in need.items():
-        available = stock_on_hand(item, location, lock=True)
+        available = stock_on_hand(item, location, lock=True, owner=None)
         if not company.allow_negative_stock and available < qty:
             raise ValidationError(f"Not enough {item.code} at {location.code}: {_q(available)} available, {_q(qty)} to return.")
-    ret.number = NumberSeries.allocate(ret.series_id)
+    ret.number = NumberSeries.allocate(ret.series_id, ret.date)
     for l in lines:
         if l.item.is_stocked:
             _move(company, l.item, l.location, ret.date, qty_out=l.qty, rate=l.net_rate, reference=f"Purchase return {ret.number}", source=ret)

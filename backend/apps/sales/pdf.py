@@ -98,7 +98,10 @@ def _page(doc, copy, is_invoice):
     width = A4[0] - 20 * mm
     einv = getattr(doc, "einvoice", None)
     job_work = is_invoice and doc.job_work
-    title = ("JOB WORK INVOICE" if job_work else "TAX INVOICE") if is_invoice else doc.get_note_type_display().upper()
+    # CMC prints "Tax Invoice" on job work bills too, with the sale type (JOB WORK SALE) under it; a SERVICE bill
+    # (BILLMAS.S_TYPE, every line a service) is titled "Service invoice".
+    sale_type = doc.get_sale_type() if is_invoice else ""
+    title = ("SERVICE INVOICE" if sale_type == "SERVICE" else "TAX INVOICE") if is_invoice else doc.get_note_type_display().upper()
     if doc.status == "X":
         title += " (CANCELLED)"
     elif doc.status == "D":
@@ -119,7 +122,8 @@ def _page(doc, copy, is_invoice):
         + (f"<br/>Phone: {company.phone}  Email: {company.email}" if company.phone or company.email else "")
     )
     header = Table(
-        [[_p(seller, ParagraphStyle("s", parent=SMALL, fontSize=8.5, leading=11)), [Paragraph(safe_markup(title), TITLE), _p(copy, SMALL_B)]]],
+        [[_p(seller, ParagraphStyle("s", parent=SMALL, fontSize=8.5, leading=11)),
+          [Paragraph(safe_markup(title), TITLE), *([_p("Job work", SMALL_B)] if job_work else []), _p(copy, SMALL_B)]]],
         colWidths=[width * 0.62, width * 0.38],
     )
     header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
@@ -133,21 +137,35 @@ def _page(doc, copy, is_invoice):
         meta.append([
             "PO no. & date",
             f"{doc.customer_po_no} {doc.customer_po_date:%d-%m-%Y}" if doc.customer_po_date else (doc.customer_po_no or "-"),
-            "Vendor code", doc.party.vendor_code or "-",
+            "Vendor code", (doc.vendor_code if doc.posted_at else doc.party.vendor_code) or "-",
         ])
         meta.append([
-            "Credit days", str(doc.party.credit_days or "-"),
+            # As billed: the due date frozen on the bill (CMC BILLMAS.CR_DAYS), not the party's credit days today.
+            "Credit days", str(doc.credit_days) if doc.credit_days else "-",
             "Payment due date", doc.due_date.strftime("%d-%m-%Y") if doc.due_date else "-",
         ])
     elif doc.against_invoice_id:
         inv = doc.against_invoice
         meta.append(["Against invoice", f"{inv.number} dt. {inv.date:%d-%m-%Y}", "Reason", doc.get_reason_display()])
+    if not is_invoice and doc.customer_ref_no:
+        ref_date = f" dt. {doc.customer_ref_date:%d-%m-%Y}" if doc.customer_ref_date else ""
+        meta.append(["Your debit note", f"{doc.customer_ref_no}{ref_date}", "GST reason", doc.get_gst_reason_display() or "-"])
     meta_t = Table([[_p(a, SMALL_B), _p(b), _p(c, SMALL_B), _p(d)] for a, b, c, d in meta],
                    colWidths=[width * 0.16, width * 0.34, width * 0.16, width * 0.34])
     meta_t.setStyle(GRID)
 
-    buyer = f"<b>{doc.bill_name}</b><br/>{doc.bill_address}<br/>{doc.bill_state.name if doc.bill_state else ''}" \
+    party = doc.party
+    # The party's print name (legacy ACMAS.AC_NAME_L) when set; the e-invoice keeps the legal name in bill_name.
+    buyer = f"<b>{party.print_name.strip() or doc.bill_name}</b><br/>{doc.bill_address}<br/>{doc.bill_state.name if doc.bill_state else ''}" \
             f" (State code {doc.bill_state.code if doc.bill_state else '-'})<br/>GSTIN: <b>{doc.bill_gstin or 'Unregistered'}</b>"
+    # CMC also prints the buyer's PAN, contact person, mobile and email.
+    if party.pan:
+        buyer += f"  PAN: {party.pan}"
+    contact = "  ".join(x for x in (party.contact_person, party.phone) if x)
+    if contact:
+        buyer += f"<br/>Contact: {contact}"
+    if party.email:
+        buyer += f"<br/>Email: {party.email}"
     ship = getattr(doc, "ship_to", None)
     consignee = (
         f"<b>{ship.name}</b><br/>{ship.address1} {ship.address2}<br/>{ship.city} - {ship.pincode}, {ship.state.name}"
@@ -157,21 +175,38 @@ def _page(doc, copy, is_invoice):
                      [_p(buyer), _p(consignee)]], colWidths=[width / 2, width / 2])
     parties.setStyle(GRID)
 
-    cols = ["#", "Description", "HSN/SAC", "Qty", "Unit", "Rate", "Disc.", "Taxable", "GST %", "Tax", "Total"]
+    lines = list(doc.lines.all())
+    # Each tax with its own rate and amount, as CMC prints them (R_CGST / CGST_AMT ...) and GST rule 46 asks.
+    inter_state = any(line.igst_amount for line in lines)
+    tax_heads = ["IGST"] if inter_state else ["CGST", "SGST"]
+    cols = ["#", "Description", "HSN/SAC", "Qty", "Unit", "Rate", "Disc.", "Taxable", *tax_heads, "Total"]
     rows = [[_p(c, SMALL_B) for c in cols]]
-    for line in doc.lines.all():
+    for line in lines:
         desc = line.description
         code = getattr(line, "customer_item_code", "")
         if code:
-            desc += f"<br/><font size=6.5>Part no.: {code}</font>"
-        tax = line.cgst_amount + line.sgst_amount + line.igst_amount + line.cess_amount
+            desc += f"<br/>Part no.: {code}"
+        # Boxes and box breakdown, as CMC prints them (T_CASE, P_SIZE1 / P_SIZE2).
+        boxes = getattr(line, "packets", 0)
+        breakdown = getattr(line, "breakdown", "")
+        if boxes or breakdown:
+            # _p escapes the text (only <b> and <br/> survive), so no markup of our own here.
+            box_text = f"Boxes: {boxes}" if boxes else ""
+            if breakdown:
+                box_text += f" ({breakdown})" if box_text else breakdown
+            desc += f"<br/>{box_text}"
+        if inter_state:
+            taxes = [_tax_cell(line.gst_rate, line.igst_amount)]
+        else:
+            taxes = [_tax_cell(line.gst_rate / 2, line.cgst_amount), _tax_cell(line.gst_rate / 2, line.sgst_amount)]
         rows.append([
             _p(line.line_no), _p(desc), _p(line.hsn_code), _p(_qty(line.qty)), _p(line.uqc), _p(_rate(line.rate)),
-            _p(_money(line.discount_amount)), _p(_money(line.taxable_value)), _p(f"{line.gst_rate:g}"),
-            _p(_money(tax)), _p(_money(line.line_total)),
+            _p(_money(line.discount_amount)), _p(_money(line.taxable_value)), *taxes, _p(_money(line.line_total)),
         ])
-    lines_t = Table(rows, colWidths=[w * width for w in (0.04, 0.18, 0.09, 0.06, 0.06, 0.08, 0.06, 0.11, 0.07, 0.12, 0.13)], repeatRows=1)
+    widths = (0.04, 0.19, 0.09, 0.07, 0.06, 0.07, 0.06, 0.11) + ((0.18,) if inter_state else (0.09, 0.09)) + (0.13,)
+    lines_t = Table(rows, colWidths=[w * width for w in widths], repeatRows=1)
     lines_t.setStyle(TableStyle([*GRID.getCommands(), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee"))]))
+    hsn_t = _hsn_summary(doc, lines, inter_state, width)
 
     totals = [["Total taxable value", _money(doc.taxable_value - getattr(doc, "freight_amount", 0))]]
     if is_invoice and doc.freight_amount:
@@ -193,25 +228,38 @@ def _page(doc, copy, is_invoice):
         f"<b>GST in words:</b> {rupees_in_words(doc.tax_amount)}"
     )
     left = [_p(words)]
+    if not is_invoice and _note_transport(doc):
+        left += [Spacer(1, 2 * mm), _p(_note_transport(doc))]
     if is_invoice:
         ewb_no, ewb_until = _eway_bill(doc, einv)
+        ewb_date = None
+        if not ewb_no and doc.manual_ewb_no:
+            # Made on the portal by hand (CMC ST38_NO): printed with its date when one was typed.
+            ewb_no, ewb_date = doc.manual_ewb_no, doc.manual_ewb_date
         removal = _local(doc.removal_at or doc.posted_at)
+        prepared = _local(doc.created_at)
         weight = f"{_qty(doc.gross_weight_kg)} kg" if doc.gross_weight_kg else "-"
         transport = (
             f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Mode:</b> {doc.get_transport_mode_display()}  "
             f"<b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
             + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
             + f"<br/><b>LR no.:</b> {doc.lr_no or '-'}  "
-            f"<b>Packages:</b> {doc.packages or '-'}  <b>Gross weight:</b> {weight}<br/>"
+            f"<b>Packages:</b> {doc.packages or '-'}"
+            + (f" ({doc.packing_note})" if doc.packing_note else "")
+            + f"  <b>Gross weight:</b> {weight}"
+            + (f"  <b>Doc. through:</b> {doc.doc_through}" if doc.doc_through else "")
+            + "<br/>"
+            f"<b>Date & time of preparation:</b> {prepared.strftime('%d-%m-%Y %I:%M %p') if prepared else '-'}  "
             f"<b>Date & time of removal:</b> {removal.strftime('%d-%m-%Y %I:%M %p') if removal else '-'}"
-            + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
+            + (f"<br/><b>E-way bill no.:</b> {ewb_no}" + (f" dt. {ewb_date:%d-%m-%Y}" if ewb_date else "")
+               + (f"  valid until {ewb_until:%d-%m-%Y}" if ewb_until else "")
                if ewb_no else "")
         )
         left += [Spacer(1, 2 * mm), _p(transport)]
     if company.bank_account_no:
         left += [Spacer(1, 2 * mm), _p(
             f"<b>Bank:</b> {company.bank_name}, {company.bank_branch}<br/><b>A/c no.:</b> {company.bank_account_no}  "
-            f"<b>IFSC:</b> {company.bank_ifsc}"
+            f"<b>IFSC:</b> {company.bank_ifsc}" + (f"  <b>MICR:</b> {company.bank_micr}" if company.bank_micr else "")
         )]
     if doc.remarks:
         left += [Spacer(1, 2 * mm), _p(f"<b>Remarks:</b> {doc.remarks}")]
@@ -220,7 +268,7 @@ def _page(doc, copy, is_invoice):
                                  ("LEFTPADDING", (1, 0), (1, 0), 0), ("RIGHTPADDING", (1, 0), (1, 0), 0)]))
 
     story = [header, Spacer(1, 2 * mm), meta_t, Spacer(1, 2 * mm), parties, Spacer(1, 2 * mm), lines_t,
-             Spacer(1, 2 * mm), summary]
+             Spacer(1, 2 * mm), summary, Spacer(1, 2 * mm), hsn_t]
     if job_work:
         story += [Spacer(1, 2 * mm), *_annexure(doc, width)]
 
@@ -236,13 +284,73 @@ def _page(doc, copy, is_invoice):
     terms = company.invoice_terms or "Subject to local jurisdiction."
     sign = Table(
         [[_p(f"<b>Terms & conditions</b><br/>{terms}"),
-          _p(f"For <b>{s.legal_name}</b><br/><br/><br/><br/>Authorised signatory")]],
+          _p(f"For <b>{s.legal_name}</b><br/><br/><br/><br/>{signatory_text(company)}")]],
         colWidths=[width * 0.62, width * 0.38],
     )
     sign.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                               ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
     story += [Spacer(1, 2 * mm), KeepTogether(sign)]
     return story
+
+
+def signatory_text(company):
+    """Under the signature: the authorised signatory's name and designation when set (CMC AU_NAME / AU_STAT),
+    then "Authorised signatory", as CMC prints them."""
+    name = (company.signatory_name or "").strip()
+    designation = (company.signatory_designation or "").strip()
+    parts = [p for p in (f"<b>{name}</b>" if name else "", designation) if p]
+    return "<br/>".join([*parts, "Authorised signatory"])
+
+
+def _note_transport(doc):
+    """The transport block of a debit/credit note: how returned goods came back (CMC BILLMAS_DC VEH_NO, D_NAME,
+    TRANSPORT, T_CASE, PACKING). Empty when none of it was filled."""
+    if not (doc.vehicle_no or doc.driver_name or doc.transporter_name or doc.packages or doc.packing_note or doc.doc_through):
+        return ""
+    return (
+        f"<b>Transporter:</b> {doc.transporter_name or '-'}  <b>Vehicle no.:</b> {doc.vehicle_no or '-'}"
+        + (f"  <b>Driver:</b> {doc.driver_name}" if doc.driver_name else "")
+        + f"<br/><b>Packages:</b> {doc.packages or '-'}" + (f" ({doc.packing_note})" if doc.packing_note else "")
+        + (f"  <b>Doc. through:</b> {doc.doc_through}" if doc.doc_through else "")
+    )
+
+
+def _tax_cell(rate, amount):
+    return _p(f"{rate:g}%<br/>{_money(amount)}")
+
+
+def _hsn_summary(doc, lines, inter_state, width):
+    """HSN-wise tax summary, as CMC prints it under the lines (vsBillHSNValue): one row per HSN and rate."""
+    from apps.masters.models import Hsn
+
+    groups = {}
+    for line in lines:
+        g = groups.setdefault((line.hsn_code, line.gst_rate), {"taxable": Decimal(0), "cgst": Decimal(0),
+                                                               "sgst": Decimal(0), "igst": Decimal(0)})
+        g["taxable"] += line.taxable_value
+        g["cgst"] += line.cgst_amount
+        g["sgst"] += line.sgst_amount
+        g["igst"] += line.igst_amount
+    names = dict(Hsn.objects.filter(company=doc.company, code__in={code for code, _ in groups}).values_list("code", "description"))
+    tax_heads = ["IGST rate", "IGST amount"] if inter_state else ["CGST rate", "CGST amount", "SGST rate", "SGST amount"]
+    data = [[_p(h, SMALL_B) for h in ["HSN/SAC", "Description", "Taxable value", *tax_heads, "Total tax"]]]
+    total = {"taxable": Decimal(0), "cgst": Decimal(0), "sgst": Decimal(0), "igst": Decimal(0)}
+    for (code, rate), g in groups.items():
+        for k in total:
+            total[k] += g[k]
+        taxes = ([f"{rate:g}%", _money(g["igst"])] if inter_state
+                 else [f"{rate / 2:g}%", _money(g["cgst"]), f"{rate / 2:g}%", _money(g["sgst"])])
+        data.append([_p(code), _p(names.get(code, "")), _p(_money(g["taxable"])), *[_p(t) for t in taxes],
+                     _p(_money(g["cgst"] + g["sgst"] + g["igst"]))])
+    taxes = [""] + [_p(_money(total["igst"]), SMALL_B)] if inter_state else \
+        ["", _p(_money(total["cgst"]), SMALL_B), "", _p(_money(total["sgst"]), SMALL_B)]
+    data.append([_p("Total", SMALL_B), "", _p(_money(total["taxable"]), SMALL_B), *taxes,
+                 _p(_money(total["cgst"] + total["sgst"] + total["igst"]), SMALL_B)])
+    widths = (0.1, 0.3, 0.14) + ((0.12, 0.17) if inter_state else (0.07, 0.11, 0.07, 0.11)) + (0.1,)
+    widths = [w / sum(widths) * width for w in widths]
+    table = Table(data, colWidths=widths, repeatRows=1)
+    table.setStyle(TableStyle([*GRID.getCommands(), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee"))]))
+    return KeepTogether(table)
 
 
 def _eway_bill(doc, einv):

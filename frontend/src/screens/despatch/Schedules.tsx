@@ -1,6 +1,6 @@
 import {
   RiAddLine, RiArrowLeftLine, RiCalendarEventLine, RiCalendarScheduleLine, RiDeleteBinLine, RiFileExcel2Line, RiFileCopyLine,
-  RiSaveLine, RiSearchLine, RiUser3Line,
+  RiSaveLine, RiUser3Line, RiSearchLine,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
@@ -13,10 +13,11 @@ import { Lookup } from '../../components/Lookup'
 import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading, Notice,
-  PageHeader, Pager, Select, Table, Td, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Notice,
+  PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useDebounced } from '../../components/ui'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, dateTime, firstOfMonth, localInput, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const daysIn = (y: number, m: number) => new Date(y, m, 0).getDate()
@@ -24,73 +25,80 @@ const sumDays = (d: Record<string, string>) => Object.values(d).reduce((s, v) =>
 
 // ---------------------------------------------------------------- DI schedule (S5004)
 
+const DI_COLUMNS: GridColumn<DeliveryInstruction>[] = [
+  { key: 'date', label: 'Date', width: 110, fixed: true, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="font-medium text-text-strong-950">{date(r.date)}</span> },
+  { key: 'party', label: 'Customer', width: 260, filter: 'text', text: (r) => `${r.party_name} ${r.party_code}`,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-text-sub-600">{r.party_code}</span><UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'di_numbers', label: 'DI numbers', width: 280, filter: 'text', sortable: false, text: (r) => r.di_numbers.join(', '),
+    cell: (r) => <span className="text-text-sub-600">{r.di_numbers.slice(0, 6).join(', ')}{r.di_numbers.length > 6 ? ` +${r.di_numbers.length - 6}` : ''}</span> },
+  { key: 'lines', label: 'Lines', width: 80, align: 'right', filter: 'number', cell: (r) => r.lines.length },
+  { key: 'qty', label: 'Total qty', width: 110, align: 'right', filter: 'number', text: (r) => r.total_qty, cell: (r) => qty(r.total_qty) },
+]
+
 export function DiList() {
+  return useIsPhone() ? <DiListPhone /> : <DiListGrid />
+}
+
+function DiListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const grid = useGrid(DI_COLUMNS, { from: firstOfMonth(), to: '' })
+  const { f, page, size } = grid
+  const { from, to } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/despatch/delivery-instructions', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = can('despatch.add_deliveryinstruction')
+    ? [{ label: 'New DI', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/despatch/di/new') }] : []
+  return (
+    <div>
+      <PageHeader title="DI schedule" code="S5004" icon={RiCalendarEventLine}
+        description="Customers' delivery instructions: what to deliver, when. One entry per customer per day." />
+      <DataGrid listKey="despatch-di" title="DI schedule" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/despatch/di/${r.id}`)} actions={actions} noun="DI entries"
+        onRefresh={() => void list.refetch()}
+        summary={from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'onwards'}</b></> : 'All dates'}
+        empty="No DI match. Widen the period or clear a filter."
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+        </>} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function DiListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const [from, setFrom] = useState(firstOfMonth())
   const [to, setTo] = useState('')
-  const [page, setPage] = useState(1)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<DeliveryInstruction>('/despatch/delivery-instructions/', { search: debounced, date_from: from, date_to: to }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/despatch/delivery-instructions', debounced, from, to, page],
-    queryFn: () => api<Page<DeliveryInstruction>>(`/despatch/delivery-instructions/${qs({ search: debounced, date_from: from, date_to: to, page })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<DeliveryInstruction>('/despatch/delivery-instructions/', { search: debounced, date_from: from, date_to: to }, true)
   return (
     <div>
       <PageHeader title="DI schedule" code="S5004" icon={RiCalendarEventLine}
         description="Customers' delivery instructions: what to deliver, when. One entry per customer per day.">
         {can('despatch.add_deliveryinstruction') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/di/new">New DI</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <div className="mb-3 flex flex-col gap-2">
-            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Customer or DI no." value={search} onChange={setSearch} />
-            <div className="grid grid-cols-2 gap-2">
-              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
-              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
-            </div>
-          </div>
-          <CardList list={cards} noun="DI entries" getKey={(r) => r.id} empty="No DI for these dates." onOpen={(r) => navigate(`/despatch/di/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.party_name} right={qty(r.total_qty)}
-                subtitle={r.di_numbers.length ? `DI ${r.di_numbers.slice(0, 4).join(', ')}${r.di_numbers.length > 4 ? ` +${r.di_numbers.length - 4}` : ''}` : undefined}
-                meta={`${date(r.date)} · ${r.lines.length} line${r.lines.length === 1 ? '' : 's'}`} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Customer or DI no." value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Date</Th><Th>Customer</Th><Th>DI numbers</Th><Th align="right">Lines</Th><Th align="right">Total qty</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/despatch/di/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td muted>{r.di_numbers.slice(0, 6).join(', ')}{r.di_numbers.length > 6 ? ` +${r.di_numbers.length - 6}` : ''}</Td>
-                  <Td align="right">{r.lines.length}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiCalendarEventLine}>No DI in this period.</EmptyRow>}
-            </tbody>
-          </Table>
+      <div className="mb-3 flex flex-col gap-2">
+        <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Customer or DI no." value={search} onChange={setSearch} />
+        <div className="grid grid-cols-2 gap-2">
+          <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={setFrom} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={setTo} /></InlineField>
         </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="DI entries" />}
-      </Card>
-      )}
+      </div>
+      <CardList list={cards} noun="DI entries" getKey={(r) => r.id} empty="No DI for these dates." onOpen={(r) => navigate(`/despatch/di/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.party_name} right={qty(r.total_qty)}
+            subtitle={r.di_numbers.length ? `DI ${r.di_numbers.slice(0, 4).join(', ')}${r.di_numbers.length > 4 ? ` +${r.di_numbers.length - 4}` : ''}` : undefined}
+            meta={`${date(r.date)} · ${r.lines.length} line${r.lines.length === 1 ? '' : 's'}`} />
+        )} />
     </div>
   )
 }
@@ -225,67 +233,78 @@ export function DiEditor() {
 
 // ---------------------------------------------------------------- monthly schedule (S5033)
 
+const MONTH_OPTIONS = MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))
+
+const SCHEDULE_COLUMNS: GridColumn<MonthlySchedule>[] = [
+  { key: 'party', label: 'Customer', width: 280, fixed: true, filter: 'text', text: (r) => `${r.party_name} ${r.party_code}`,
+    cell: (r) => <span title={r.party_name} className="font-medium text-text-strong-950">{r.party_name} <span className="font-normal text-text-sub-600">{r.party_code}</span><UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'month', label: 'Month', width: 150, filter: false, text: (r) => `${MONTHS[r.month - 1]} ${r.year}`, cell: (r) => `${MONTHS[r.month - 1]} ${r.year}` },
+  { key: 'schedule_date', label: 'Schedule date', width: 130, filter: 'date', text: (r) => date(r.schedule_date), cell: (r) => <span className="text-text-sub-600">{date(r.schedule_date)}</span> },
+  { key: 'items', label: 'Items', width: 80, align: 'right', filter: 'number', cell: (r) => r.lines.length },
+  { key: 'qty', label: 'Total qty', width: 110, align: 'right', filter: false, sortable: false, text: (r) => r.total_qty, cell: (r) => qty(r.total_qty) },
+]
+
 export function ScheduleList() {
+  return useIsPhone() ? <ScheduleListPhone /> : <ScheduleListGrid />
+}
+
+function ScheduleListGrid() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const now = new Date()
+  const grid = useGrid(SCHEDULE_COLUMNS, { year: String(now.getFullYear()), month: String(now.getMonth() + 1) })
+  const { f, page, size } = grid
+  const year = f.applied.year
+  const month = f.applied.month
+  const fetchPage = (p: number, n: number) =>
+    api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ ...grid.params, year, month, page: p, page_size: n })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/despatch/schedules', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = can('despatch.add_monthlyschedule')
+    ? [{ label: 'New schedule', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/despatch/schedules/new') }] : []
+  return (
+    <div>
+      <PageHeader title="Monthly schedules" code="S5033" icon={RiCalendarScheduleLine}
+        description="Each customer's schedule for the month, item by item and day by day, with the next two months as tentative." />
+      <DataGrid listKey="despatch-schedules" title="Monthly schedules" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/despatch/schedules/${r.id}`)} actions={actions} noun="schedules"
+        onRefresh={() => void list.refetch()}
+        summary={<b className="font-medium text-text-strong-950">{month ? MONTHS[Number(month) - 1] : 'Every month'} {year || 'of every year'}</b>}
+        empty="No schedules match. Pick another month or clear a filter."
+        toolbar={<>
+          <Select aria-label="Month" className="w-40" value={f.draft.month} placeholder="Every month" onChange={(v) => f.apply({ month: v })} options={MONTH_OPTIONS} />
+          <TextInput aria-label="Year" type="number" className="w-28" value={f.draft.year} onChange={f.set('year')} />
+        </>} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function ScheduleListPhone() {
   const navigate = useNavigate()
   const { can } = useSession()
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1)
-  const [page, setPage] = useState(1)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<MonthlySchedule>('/despatch/schedules/', { year, month }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/despatch/schedules', year, month, page],
-    queryFn: () => api<Page<MonthlySchedule>>(`/despatch/schedules/${qs({ year, month, page })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<MonthlySchedule>('/despatch/schedules/', { year, month }, true)
   return (
     <div>
       <PageHeader title="Monthly schedules" code="S5033" icon={RiCalendarScheduleLine}
         description="Each customer's schedule for the month, item by item and day by day, with the next two months as tentative.">
         {can('despatch.add_monthlyschedule') && <ButtonLink tone="primary" icon={RiAddLine} to="/despatch/schedules/new">New schedule</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <div className="mb-3 grid grid-cols-[1fr_7rem] gap-2">
-            <Select aria-label="Month" className="w-full" value={month} onChange={(v) => setMonth(Number(v))} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
-            <TextInput aria-label="Year" type="number" inputMode="numeric" className="w-full" value={String(year)} onChange={(v) => setYear(Number(v) || now.getFullYear())} />
-          </div>
-          <CardList list={cards} noun="schedules" getKey={(r) => r.id} empty="No schedules for this month." onOpen={(r) => navigate(`/despatch/schedules/${r.id}`)}
-            render={(r) => (
-              <ListCard title={r.party_name} right={qty(r.total_qty)} subtitle={`${MONTHS[r.month - 1]} ${r.year} · ${r.lines.length} item${r.lines.length === 1 ? '' : 's'}`}
-                meta={`Sent ${date(r.schedule_date)}`} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <Select aria-label="Month" className="w-40" value={month} onChange={(v) => { setMonth(Number(v)); setPage(1) }} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
-          <TextInput aria-label="Year" type="number" className="w-28" value={String(year)} onChange={(v) => { setYear(Number(v) || now.getFullYear()); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Customer</Th><Th>Month</Th><Th>Schedule date</Th><Th align="right">Items</Th><Th align="right">Total qty</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/despatch/schedules/${r.id}`)}>
-                  <Td strong>{r.party_name} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.party_code}</span></Td>
-                  <Td>{MONTHS[r.month - 1]} {r.year}</Td>
-                  <Td muted>{date(r.schedule_date)}</Td>
-                  <Td align="right">{r.lines.length}</Td>
-                  <Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={5} icon={RiCalendarScheduleLine}>No schedules for this month.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="schedules" />}
-      </Card>
-      )}
+      <div className="mb-3 grid grid-cols-[1fr_7rem] gap-2">
+        <Select aria-label="Month" className="w-full" value={month} onChange={(v) => setMonth(Number(v))} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
+        <TextInput aria-label="Year" type="number" inputMode="numeric" className="w-full" value={String(year)} onChange={(v) => setYear(Number(v) || now.getFullYear())} />
+      </div>
+      <CardList list={cards} noun="schedules" getKey={(r) => r.id} empty="No schedules for this month." onOpen={(r) => navigate(`/despatch/schedules/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.party_name} right={qty(r.total_qty)} subtitle={`${MONTHS[r.month - 1]} ${r.year} · ${r.lines.length} item${r.lines.length === 1 ? '' : 's'}`}
+            meta={`Sent ${date(r.schedule_date)}`} />
+        )} />
     </div>
   )
 }

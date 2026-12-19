@@ -33,6 +33,19 @@ from .models import (
 Q3 = Decimal("0.001")
 
 
+def units_of(company):
+    """Reports take one unit or the list of units ticked in the header; always a list for `company__in`."""
+    return list(company) if isinstance(company, (list, tuple)) else [company]
+
+
+def tag_unit(row, unit_id, units):
+    """With several units, a report row says whose it is."""
+    if len(units) > 1:
+        row["_unit"] = unit_id
+        row["_unit_code"] = next((u.code for u in units if u.pk == unit_id), "")
+    return row
+
+
 def packets_for(qty, pack_qty):
     """Legacy T_CASE = ceil(qty / avg qty), avg qty taken as 1 when not set."""
     size = pack_qty if pack_qty and pack_qty > 0 else Decimal(1)
@@ -49,7 +62,7 @@ def effective_pack_qty(order_line):
 def open_order_lines(company, party, when=None):
     """Order lines of the party that can still be packed (legacy vsCOItemsPack)."""
     qs = (CustomerOrderLine.objects
-          .filter(order__company=company, order__party=party, order__status=CustomerOrder.Status.OPEN)
+          .filter(order__company=company, order__party=party, order__status=CustomerOrder.Status.OPEN, closed=False)
           .select_related("order", "item__uom", "item__hsn")
           .order_by("order__date", "order__id", "line_no"))
     return qs
@@ -74,7 +87,7 @@ def pending_order_lines(company, party, *, location=None, exclude_packing=None, 
         if location is not None:
             key = ol.item_id
             if key not in stock_cache:
-                stock_cache[key] = stock_on_hand(ol.item, location) - reserved_stock(ol.item, location, exclude_packing)
+                stock_cache[key] = stock_on_hand(ol.item, location, owner=None) - reserved_stock(ol.item, location, exclude_packing)
         entry = PartyItem.current(party, ol.item, when)
         rows.append({
             "order_line": ol.pk, "order": ol.order_id, "order_number": ol.order.number, "order_date": ol.order.date.isoformat(),
@@ -108,6 +121,8 @@ def validate_packing(company, packing, lines, *, instance=None):
             raise ValidationError({"lines": f"Order line {ol} belongs to another customer."})
         if ol.order.status != CustomerOrder.Status.OPEN:
             raise ValidationError({"lines": f"{ol.order} is not open."})
+        if ol.closed:
+            raise ValidationError({"lines": f"{ol.item.code}: line {ol.line_no} of order {ol.order.number} is short-closed."})
         if line["qty"] <= 0:
             raise ValidationError({"lines": f"{ol.item.code}: quantity must be more than zero."})
         per_order_line[ol] += line["qty"]
@@ -129,9 +144,9 @@ def validate_packing(company, packing, lines, *, instance=None):
         for item, qty in per_item.items():
             if not item.is_stocked:
                 continue
-            free = stock_on_hand(item, location, lock=True) - reserved_stock(item, location, exclude_packing=instance)
+            free = stock_on_hand(item, location, lock=True, owner=None) - reserved_stock(item, location, exclude_packing=instance)
             if qty > free:
-                raise ValidationError({"lines": f"Not enough stock of {item.code} at {location.code}: {free} free "
+                raise ValidationError({"lines": f"Not enough stock of {item.code} at {location.code}: {free} of own stock free "
                                                 f"(after other packing lists), {qty} needed."})
 
 
@@ -254,7 +269,8 @@ def autopack(company, *, party, series, when, line_ids, user=None, request=None)
     )
     SalesInvoiceLine.objects.bulk_create(
         SalesInvoiceLine(invoice=invoice, line_no=n, item=l.item, qty=l.qty, rate=l.order_line.rate,
-                         discount_pct=l.order_line.discount_pct, order_line=l.order_line, description="")
+                         discount_pct=l.order_line.discount_pct, order_line=l.order_line, description="",
+                         pack_qty=l.pack_qty, packets=l.packets)
         for n, l in enumerate(lines, start=1)
     )
     PackingLine.objects.filter(pk__in=[l.pk for l in lines]).update(invoice=invoice)
@@ -357,8 +373,9 @@ def _as_date(value):
 
 def despatch_planning(company, *, date_from, date_to, party=None, item=None, pending_only=True):
     """Legacy S5032: DI quantity against packed and invoiced quantity, with free stock."""
+    units = units_of(company)
     qs = (DeliveryInstructionLine.objects
-          .filter(di__company=company, di__date__gte=date_from, di__date__lte=date_to)
+          .filter(di__company__in=units, di__date__gte=date_from, di__date__lte=date_to)
           .select_related("di__party", "item__uom")
           .order_by("removal_at", "di__date", "di__party__name", "line_no"))
     if party:
@@ -374,18 +391,19 @@ def despatch_planning(company, *, date_from, date_to, party=None, item=None, pen
         if pending_only and balance <= 0:
             continue
         if dl.item_id not in stock:
-            total = StockMovement.objects.filter(company=company, item=dl.item).aggregate(i=Sum("qty_in"), o=Sum("qty_out"))
-            held = PackingLine.objects.filter(item=dl.item, packing_list__company=company,
+            # An item belongs to one unit, so its stock is that unit's. Packing sells own goods, never a customer's parts.
+            total = StockMovement.objects.filter(company__in=units, item=dl.item, owner__isnull=True).aggregate(i=Sum("qty_in"), o=Sum("qty_out"))
+            held = PackingLine.objects.filter(item=dl.item, packing_list__company__in=units,
                                               packing_list__status=PackingList.Status.ACTIVE, expired_at__isnull=True).filter(
                 Q(invoice__isnull=True) | Q(invoice__status=DocStatus.DRAFT)).aggregate(q=Sum("qty"))["q"] or ZERO
             stock[dl.item_id] = (total["i"] or ZERO) - (total["o"] or ZERO) - held
-        rows.append({
+        rows.append(tag_unit({
             "di": dl.di_id, "di_line": dl.pk, "party": dl.di.party_id, "party_name": dl.di.party.name,
             "di_date": dl.di.date.isoformat(), "di_no": dl.di_no, "removal_at": dl.removal_at.isoformat() if dl.removal_at else None,
             "unload_time": dl.unload_time, "item": dl.item_id, "item_code": dl.item.code, "item_name": dl.item.name,
             "uom": dl.item.uom.code, "di_qty": str(dl.qty), "packed_qty": str(packed), "invoiced_qty": str(invoiced),
             "balance_qty": str(balance), "free_stock": str(stock[dl.item_id]),
-        })
+        }, dl.di.company_id, units))
     return rows
 
 
@@ -393,12 +411,13 @@ def schedule_performance(company, *, year, month, party=None):
     """Legacy S5006 (Sale Schedule Performance): scheduled vs despatched (posted invoices) for one month."""
     first = date(year, month, 1)
     last = date(year, month, calendar.monthrange(year, month)[1])
-    schedules = MonthlySchedule.objects.filter(company=company, year=year, month=month).prefetch_related("lines__item__uom").select_related("party")
+    units = units_of(company)
+    schedules = MonthlySchedule.objects.filter(company__in=units, year=year, month=month).prefetch_related("lines__item__uom").select_related("party")
     if party:
         schedules = schedules.filter(party_id=party)
     sold = defaultdict(lambda: ZERO)
     value = defaultdict(lambda: ZERO)
-    inv_lines = SalesInvoiceLine.objects.filter(invoice__company=company, invoice__status=DocStatus.POSTED,
+    inv_lines = SalesInvoiceLine.objects.filter(invoice__company__in=units, invoice__status=DocStatus.POSTED,
                                                 invoice__date__gte=first, invoice__date__lte=last)
     if party:
         inv_lines = inv_lines.filter(invoice__party_id=party)
@@ -411,13 +430,13 @@ def schedule_performance(company, *, year, month, party=None):
             key = (s.party_id, line.item_id)
             scheduled = line.total
             despatched = sold.pop(key, ZERO)
-            rows.append({
+            rows.append(tag_unit({
                 "party": s.party_id, "party_name": s.party.name, "item": line.item_id, "item_code": line.item.code,
                 "item_name": line.item.name, "uom": line.item.uom.code, "scheduled_qty": str(scheduled),
                 "despatched_qty": str(despatched), "balance_qty": str(max(scheduled - despatched, ZERO)),
                 "excess_qty": str(max(despatched - scheduled, ZERO)),
                 "achieved_pct": str((despatched * 100 / scheduled).quantize(Decimal("0.1"))) if scheduled else None,
                 "despatched_value": str(value.pop(key, ZERO)), "tentative_1": str(line.tentative_1), "tentative_2": str(line.tentative_2),
-            })
+            }, s.company_id, units))
     rows.sort(key=lambda r: (r["party_name"], r["item_code"]))
     return rows

@@ -104,11 +104,11 @@ class ReviewFixTests(test_standalone_ewb.StandaloneEwayBillTests):
         self._receipt(entry)
         rid = self.client.get("/api/gate/job-work-receipts/").data["results"][0]["id"]
         self.client.post(f"/api/gate/job-work-receipts/{rid}/authorise/")
-        res = self.client.post("/api/sales/invoices/", {**inv, "lines": [{"item": self.plate.pk, "qty": "900", "rate": "0.1235"}]}, format="json")
+        res = self.client.post("/api/sales/invoices/", {**inv, "job_work": True, "lines": [{"item": self.plate.pk, "qty": "900", "rate": "0.1235"}]}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         ok = self.client.post(f"/api/sales/invoices/{res.data['id']}/post/")
         self.assertEqual(ok.status_code, 200, ok.data)  # 900 x 0.124 is within a rupee
-        res = self.client.post("/api/sales/invoices/", {**inv, "date": "2026-06-21", "lines": [{"item": self.charger.pk, "qty": "800", "rate": "0.1235"}]}, format="json")
+        res = self.client.post("/api/sales/invoices/", {**inv, "job_work": True, "date": "2026-06-21", "lines": [{"item": self.charger.pk, "qty": "800", "rate": "0.1235"}]}, format="json")
         self.assertEqual(self.client.post(f"/api/sales/invoices/{res.data['id']}/post/").status_code, 200)
         Company.objects.filter(pk=self.company.pk).update(allow_negative_stock=True)
         res = self.client.post("/api/sales/invoices/", {**inv, "date": "2026-06-22", "lines": [{"item": self.plate.pk, "qty": "100000", "rate": "0.1235"}]}, format="json")

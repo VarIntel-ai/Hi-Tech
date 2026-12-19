@@ -1,20 +1,21 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, qs, type Page } from '../api/client'
 import type { State } from '../api/types'
 import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
+import { UnitTag } from './UnitTag'
 import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
 import { RiAddLine, RiArrowLeftLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { MENU } from '../menu'
 import { BACK_EVENT } from '../platform/NativeBridge'
 import { useIsPhone } from '../platform/screen'
 import { CardList, Cards, ListCard, useLoadMore } from './CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn, type GridFilter } from './DataGrid'
 import {
-  Button, Card, Checkbox, cn, EmptyRow, ErrorBanner, Field, fieldError, IconButton, Notice, PageHeader, Pager, Select, Table, Td, TextArea,
-  TextInput, Th, Tr, useDebounced, useParamState,
+  Button, Card, Checkbox, cn, ErrorBanner, Field, fieldError, IconButton, Modal, Notice, PageHeader, Select, TextArea, TextInput,
+  useDebounced,
 } from './ui'
-import { useScreenActive } from './Tabs'
 
 export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date' | 'address'
 
@@ -36,10 +37,41 @@ export interface FieldDef {
 }
 
 export interface Column<T> {
+  /** The column's key: the same key in the view's grid_fields on the server (it filters and sorts by it). */
+  key: string
   label: string
   render: (row: T) => ReactNode
   align?: 'right'
   strong?: boolean
+  /** How the column's filter box works; leave out (or false) for none. */
+  filter?: GridFilter | false
+  /** Plain value for downloads when `render` gives more than text (a badge, a placeholder). */
+  text?: (row: T) => string | number | null | undefined
+  /** Starting width in px. */
+  width?: number
+  /** false: hidden until the user picks it (Columns). */
+  on?: boolean
+}
+
+/** Yes / No options for a boolean column's filter. */
+export const YES_NO: GridFilter = { options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] }
+
+function gridColumns<T>(columns: Column<T>[]): GridColumn<T>[] {
+  return columns.map((c, j) => {
+    const strong = c.strong ?? j === 0
+    const plain = (row: T) => {
+      const v = c.render(row)
+      return typeof v === 'string' || typeof v === 'number' ? v : ''
+    }
+    return {
+      key: c.key, label: c.label, width: c.width, on: c.on, fixed: j === 0 || undefined, align: c.align,
+      filter: c.filter ?? false, sortable: c.filter ? undefined : false,
+      text: c.text ?? plain,
+      cell: (row: T) => j === 0
+        ? <span className={cn('inline-flex items-center gap-1.5', strong && 'font-medium')}>{c.render(row)}<UnitTag row={row} /></span>
+        : strong ? <span className="font-medium">{c.render(row)}</span> : c.render(row),
+    }
+  })
 }
 
 export interface MasterConfig<T extends { id: number }> {
@@ -53,6 +85,8 @@ export interface MasterConfig<T extends { id: number }> {
   blank: Record<string, unknown>
   /** Extra form content, e.g. a sub-grid of addresses or rates. */
   extra?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void, error: unknown) => ReactNode
+  /** Content above the fields, e.g. a warning or a finder that fills them. */
+  notice?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void) => ReactNode
   paginated?: boolean
   filters?: Record<string, string>
   /** How a record shows as a card on a phone. Without it the first column is the title, the second the line under it. */
@@ -84,30 +118,74 @@ function permName(perm: string, action: string) {
   return `${app}.${action}_${model}`
 }
 
+// A record (or a new one) to open once the screen has switched to its unit; outside React state, because switching
+// units redraws the whole screen.
+let openAfterSwitch: { endpoint: string; id: number | 'new' } | null = null
+
 export function MasterScreen<T extends { id: number }>({ config }: { config: MasterConfig<T> }) {
-  const { can } = useSession()
+  const { can, company, units, setWorkingUnit } = useSession()
+  const [askUnit, setAskUnit] = useState(false)
   const queryClient = useQueryClient()
   const states = useStates()
-  const [search, setSearch] = useParamState('q')
-  const [page, setPage] = useState(1)
+  // The grid's search box is the Find box: it searches when Enter is pressed, like the filters on every list.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => gridColumns(config.columns), [config])
+  const grid = useGrid(columns, {})
+  const { page, size } = grid
   const [editing, setEditing] = useState<Record<string, any> | null>(null)
-  const searchRef = useRef<HTMLInputElement>(null)
-  const debounced = useDebounced(search, 300)
   const paginated = config.paginated !== false
   const isPhone = useIsPhone()
-  // On a phone a paged list loads 30 cards at a time as you scroll; short lists come whole.
+  // Phones have no grid: a Find box, and a paged list loads 30 cards at a time as you scroll; short lists come whole.
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search, 300)
   const cards = useLoadMore<T>(config.endpoint, { search: debounced, ...config.filters }, isPhone && paginated)
-
-  const list = useQuery({
-    enabled: !(isPhone && paginated),
-    queryKey: [config.endpoint, 'list', debounced, page, config.filters],
+  const whole = useQuery({
+    enabled: isPhone && !paginated,
+    queryKey: [config.endpoint, 'phone', debounced, config.filters],
     queryFn: async () => {
-      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, page: paginated ? page : undefined, ...config.filters })}`)
-      return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data } : data
+      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, ...config.filters })}`)
+      return Array.isArray(data) ? data : data.results
     },
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+
+  const fetchPage = async (p: number, n: number): Promise<Page<T>> => {
+    const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ ...grid.params, page: paginated ? p : undefined, page_size: paginated ? n : undefined, ...config.filters })}`, { allUnits: true })
+    // A list the server sends whole is paged here, so the grid's footer works the same.
+    return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data.slice((p - 1) * n, p * n) } : data
+  }
+  const list = useQuery({
+    enabled: !isPhone,
+    queryKey: [config.endpoint, 'list', grid.params, page, size, config.filters],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const rows = (isPhone ? (paginated ? cards.items : whole.data) : list.data?.results) ?? []
+  useEffect(() => {
+    const p = openAfterSwitch
+    if (!p || p.endpoint !== config.endpoint) return
+    if (p.id === 'new') {
+      openAfterSwitch = null
+      open(null)
+      return
+    }
+    if (!list.data) return
+    const row = list.data.results.find((r) => r.id === p.id)
+    if (row) {
+      openAfterSwitch = null
+      open(row)
+      return
+    }
+    // Not on this page of the list: fetch it on its own (the screen now works in its unit).
+    const id = p.id
+    void api<T>(`${config.endpoint}${id}/`).then((r) => {
+      if (openAfterSwitch?.endpoint === config.endpoint && openAfterSwitch.id === id) {
+        openAfterSwitch = null
+        open(r)
+      }
+    }).catch(() => { openAfterSwitch = null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.data, config.endpoint])
 
   const save = useMutation({
     mutationFn: (form: Record<string, any>) =>
@@ -136,14 +214,12 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     return () => window.removeEventListener(BACK_EVENT, onBack)
   }, [formOpen])
 
-  const screenActive = useScreenActive()
-  const screenActiveRef = useRef(screenActive)
-  screenActiveRef.current = screenActive
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F3' && screenActiveRef.current) {
+      // F3 opens the grid's search box, as Find did in the old program (the grid's own key for it is /).
+      if (e.key === 'F3') {
         e.preventDefault()
-        searchRef.current?.focus()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' }))
       }
     }
     window.addEventListener('keydown', onKey)
@@ -155,6 +231,14 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const canDelete = can(permName(config.perm, 'delete'))
 
   function open(row: T | null) {
+    // With several units ticked, another unit's record is opened in its own unit, so its pickers offer that unit's
+    // choices and saving goes there.
+    const unit = row ? (row as { _unit?: unknown })._unit : undefined
+    if (row && typeof unit === 'number' && unit !== company?.id) {
+      openAfterSwitch = { endpoint: config.endpoint, id: row.id }
+      setWorkingUnit(unit)
+      return
+    }
     save.reset()
     remove.reset()
     setEditing(row ? { ...(row as Record<string, any>) } : { ...config.blank })
@@ -168,6 +252,10 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     if (next) open(next)
   }
 
+  const actions: GridAction[] = canAdd
+    ? [{ label: 'Add', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => (units.length > 1 ? setAskUnit(true) : open(null)) }]
+    : []
+
   const icon = MENU.flatMap((g) => g.items).find((i) => i.code === config.code)?.icon
   const cardOf = (r: T) => {
     const c = config.card ? config.card(r) : cardFromColumns(config.columns, r)
@@ -176,7 +264,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
 
   const formCard = editing && (
           <form
-            className="xl:sticky xl:top-8"
+            className="xl:sticky xl:top-20"
             onSubmit={(e) => {
               e.preventDefault()
               save.mutate(editing)
@@ -199,6 +287,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
             >
               <ErrorBanner error={save.error ?? remove.error} />
               {save.isSuccess && !save.isPending && <Notice tone="success">Saved.</Notice>}
+              {config.notice && <div className="mb-4 flex flex-col gap-3 empty:hidden">{config.notice(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })))}</div>}
               <fieldset disabled={editing.id ? !canChange : !canAdd} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 sm:grid-cols-2">
                 {config.fields.map((f, i) => (
                   <Fragment key={f.name}>
@@ -243,6 +332,27 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
           </form>
   )
 
+  const unitQuestion = askUnit && (
+        <Modal title="Which unit is this for?" description="You have several units ticked. A new record belongs to one of them." onClose={() => setAskUnit(false)}>
+          <div className="space-y-2">
+            {units.map((u) => (
+              <button key={u.id} type="button"
+                onClick={() => {
+                  setAskUnit(false)
+                  if (u.id === company?.id) open(null)
+                  else { openAfterSwitch = { endpoint: config.endpoint, id: 'new' }; setWorkingUnit(u.id) }
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-label-sm text-text-strong-950">{u.name}</span>
+                  <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {u.gstin || '—'}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+  )
+
   // Phone, a record open: only its form, with a way back to the list.
   if (isPhone && editing) {
     return (
@@ -261,15 +371,17 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     return (
       <div>
         <PageHeader title={config.title} code={config.code} icon={icon}>
-          {canAdd && <Button tone="primary" icon={RiAddLine} onClick={() => open(null)}>Add</Button>}
+          {canAdd && <Button tone="primary" icon={RiAddLine} onClick={() => (units.length > 1 ? setAskUnit(true) : open(null))}>Add</Button>}
         </PageHeader>
-        <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Find" aria-label="Find" value={search}
-          onChange={(v) => { setSearch(v); setPage(1) }} />
-        <ErrorBanner error={list.error} />
+        {unitQuestion}
+        <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Find" aria-label="Find" value={search} onChange={setSearch} />
         {paginated ? (
           <CardList list={cards} getKey={(r) => r.id} onOpen={open} render={cardOf} noun="records" />
         ) : (
-          <Cards items={rows} getKey={(r) => r.id} onOpen={open} render={cardOf} empty={list.isLoading ? 'Loading…' : 'Nothing found.'} />
+          <>
+            <ErrorBanner error={whole.error} />
+            <Cards items={rows} getKey={(r) => r.id} onOpen={open} render={cardOf} empty={whole.isLoading ? 'Loading…' : 'Nothing found.'} />
+          </>
         )}
       </div>
     )
@@ -277,55 +389,12 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
 
   return (
     <div>
-      <PageHeader title={config.title} code={config.code} icon={icon}>
-        <TextInput
-          ref={searchRef}
-          icon={RiSearchLine}
-          className="w-64"
-          placeholder="Find (F3)"
-          aria-label="Find"
-          value={search}
-          onChange={(v) => {
-            setSearch(v)
-            setPage(1)
-          }}
-        />
-        {canAdd && (
-          <Button tone="primary" icon={RiAddLine} onClick={() => open(null)}>
-            Add
-          </Button>
-        )}
-      </PageHeader>
-      <ErrorBanner error={list.error} />
+      <PageHeader title={config.title} code={config.code} icon={icon} />
+      {unitQuestion}
       <div className={cn('grid items-start gap-6', editing && 'xl:grid-cols-[minmax(0,1fr)_480px]')}>
-        <Card flush bodyClassName="p-2">
-          <Table>
-            <thead>
-              <tr>
-                {config.columns.map((c) => (
-                  <Th key={c.label} align={c.align}>
-                    {c.label}
-                  </Th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <Tr key={row.id} selected={editing?.id === row.id} onClick={() => open(row)}>
-                  {config.columns.map((c, j) => (
-                    <Td key={c.label} align={c.align} strong={c.strong ?? j === 0} className="whitespace-nowrap">
-                      {c.render(row)}
-                    </Td>
-                  ))}
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={config.columns.length} icon={icon} />}
-            </tbody>
-          </Table>
-          {paginated && list.data && (
-            <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} />
-          )}
-        </Card>
+        <DataGrid listKey={`master-${config.code}`} title={config.title} grid={grid} fetchPage={fetchPage} data={list.data}
+          loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={open} actions={actions} noun="records"
+          onRefresh={() => void list.refetch()} />
         {formCard}
       </div>
     </div>

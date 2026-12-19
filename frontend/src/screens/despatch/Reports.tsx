@@ -1,7 +1,6 @@
 import { RiArchive2Line, RiFileExcel2Line, RiLineChartLine, RiRoadMapLine } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
-import { api, qs } from '../../api/client'
+import { api, qs, fromThisUnit } from '../../api/client'
 import type { Party } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { useNavigate } from 'react-router-dom'
@@ -9,9 +8,10 @@ import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useParamState,
+  Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
 
 function toCsv(rows: Record<string, unknown>[], filename: string) {
   if (!rows.length) return
@@ -35,18 +35,19 @@ interface PlanRow {
 export function DespatchPlanning() {
   const { can } = useSession()
   // From two weeks back or the first of the month, whichever is earlier: a delivery that is late from last month still shows.
-  const [from, setFrom] = useState(() => {
+  const earliest = () => {
     const d = new Date()
     d.setDate(d.getDate() - 14)
     const back = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     return back < firstOfMonth() ? back : firstOfMonth()
-  })
-  const [to, setTo] = useState(today())
-  const [partyId, setPartyId] = useState<number | null>(null)
-  const [pending, setPending] = useState(true)
+  }
+  const f = useFilters({ from: earliest(), to: today(), party: '', pending: '1' })
+  const { from, to } = f.applied
+  const partyId = Number(f.applied.party) || null
+  const pending = f.applied.pending === '1'
   const plan = useQuery({
     queryKey: ['/despatch/planning', from, to, partyId, pending],
-    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`),
+    queryFn: () => api<PlanRow[]>(`/despatch/planning/${qs({ date_from: from, date_to: to, party: partyId, pending: pending ? 1 : 0 })}`, { allUnits: true }),
   })
   const rows = plan.data ?? []
   const sum = (k: keyof PlanRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -61,11 +62,11 @@ export function DespatchPlanning() {
       </PageHeader>
       <ErrorBanner error={plan.error} />
       <Card flush>
-        <FilterBar>
-          <InlineField label="DI from"><TextInput type="date" className="w-40" value={from} onChange={setFrom} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={setTo} /></InlineField>
-          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
-          <Checkbox label="Pending only" checked={pending} onChange={setPending} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <InlineField label="DI from"><TextInput type="date" className="w-40" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="To"><TextInput type="date" className="w-40" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
+          <Checkbox label="Pending only" checked={f.draft.pending === '1'} onChange={(on) => f.set('pending')(on ? '1' : '0')} />
         </FilterBar>
         <div className="p-2">
           {isPhone ? (
@@ -107,7 +108,7 @@ export function DespatchPlanning() {
                   <Tr key={r.di_line}>
                     <Td className="whitespace-nowrap">{r.removal_at ? dateTime(r.removal_at) : <span className="text-text-sub-600">{r.unload_time || '—'}</span>}</Td>
                     <Td>{r.party_name}</Td>
-                    <Td strong>{r.di_no}</Td>
+                    <Td strong>{r.di_no}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td className="whitespace-nowrap">{date(r.di_date)}</Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.di_qty)}</Td>
@@ -115,7 +116,7 @@ export function DespatchPlanning() {
                     <Td align="right" className="tabular-nums">{qty(r.invoiced_qty)}</Td>
                     <Td align="right" strong className="tabular-nums">{qty(r.balance_qty)}</Td>
                     <Td align="right" className={cn('tabular-nums', short && 'font-medium text-error-base')} title={short ? 'Free stock does not cover the quantity still to pack' : undefined}>{qty(r.free_stock)}</Td>
-                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={`/despatch/packing-lists/new?party=${r.party}`}>Pack</ButtonLink>}</Td>
+                    <Td>{Number(r.balance_qty) > 0 && can('despatch.add_packinglist') && <ButtonLink size="xsmall" tone="soft" icon={RiArchive2Line} to={(r as { _unit?: number })._unit ? `/despatch/packing-lists/new?party=${r.party}&unit=${(r as { _unit?: number })._unit}` : fromThisUnit(`/despatch/packing-lists/new?party=${r.party}`)}>Pack</ButtonLink>}</Td>
                   </Tr>
                 )
               })}
@@ -149,14 +150,14 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 /** Legacy S5006 Sale Schedule Performance: monthly schedule against posted invoices. */
 export function SchedulePerformance() {
   const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [partyParam] = useParamState('party')
-  const [partyId, setPartyId] = useState<number | null>(partyParam ? Number(partyParam) : null)
-  const [pendingOnly, setPendingOnly] = useState(false)
+  const f = useFilters({ year: String(now.getFullYear()), month: String(now.getMonth() + 1), party: '', pending: '' })
+  const year = Number(f.applied.year) || now.getFullYear()
+  const month = Number(f.applied.month)
+  const partyId = Number(f.applied.party) || null
+  const pendingOnly = f.applied.pending === '1'
   const perf = useQuery({
     queryKey: ['/despatch/schedule-performance', year, month, partyId],
-    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`),
+    queryFn: () => api<PerfRow[]>(`/despatch/schedule-performance/${qs({ year, month, party: partyId })}`, { allUnits: true }),
   })
   const rows = (perf.data ?? []).filter((r) => !pendingOnly || Number(r.balance_qty) > 0)
   const sum = (k: keyof PerfRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
@@ -171,11 +172,11 @@ export function SchedulePerformance() {
       </PageHeader>
       <ErrorBanner error={perf.error} />
       <Card flush>
-        <FilterBar>
-          <Select aria-label="Month" className="w-40" value={month} onChange={(v) => setMonth(Number(v))} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
-          <TextInput aria-label="Year" type="number" className="w-28" value={String(year)} onChange={(v) => setYear(Number(v) || now.getFullYear())} />
-          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={partyId} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => setPartyId(pid)} aria-label="Customer" placeholder="All customers" /></div>
-          <Checkbox label="Pending only" checked={pendingOnly} onChange={setPendingOnly} />
+        <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
+          <Select aria-label="Month" className="w-40" value={f.draft.month} onChange={f.set('month')} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} />
+          <TextInput aria-label="Year" type="number" className="w-28" value={f.draft.year} onChange={f.set('year')} />
+          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
+          <Checkbox label="Pending only" checked={f.draft.pending === '1'} onChange={(on) => f.set('pending')(on ? '1' : '')} />
         </FilterBar>
         <div className="p-2">
           {isPhone ? (
@@ -212,7 +213,7 @@ export function SchedulePerformance() {
                 const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
                 return (
                   <Tr key={`${r.party}-${r.item}`}>
-                    <Td>{r.party_name}</Td>
+                    <Td>{r.party_name}<UnitTag row={r} className="ml-1.5" /></Td>
                     <Td><span className="font-medium">{r.item_code}</span> <span className="text-text-sub-600">{r.item_name}</span></Td>
                     <Td align="right" className="tabular-nums">{qty(r.scheduled_qty)}</Td>
                     <Td align="right" className="tabular-nums">{qty(r.despatched_qty)}</Td>

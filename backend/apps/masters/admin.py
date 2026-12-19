@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Hsn, HsnRate, Item, Location, Party, PartyAddress, PartyItem, Uom
+from .models import Hsn, HsnRate, Item, Location, Rack, Party, PartyAddress, PartyItem, Uom
 
 
 class HsnRateInline(admin.TabularInline):
@@ -32,4 +32,4 @@ class ItemAdmin(admin.ModelAdmin):
     search_fields = ["code", "name"]
 
 
-admin.site.register([Uom, Location, PartyItem])
+admin.site.register([Uom, Location, Rack, PartyItem])

@@ -1,7 +1,7 @@
 import { ShareMenu } from '../../components/ShareMenu'
 import {
   RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCheckDoubleLine, RiCloseCircleLine, RiDeleteBinLine, RiEditLine,
-  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiSaveLine, RiSearchLine, RiShoppingBag3Line,
+  RiFileExcel2Line, RiFileList3Line, RiFileTextLine, RiSaveLine, RiShoppingBag3Line,
   RiStickyNoteLine, RiTimeLine, RiUploadCloud2Line, RiUser3Line,
 } from '@remixicon/react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -11,15 +11,17 @@ import { api, qs, type Page } from '../../api/client'
 import type { Item, Party, PurchaseCalc, PurchaseOrder, PurchaseOrderLine } from '../../api/types'
 import { useSession } from '../../auth/session'
 import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
 import { AddLineButton, Sheet, SheetTotal, useLineSheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FilterBar, FormGrid, IconButton, InlineField, Loading,
-  Modal, Notice, PageHeader, Pager, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced,
-} from '../../components/ui'
+  Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
+  Modal, Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextArea, TextInput, Tf, Th, Tr, useDebounced } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
 import { LINE_TYPES, PhoneFilters, PO_TYPES, SupplierStrip, sumTax, TotalsList, useParty, useSeries } from './common'
+import { UnitTag } from '../../components/UnitTag'
+import { SeriesSelect, useDocSeries } from '../../series'
 
 const STATUSES = [
   { value: 'D', label: 'Awaiting approval' },
@@ -28,26 +30,79 @@ const STATUSES = [
   { value: 'X', label: 'Cancelled' },
 ]
 
+const PO_COLUMNS: GridColumn<PurchaseOrder>[] = [
+  { key: 'number', label: 'Order no.', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => date(r.date) },
+  { key: 'type', label: 'Type', width: 140, filter: { options: PO_TYPES }, text: (r) => r.po_type_display, cell: (r) => <span className="text-text-sub-600">{r.po_type_display}</span> },
+  { key: 'party', label: 'Supplier', width: 240, filter: 'text', text: (r) => r.party_name,
+    cell: (r) => <span title={r.party_name}>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></span> },
+  { key: 'revision', label: 'Rev.', width: 70, align: 'right', filter: 'number', text: (r) => r.revision_no || '', cell: (r) => <span className="text-text-sub-600">{r.revision_no || ''}</span> },
+  { key: 'taxable', label: 'Taxable', width: 120, align: 'right', filter: 'number', text: (r) => r.taxable_value, cell: (r) => money(r.taxable_value) },
+  { key: 'gst', label: 'GST', width: 110, align: 'right', filter: 'number', text: (r) => sumTax(r).toFixed(2), cell: (r) => money(sumTax(r)) },
+  { key: 'total', label: 'Total', width: 120, align: 'right', filter: 'number', text: (r) => r.grand_total,
+    cell: (r) => <span className="font-medium text-text-strong-950">{money(r.grand_total)}</span> },
+  { key: 'status', label: 'Status', width: 150, filter: { options: STATUSES }, text: (r) => r.status_display, cell: (r) => <StatusBadge status={r.status} label={r.status_display} /> },
+]
+
 /** Purchase order register; with ?status=D it is the approval list (legacy S2021 P.O. Approval). */
 export function PurchaseOrderList({ approval = false }: { approval?: boolean }) {
+  return useIsPhone() ? <PurchaseOrderListPhone approval={approval} /> : <PurchaseOrderListGrid approval={approval} />
+}
+
+function PurchaseOrderListGrid({ approval = false }: { approval?: boolean }) {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const grid = useGrid(PO_COLUMNS, { status: approval ? 'D' : '', from: approval ? '' : firstOfMonth(), to: approval ? '' : today() })
+  const { f, page, size } = grid
+  const { status, from, to } = f.applied
+  const [uploading, setUploading] = useState(false)
+  const fetchPage = (p: number, n: number) =>
+    api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ ...grid.params, from: undefined, to: undefined, date_from: from, date_to: to, status, page: p, page_size: n, ordering: '-date' })}`, { allUnits: true })
+  const list = useQuery({
+    queryKey: ['/purchase/orders', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
+    placeholderData: keepPreviousData,
+  })
+  const actions: GridAction[] = !approval && can('purchase.add_purchaseorder') ? [
+    { label: 'Upload Excel (multi)', icon: RiFileExcel2Line, onClick: () => setUploading(true) },
+    { label: 'New order', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/purchase/orders/new') },
+  ] : []
+  const title = approval ? 'Purchase order approval' : 'Purchase / job orders'
+  return (
+    <div>
+      <PageHeader
+        title={title}
+        code={approval ? 'S2021' : 'S2029'}
+        icon={approval ? RiCheckDoubleLine : RiShoppingBag3Line}
+        description={approval ? 'Orders waiting for authorisation. Open one to check and authorise it.' : 'Orders to suppliers with GST, approval and revisions.'}
+      />
+      <DataGrid listKey={approval ? 'purchase-order-approval' : 'purchase-orders'} title={title} grid={grid} fetchPage={fetchPage} data={list.data}
+        loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/orders/${r.id}`)} actions={actions} noun="orders"
+        onRefresh={() => void list.refetch()}
+        summary={<>{from || to ? <>Period <b className="font-medium text-text-strong-950">{from ? date(from) : 'start'} – {to ? date(to) : 'today'}</b></> : 'All dates'}
+          {status && <> · <b className="font-medium text-text-strong-950">{STATUSES.find((x) => x.value === status)?.label}</b></>}</>}
+        empty={approval ? 'Nothing is waiting for approval.' : 'No orders match. Widen the period or clear a filter.'}
+        toolbar={<>
+          <InlineField label="Period"><TextInput type="date" className="w-36" aria-label="From" value={f.draft.from} onChange={f.set('from')} /></InlineField>
+          <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
+          <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
+        </>} />
+      {uploading && <MultiUpload onClose={() => setUploading(false)} />}
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function PurchaseOrderListPhone({ approval = false }: { approval?: boolean }) {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState(approval ? 'D' : '')
   const [from, setFrom] = useState(approval ? '' : firstOfMonth())
   const [to, setTo] = useState(approval ? '' : today())
-  const [page, setPage] = useState(1)
-  const [uploading, setUploading] = useState(false)
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
-  const cards = useLoadMore<PurchaseOrder>('/purchase/orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, isPhone)
-  const list = useQuery({
-    enabled: !isPhone,
-    queryKey: ['/purchase/orders', debounced, status, from, to, page],
-    queryFn: () => api<Page<PurchaseOrder>>(`/purchase/orders/${qs({ search: debounced, status, date_from: from, date_to: to, page, ordering: '-date' })}`),
-    placeholderData: keepPreviousData,
-  })
-  const rows = list.data?.results ?? []
+  const cards = useLoadMore<PurchaseOrder>('/purchase/orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
   return (
     <div>
       <PageHeader
@@ -56,55 +111,17 @@ export function PurchaseOrderList({ approval = false }: { approval?: boolean }) 
         icon={approval ? RiCheckDoubleLine : RiShoppingBag3Line}
         description={approval ? 'Orders waiting for authorisation. Open one to check and authorise it.' : 'Orders to suppliers with GST, approval and revisions.'}
       >
-        {!approval && !isPhone && can('purchase.add_purchaseorder') && <Button icon={RiFileExcel2Line} onClick={() => setUploading(true)}>Upload Excel (multi)</Button>}
         {!approval && can('purchase.add_purchaseorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/orders/new">New order</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
-      {isPhone ? (
-        <>
-          <PhoneFilters search={search} onSearch={setSearch} placeholder="Order no., supplier, quotation"
-            from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
-          <CardList list={cards} noun="orders" getKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/orders/${r.id}`)}
-            empty={approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}
-            render={(r) => (
-              <ListCard title={r.number} right={`₹${money(r.grand_total)}`} subtitle={r.party_name}
-                meta={`${date(r.date)} · ${r.po_type_display}${r.revision_no ? ` · rev. ${r.revision_no}` : ''}`}
-                status={<StatusBadge status={r.status} label={r.status_display} />} />
-            )} />
-        </>
-      ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" aria-label="Search" placeholder="Order no., supplier, quotation" value={search} onChange={(v) => { setSearch(v); setPage(1) }} />
-          <InlineField label="From"><TextInput type="date" className="w-40" value={from} onChange={(v) => { setFrom(v); setPage(1) }} /></InlineField>
-          <InlineField label="To"><TextInput type="date" className="w-40" value={to} onChange={(v) => { setTo(v); setPage(1) }} /></InlineField>
-          <Select aria-label="Status" className="w-48" value={status} placeholder="All statuses" options={STATUSES} onChange={(v) => { setStatus(v); setPage(1) }} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Order no.</Th><Th>Date</Th><Th>Type</Th><Th>Supplier</Th><Th align="right">Rev.</Th><Th align="right">Taxable</Th><Th align="right">GST</Th><Th align="right">Total</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/purchase/orders/${r.id}`)}>
-                  <Td strong className="whitespace-nowrap">{r.number}</Td>
-                  <Td className="whitespace-nowrap">{date(r.date)}</Td>
-                  <Td muted>{r.po_type_display}</Td>
-                  <Td>{r.party_name} <span className="text-paragraph-xs text-text-sub-600">{r.party_code}</span></Td>
-                  <Td align="right" muted>{r.revision_no || ''}</Td>
-                  <Td align="right" className="tabular-nums">{money(r.taxable_value)}</Td>
-                  <Td align="right" className="tabular-nums">{money(sumTax(r))}</Td>
-                  <Td align="right" strong className="tabular-nums">{money(r.grand_total)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display} /></Td>
-                </Tr>
-              ))}
-              {!list.isLoading && rows.length === 0 && <EmptyRow colSpan={9} icon={RiShoppingBag3Line}>{approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-        {list.data && <Pager page={page} count={list.data.count} hasPrev={Boolean(list.data.previous)} hasNext={Boolean(list.data.next)} onPage={setPage} noun="orders" />}
-      </Card>
-      )}
-      {uploading && <MultiUpload onClose={() => setUploading(false)} />}
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Order no., supplier, quotation"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="orders" getKey={(r) => r.id} onOpen={(r) => navigate(`/purchase/orders/${r.id}`)}
+        empty={approval ? 'Nothing is waiting for approval.' : 'No orders in this period.'}
+        render={(r) => (
+          <ListCard title={r.number} right={`₹${money(r.grand_total)}`} subtitle={r.party_name}
+            meta={`${date(r.date)} · ${r.po_type_display}${r.revision_no ? ` · rev. ${r.revision_no}` : ''}`}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
     </div>
   )
 }
@@ -182,6 +199,7 @@ export function PurchaseOrderEditor() {
   const [form, setForm] = useState<Form>(blank)
   const [notice, setNotice] = useState('')
   const [dialog, setDialog] = useState<'cancel' | 'close' | null>(null)
+  const [closingLine, setClosingLine] = useState<number | null>(null)
   const [fileError, setFileError] = useState<unknown>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const isPhone = useIsPhone()
@@ -191,9 +209,7 @@ export function PurchaseOrderEditor() {
   const party = useParty(form.party)
 
   useEffect(() => { if (order.data) setForm({ ...order.data }) }, [order.data])
-  useEffect(() => {
-    if (isNew && series.data && !form.series) setForm((f) => ({ ...f, series: series.data.find((s) => s.is_default)?.id ?? series.data[0]?.id }))
-  }, [isNew, series.data, form.series])
+  const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
 
   const status = order.data?.status ?? 'D'
   const editable = status === 'D' && (isNew ? can('purchase.add_purchaseorder') : can('purchase.change_purchaseorder'))
@@ -231,7 +247,7 @@ export function PurchaseOrderEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel'; body?: unknown }) => {
+    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'amend' | 'close' | 'cancel' | 'close-line' | 'reopen-line'; body?: unknown }) => {
       if (verb === 'authorise' && editable) await save.mutateAsync() // authorise what is on screen, not the last save
       return api<PurchaseOrder>(`/purchase/orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
     },
@@ -239,11 +255,15 @@ export function PurchaseOrderEditor() {
       queryClient.setQueryData(['/purchase/orders', String(saved.id)], saved)
       void queryClient.invalidateQueries({ queryKey: ['/purchase/orders'] })
       setDialog(null)
+      setClosingLine(null)
+      setForm({ ...saved })
       setNotice({
         authorise: 'Order authorised. Stores can now receive material against it.',
         amend: `Revision ${saved.revision_no} opened. Make the changes, save, and authorise again.`,
         close: 'Order closed. No more material will be received against it.',
         cancel: 'Order cancelled.',
+        'close-line': saved.status === 'C' ? 'Line closed. Every line is done, so the order is closed.' : 'Line closed. The rest of the order stays open.',
+        'reopen-line': 'Line reopened; material can be received against it again.',
       }[verb])
     },
   })
@@ -320,8 +340,7 @@ export function PurchaseOrderEditor() {
             <Card title="Order details" icon={RiFileTextLine} description="Series, number, type and validity">
               <FormGrid className="lg:grid-cols-2 xl:grid-cols-2">
                 <Field label="Series" error={fieldError(err, 'series')}>
-                  <Select value={form.series ?? ''} disabled={!isNew} onChange={(v) => set({ series: Number(v) })}
-                    options={(series.data ?? []).map((s) => ({ value: s.id, label: `${s.code} — next ${s.preview}` }))} />
+                  <SeriesSelect list={seriesList} value={form.series} disabled={!isNew} onChange={(id) => set({ series: id })} />
                 </Field>
                 <Field label="Order no."><TextInput readOnly value={form.number || '(on saving)'} /></Field>
                 <Field label="Date" error={fieldError(err, 'date')}><TextInput type="date" value={form.date} onChange={(v) => set({ date: v })} /></Field>
@@ -345,7 +364,7 @@ export function PurchaseOrderEditor() {
             <thead><tr>
               <Th className="w-8">#</Th><Th className="min-w-[230px]">Item</Th><Th>Type</Th><Th align="right">Qty</Th><Th>Unit</Th><Th align="right">Conv. qty</Th>
               <Th align="right">Rate</Th><Th align="right">Disc. %</Th><Th align="right">D. days</Th><Th>ETA</Th><Th>HSN</Th><Th align="right">GST %</Th>
-              <Th align="right">Taxable</Th><Th align="right">GST</Th>{!isNew && <Th align="right">Received</Th>}{editable && <Th />}
+              <Th align="right">Taxable</Th><Th align="right">GST</Th>{!isNew && <Th align="right">Received</Th>}{!isNew && <Th>Line</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
               {form.lines.map((l, i) => {
@@ -371,6 +390,15 @@ export function PurchaseOrderEditor() {
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(c.taxable_value) : ''}</Td>
                     <Td align="right" className="tabular-nums">{c?.taxable_value != null ? money(sumTax(c)) : ''}</Td>
                     {!isNew && <Td align="right" className="tabular-nums">{qty(l.received_qty)}</Td>}
+                    {!isNew && <Td className="whitespace-nowrap">
+                      {l.is_closed
+                        ? <span className="text-paragraph-xs text-text-sub-600" title={l.close_reason}>Closed{l.close_reason ? `: ${l.close_reason}` : ''}
+                            {(status === 'A' || (status === 'C' && !o?.cancel_reason)) && can('purchase.cancel_purchaseorder') && l.id &&
+                              <button type="button" className="ml-1.5 font-medium text-primary-base underline" onClick={() => action.mutate({ verb: 'reopen-line', body: { line: l.id } })}>Reopen</button>}</span>
+                        : status === 'A' && can('purchase.cancel_purchaseorder') && l.id
+                          ? <Button size="xsmall" tone="ghost" icon={RiCloseCircleLine} onClick={() => setClosingLine(l.id!)}>Close line</Button>
+                          : <span className="text-paragraph-xs text-text-sub-600">Open</span>}
+                    </Td>}
                     {editable && <Td>{!lockedItem && <IconButton icon={RiDeleteBinLine} tone="danger" label={`Remove line ${i + 1}`} onClick={() => set({ lines: form.lines.filter((_, j) => j !== i) })} />}</Td>}
                   </Tr>
                 )
@@ -393,7 +421,10 @@ export function PurchaseOrderEditor() {
           <div className="flex min-w-0 flex-col gap-6">
             <Card title="Terms & instructions" icon={RiStickyNoteLine}>
               <FormGrid as="fieldset" disabled={!editable} className="lg:grid-cols-2 xl:grid-cols-2">
-                <Field label="Payment terms" wide><TextInput value={form.payment_terms} placeholder="e.g. 30 days from receipt" onChange={(v) => set({ payment_terms: v })} /></Field>
+                <Field label="Payment terms"><TextInput value={form.payment_terms} placeholder="e.g. 30 days from receipt" onChange={(v) => set({ payment_terms: v })} /></Field>
+                <Field label="Credit days" hint="Printed with the payment terms. Blank = the supplier's credit days">
+                  <TextInput type="number" min="0" value={form.credit_days ?? ''} onChange={(v) => set({ credit_days: v === '' ? null : Number(v) })} />
+                </Field>
                 <Field label="Terms & conditions" wide><TextArea rows={3} value={form.terms} onChange={(v) => set({ terms: v })} /></Field>
                 <Field label="Special instructions" wide><TextArea rows={2} value={form.special_instructions} onChange={(v) => set({ special_instructions: v })} /></Field>
                 <Field label="Remarks" wide><TextInput value={form.remarks} maxLength={300} onChange={(v) => set({ remarks: v })} /></Field>
@@ -409,6 +440,10 @@ export function PurchaseOrderEditor() {
           </Card>
         </div>
       </div>
+      {closingLine !== null && (
+        <ReasonDialog title="Close this line short?" busy={action.isPending} onClose={() => setClosingLine(null)}
+          onSubmit={(reason) => action.mutate({ verb: 'close-line', body: { line: closingLine, reason } })} />
+      )}
       {dialog && (
         <ReasonDialog title={dialog === 'cancel' ? 'Cancel this order?' : 'Close this order short?'} busy={action.isPending} onClose={() => setDialog(null)}
           onSubmit={(reason) => action.mutate({ verb: dialog, body: { reason } })} />

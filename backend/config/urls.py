@@ -10,6 +10,7 @@ def health(request):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/health/", health),
+    path("api/platform/", include("apps.console.urls")),
     path("api/", include("apps.core.urls")),
     path("api/masters/", include("apps.masters.urls")),
     path("api/accounts/", include("apps.accounts.urls")),

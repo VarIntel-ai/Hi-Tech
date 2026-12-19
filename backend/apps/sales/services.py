@@ -24,9 +24,10 @@ from apps.inventory.models import StockMovement, stock_on_hand
 from apps.masters.models import Party, PartyItem
 
 from . import tax
+from .boxes import fill_boxes
 
 ZERO = Decimal(0)
-from .models import DocStatus, InvoiceType, JobWorkChoice, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
+from .models import DocStatus, InvoiceType, JobWorkReturn, SalesInvoice, SalesNote, SalesNoteLine
 
 K = LedgerAccount.SystemKey
 NEEDS_GSTIN = {InvoiceType.B2B, InvoiceType.SEZ_WITH_PAY, InvoiceType.SEZ_WITHOUT_PAY, InvoiceType.DEEMED_EXPORT}
@@ -105,153 +106,60 @@ def filter_stage(docs, stage, *, notes=False):
     return docs
 
 
-def allocate_job_work(invoice):
-    """Match each line of a job work invoice to the customer's challans.
+def allocate_job_work(invoice, *, strict=False):
+    """Match each line of a job work invoice to the customer's challans: first the challans the user chose for the
+    line (`challan_picks`), then the rest oldest customer challan (F57) date first, as CMC.
 
-    Challans picked by hand (JobWorkChoice) are used first; the rest goes to the oldest open challans.
-    Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered."""
+    Returns the shortfalls as [(line, missing_qty)]; empty when every part is covered. With `strict` (posting), a
+    chosen challan that no longer holds the chosen quantity is refused rather than quietly replaced."""
     from apps.gate.services import open_challan_lines
 
     JobWorkReturn.objects.filter(invoice=invoice).delete()
     if not invoice.job_work:
         return []
-    picks = defaultdict(list)  # item id -> [[receipt line id, qty still to take]]
-    for choice in invoice.job_work_choices.select_related("receipt_line__receipt").order_by(
-        "receipt_line__receipt__date", "receipt_line_id"
-    ):
-        picks[choice.receipt_line.item_id].append([choice.receipt_line_id, choice.qty])
-    short, used, open_by_item, taken = [], defaultdict(Decimal), {}, {}
+    short, used = [], {}
+
+    def take(line, receipt_line, qty):
+        JobWorkReturn.objects.create(
+            invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=qty, rate=receipt_line.rate,
+            value=(qty * receipt_line.rate).quantize(Decimal("0.01")),
+        )
+        used[receipt_line.pk] = used.get(receipt_line.pk, 0) + qty
+
     for line in invoice.lines.select_related("item").order_by("line_no"):
         if not line.item.is_stocked:
             continue  # a charge such as tooling or packing has no parts to send back
-        if line.item_id not in open_by_item:
-            open_by_item[line.item_id] = open_challan_lines(
-                invoice.company, invoice.party, line.item, as_on=invoice.date, exclude_invoice=invoice
-            )
-        challans = open_by_item[line.item_id]
-        by_id = {receipt_line.pk: (receipt_line, balance) for receipt_line, balance in challans}
         need = line.qty
-
-        def take_from(receipt_line, balance, limit):
-            nonlocal need
-            qty = min(need, limit, balance - used[receipt_line.pk])
+        open_lines = open_challan_lines(
+            invoice.company, invoice.party, line.item, as_on=invoice.date, exclude_invoice=invoice
+        )
+        by_pk = {rl.pk: (rl, balance) for rl, balance in open_lines}
+        for pick in line.challan_picks or []:
+            want = min(Decimal(str(pick["qty"])), need)
+            rl, balance = by_pk.get(int(pick["receipt_line"]), (None, Decimal(0)))
+            room = balance - used.get(rl.pk, 0) if rl else Decimal(0)
+            got = min(want, max(room, Decimal(0)))
+            if strict and got < want:
+                where = f"challan {rl.receipt.f57_no or rl.receipt.challan_no} ({rl.receipt.number})" if rl else "a chosen challan"
+                raise ValidationError(
+                    f"Line {line.line_no}: {where} has only {max(room, Decimal(0)).normalize():f} {line.item.code} left "
+                    f"for this customer, but {want.normalize():f} is chosen. Choose the challans again."
+                )
+            if got > 0:
+                take(line, rl, got)
+                need -= got
+        for receipt_line, balance in open_lines:
+            if need <= 0:
+                break
+            room = balance - used.get(receipt_line.pk, 0)
+            qty = min(need, room)
             if qty <= 0:
-                return Decimal(0)
-            key = (line.pk, receipt_line.pk)
-            taken[key] = (line, receipt_line, taken.get(key, (None, None, Decimal(0)))[2] + qty)
-            used[receipt_line.pk] += qty
+                continue
+            take(line, receipt_line, qty)
             need -= qty
-            return qty
-
-        for pick in picks.get(line.item_id, []):
-            if need <= 0:
-                break
-            if pick[0] in by_id:
-                pick[1] -= take_from(*by_id[pick[0]], pick[1])
-        for receipt_line, balance in challans:
-            if need <= 0:
-                break
-            take_from(receipt_line, balance, need)
         if need > 0:
             short.append((line, need))
-    JobWorkReturn.objects.bulk_create(
-        JobWorkReturn(invoice=invoice, invoice_line=line, receipt_line=receipt_line, qty=qty, rate=receipt_line.rate,
-                      value=(qty * receipt_line.rate).quantize(Decimal("0.01")))
-        for line, receipt_line, qty in taken.values()
-    )
     return short
-
-
-def job_work_challan_options(invoice):
-    """For the "Change challans" picker: per item on a job work invoice, its quantity and the customer's
-    open challans, with how much this invoice takes from each now."""
-    from apps.gate.services import open_challan_lines
-
-    if not invoice.job_work:
-        return []
-    need = {}
-    for line in invoice.lines.select_related("item__uom").order_by("line_no"):
-        if line.item.is_stocked:
-            item, qty = need.get(line.item_id, (line.item, Decimal(0)))
-            need[line.item_id] = (item, qty + line.qty)
-    taken = defaultdict(Decimal)
-    for r in invoice.job_work_returns.all():
-        taken[r.receipt_line_id] += r.qty
-    chosen = set(invoice.job_work_choices.values_list("receipt_line__item_id", flat=True))
-    out = []
-    for item, qty in need.values():
-        rows = open_challan_lines(invoice.company, invoice.party, item, as_on=invoice.date, exclude_invoice=invoice)
-        out.append({
-            "item": item.pk, "item_code": item.code, "item_name": item.name, "uom": item.uom.code if item.uom_id else "",
-            "qty": str(qty), "chosen": item.pk in chosen,
-            "challans": [{
-                "receipt_line": rl.pk, "receipt_number": rl.receipt.number,
-                "f57_no": rl.receipt.f57_no or rl.receipt.challan_no or rl.receipt.number,
-                "f57_date": rl.receipt.f57_date or rl.receipt.challan_date or rl.receipt.date,
-                "received_qty": str(rl.received_qty), "balance_qty": str(balance), "taken": str(taken[rl.pk]),
-            } for rl, balance in rows],
-        })
-    return out
-
-
-@transaction.atomic
-def choose_job_work_challans(invoice, *, item_id, picks, user=None, request=None):
-    """Set which challans a draft job work invoice sends one item's parts back against.
-
-    picks is [{"receipt_line": id, "qty": n}, ...] adding up to the item's quantity on the invoice,
-    or None to go back to oldest first."""
-    from apps.gate.services import open_challan_lines
-
-    invoice = SalesInvoice.objects.select_for_update().select_related("party", "company").get(pk=invoice.pk)
-    if invoice.status != DocStatus.DRAFT:
-        raise ValidationError("Challans can only be changed on a draft invoice.")
-    if not invoice.job_work:
-        raise ValidationError("This is not a job work invoice.")
-    lines = [l for l in invoice.lines.select_related("item") if str(l.item_id) == str(item_id) and l.item.is_stocked]
-    if not lines:
-        raise ValidationError({"item": "This item is not on the invoice."})
-    item = lines[0].item
-    total = sum((l.qty for l in lines), start=Decimal(0))
-    existing = JobWorkChoice.objects.filter(invoice=invoice, receipt_line__item=item)
-    if picks is None:
-        existing.delete()
-        allocate_job_work(invoice)
-        audit.record("UPDATE", invoice, user=user, request=request, changes={"job_work_challans": {item.code: "oldest first"}})
-        return invoice
-    if not isinstance(picks, list):
-        raise ValidationError({"picks": "Send a list of challans and quantities."})
-    open_lines = {rl.pk: (rl, balance) for rl, balance in
-                  open_challan_lines(invoice.company, invoice.party, item, as_on=invoice.date, exclude_invoice=invoice)}
-    wanted = {}
-    for pick in picks:
-        try:
-            receipt_line_id = int(pick.get("receipt_line"))
-            qty = Decimal(str(pick.get("qty") or 0))
-        except (AttributeError, TypeError, ValueError, ArithmeticError):
-            raise ValidationError({"picks": "Each pick needs a challan and a quantity."})
-        if qty < 0:
-            raise ValidationError({"picks": "A quantity cannot be negative."})
-        if qty == 0:
-            continue
-        if receipt_line_id in wanted:
-            raise ValidationError({"picks": "The same challan is listed twice."})
-        if receipt_line_id not in open_lines:
-            raise ValidationError({"picks": f"That challan has no {item.code} left to send back, or is not {invoice.party.name}'s."})
-        receipt_line, balance = open_lines[receipt_line_id]
-        if qty > balance:
-            no = receipt_line.receipt.f57_no or receipt_line.receipt.challan_no or receipt_line.receipt.number
-            raise ValidationError({"picks": f"Only {balance.normalize():f} {item.code} is left on challan {no}."})
-        wanted[receipt_line_id] = qty
-    picked = sum(wanted.values(), start=Decimal(0))
-    if picked != total:
-        raise ValidationError({"picks": f"Pick exactly {total.normalize():f} {item.code} (the quantity on this invoice); "
-                                        f"you picked {picked.normalize():f}."})
-    existing.delete()
-    JobWorkChoice.objects.bulk_create(JobWorkChoice(invoice=invoice, receipt_line_id=k, qty=v) for k, v in wanted.items())
-    allocate_job_work(invoice)
-    audit.record("UPDATE", invoice, user=user, request=request, changes={"job_work_challans": {
-        item.code: {open_lines[k][0].receipt.number: f"{v.normalize():f}" for k, v in wanted.items()}}})
-    return invoice
 
 
 def refresh_job_work_drafts(company, party_id, *, exclude=None):
@@ -284,7 +192,6 @@ def job_work_annexure(invoice):
         ).values("receipt_line_id").annotate(q=Sum("qty"))
         for row in later:
             returned[row["receipt_line_id"]] -= row["q"] or 0
-    chosen = set(invoice.job_work_choices.values_list("receipt_line_id", flat=True))
     rows = []
     for r in returns:
         rl = r.receipt_line
@@ -296,7 +203,6 @@ def job_work_annexure(invoice):
             "f57_no": receipt.f57_no or receipt.challan_no or receipt.number,
             "f57_date": receipt.f57_date or receipt.challan_date or receipt.date,
             "invoice_line_no": r.invoice_line.line_no,
-            "chosen": rl.pk in chosen,
             "item_code": rl.item.code,
             "item_name": rl.item.name,
             "uom": rl.item.uom.code if rl.item.uom_id else "",
@@ -364,7 +270,8 @@ def recalculate(doc):
         raise ValidationError("Only draft documents can be recalculated.")
     doc.financial_year = FinancialYear.for_date(doc.company, doc.date)
     fill_buyer(doc)
-    lines = list(doc.lines.select_related("item__hsn", "item__uom"))
+    is_invoice = isinstance(doc, SalesInvoice)
+    lines = list(doc.lines.select_related("item__hsn", "item__uom", *(["order_line"] if is_invoice else [])))
     inputs = []
     # A credit or debit note carries the tax rate of the invoice it corrects.
     against = getattr(doc, "against_invoice", None)
@@ -377,21 +284,26 @@ def recalculate(doc):
         line.cess_rate = hsn_rate.cess_rate
         if not line.description:
             line.description = line.item.name
-        if isinstance(doc, SalesInvoice) and not line.customer_item_code:
-            entry = PartyItem.current(doc.party, line.item, doc.date)
-            if entry:
-                line.customer_item_code = entry.customer_item_code
+        fill_boxes(line)
+        if not line.customer_item_code:
+            source = getattr(line, "against_line", None)
+            if source is not None and source.customer_item_code:
+                line.customer_item_code = source.customer_item_code
+            else:
+                entry = PartyItem.current(doc.party, line.item, doc.date)
+                if entry:
+                    line.customer_item_code = entry.customer_item_code
         inputs.append(tax.LineIn(line.qty, line.rate, line.gst_rate, line.discount_pct, line.cess_rate))
 
     # CGST + SGST or IGST: the seller's state (the plant's, when it has its own GSTIN) against the place of supply.
     kind = tax.supply_kind(seller_of(doc).state.code, doc.place_of_supply.code, doc.invoice_type)
-    is_invoice = isinstance(doc, SalesInvoice)
     totals = tax.compute_document(
         inputs,
         kind,
         freight=doc.freight_amount if is_invoice else 0,
         tcs_rate=doc.tcs_rate if is_invoice else 0,
         round_off=doc.company.round_off_invoice,
+        tax_rounding=tax.NOTE_TAX_ROUNDING if isinstance(doc, SalesNote) else tax.BILL_TAX_ROUNDING,
     )
     fields = ["discount_amount", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "line_total"]
     for line, out in zip(lines, totals.lines):
@@ -399,14 +311,18 @@ def recalculate(doc):
             setattr(line, f, getattr(out, f))
     if lines:
         type(lines[0]).objects.bulk_update(
-            lines, fields + ["hsn_code", "uqc", "gst_rate", "cess_rate", "description"]
-            + (["customer_item_code"] if is_invoice else [])
+            lines, fields + ["hsn_code", "uqc", "gst_rate", "cess_rate", "description", "pack_qty", "packets"]
+            + ["customer_item_code"]
         )
     for f in ("taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "round_off", "grand_total"):
         setattr(doc, f, getattr(totals, f))
     if is_invoice:
         doc.freight_tax = totals.freight_tax
         doc.tcs_amount = totals.tcs_amount
+        # Packages = the lines' boxes added up (CMC BILLMAS.T_CASE), unless typed by hand or no line has boxes.
+        boxes = sum(line.packets for line in lines)
+        if boxes and not doc.packages_manual:
+            doc.packages = boxes
     doc.save()
     return totals
 
@@ -497,7 +413,10 @@ def irn_readiness(invoice):
          "detail": "All lines" if not hsn_bad else "Line " + ", ".join(str(n) for n in hsn_bad)},
     ]
     age = (timezone.localdate() - invoice.date).days
-    checks.append({"key": "date", "label": "Reported within 30 days", "fix": None, "ok": age <= 30,
+    # The IRP refuses a bill over 30 days old. In practice mode (mock provider) it is only a warning, so old bills
+    # (e.g. a month of legacy bills replayed later) can still be practised on; test and live modes still block.
+    practice = getattr(settings, "EINVOICE_PROVIDER", "mock") == "mock"
+    checks.append({"key": "date", "label": "Reported within 30 days", "fix": None, "ok": age <= 30, "optional": practice,
                    "detail": f"Bill date {invoice.date:%d %b %Y}, {age} day{'s' if age != 1 else ''} ago"
                              + ("" if age <= 30 else " (over the 30-day limit)")})
     transport = bool((invoice.vehicle_no or invoice.transporter_gstin) and (invoice.distance_km or invoice.distance_auto))
@@ -505,8 +424,9 @@ def irn_readiness(invoice):
                    "detail": "E-way bill made with the IRN" if transport else "Only the IRN; e-way bill after"})
     provider = getattr(settings, "EINVOICE_PROVIDER", "mock")
     if provider == "sandbox":
-        own = (getattr(settings, "SANDBOX_IRP_CREDENTIALS", None) or {}).get(seller.gstin) or {}
-        login = bool((own.get("username") or settings.SANDBOX_IRP_USERNAME) and (own.get("password") or settings.SANDBOX_IRP_PASSWORD))
+        from apps.gst.logins import irp_login
+
+        login = irp_login(seller.gstin) is not None
         checks.append({"key": "login", "label": "E-invoice portal login for this GSTIN", "fix": None, "ok": login,
                        "detail": "Set up" if login else "Not set up"})
     cancel_until = None
@@ -575,6 +495,16 @@ def make_eway_bill(invoice, *, user=None, request=None):
     data = ewaybill.prefill_from_invoice(invoice)
     if invoice.distance_auto:
         data["distance_km"] = 0
+    # An HSN typed on this bill's e-way bill draft wins over the item master's (the Edit on the e-way bill).
+    if draft is not None:
+        typed = {l.item_id: l.hsn_code for l in draft.lines.all() if l.item_id and l.hsn_code}
+        for line in data.get("lines", []):
+            if line.get("item") in typed:
+                line["hsn_code"] = typed[line["item"]]
+    missing = [line.get("product_desc") or line.get("product_name") for line in data.get("lines", []) if not line.get("hsn_code")]
+    if missing:
+        raise ValidationError({"lines": "These parts have no goods HSN for the e-way bill: " + ", ".join(missing)
+                               + ". Give it once in the item master (Goods HSN), or on this bill's e-way bill."})
     ser = EwayBillSerializer(instance=draft, data=data, context={"request": request, "company": invoice.company})
     ser.is_valid(raise_exception=True)
     ewb = ser.save(company=invoice.company) if draft else ser.save(company=invoice.company, created_by=user)
@@ -623,7 +553,9 @@ def post_invoice(invoice, *, user=None, request=None):
             entry = by_order_line.setdefault(line.order_line_id, [line.order_line, line.line_no, Decimal(0)])
             entry[2] += line.qty
     for ol, line_no, qty in by_order_line.values():
-        if not ol.is_open_ended and ol.invoiced_qty(exclude_invoice=invoice) + qty > ol.qty:
+        if ol.closed:
+            raise ValidationError(f"Line {line_no}: order line {ol} is short-closed. Reopen it on the order to bill it.")
+        if not company.allow_over_order_invoice and not ol.is_open_ended and ol.invoiced_qty(exclude_invoice=invoice) + qty > ol.qty:
             raise ValidationError(f"Line {line_no}: quantity exceeds the balance on order line {ol}.")
 
     _check_packing_match(invoice)
@@ -641,7 +573,7 @@ def post_invoice(invoice, *, user=None, request=None):
     if invoice.job_work:
         # One job work bill at a time per customer, so two users can't both take the same challan balance.
         Party.objects.select_for_update().get(pk=party.pk)
-        short = allocate_job_work(invoice)
+        short = allocate_job_work(invoice, strict=True)
         if short:
             line, missing = short[0]
             raise ValidationError(
@@ -652,26 +584,39 @@ def post_invoice(invoice, *, user=None, request=None):
 
     # A bill opened again for correction keeps the number it was posted with.
     if not invoice.number:
-        invoice.number = NumberSeries.allocate(invoice.series_id)
+        invoice.number = NumberSeries.allocate(invoice.series_id, invoice.date)
 
-    # Stock issue; stock packed for other customers' packing lists is not free to bill
+    # Stock issue; stock packed for other customers' packing lists is not free to bill.
+    # A job work bill sends back the customer's own parts, so only that customer's stock counts; any other bill
+    # takes High Tech's own stock.
+    owner = party if invoice.job_work else None
     for line in invoice.lines.select_related("item"):
         if not line.item.is_stocked:
             continue
         if not company.allow_negative_stock:
             from apps.despatch.models import reserved_stock
 
-            on_hand = stock_on_hand(line.item, invoice.location, lock=True)
-            held = reserved_stock(line.item, invoice.location, exclude_invoice=invoice)
+            on_hand = stock_on_hand(line.item, invoice.location, lock=True, owner=owner)
+            # packing lists hold own goods for orders; they never hold a customer's job work parts
+            held = reserved_stock(line.item, invoice.location, exclude_invoice=invoice) if owner is None else ZERO
             if on_hand - held < line.qty:
                 packed = f" ({held} of it is packed for other invoices)" if held else ""
+                if owner:
+                    raise ValidationError(
+                        f"Not enough stock of {line.item.code} at {invoice.location.code}: {party.name} has {on_hand} of their "
+                        f"own parts here{packed}, {line.qty} needed."
+                    )
+                theirs = stock_on_hand(line.item, invoice.location, owner=party)
+                hint = (f" {party.name} has {theirs.normalize():f} of their own parts here: tick 'Job work invoice' to bill them back."
+                        if theirs > 0 else "")
                 raise ValidationError(
-                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {on_hand} on hand{packed}, "
-                    f"{line.qty} needed."
+                    f"Not enough stock of {line.item.code} at {invoice.location.code}: {on_hand} of own stock on hand{packed}, "
+                    f"{line.qty} needed.{hint}"
                 )
         StockMovement.objects.create(
             company=company, item=line.item, location=invoice.location, date=invoice.date, qty_out=line.qty,
             rate=line.rate, reference=f"Invoice {invoice.number}", source_model=invoice._meta.label, source_id=invoice.pk,
+            owner=owner,
         )
 
     # Accounting voucher: Dr customer, Cr sales / freight / taxes / TCS, round-off either side
@@ -701,6 +646,8 @@ def post_invoice(invoice, *, user=None, request=None):
     invoice.posted_at = timezone.now()
     if not invoice.removal_at:
         invoice.removal_at = invoice.posted_at
+    if not invoice.vendor_code:  # kept as posted; a bill opened again and reposted keeps its first code
+        invoice.vendor_code = party.vendor_code
     invoice.save()
 
     orders = {l.order_line.order for l in invoice.lines.select_related("order_line__order") if l.order_line_id}
@@ -717,6 +664,7 @@ def post_invoice(invoice, *, user=None, request=None):
 TRANSPORT_FIELDS = (
     "transporter_name", "transporter_gstin", "transport_mode", "vehicle_no", "driver_name", "distance_km",
     "lr_no", "lr_date", "removal_at", "packages", "gross_weight_kg", "vehicle_type", "driver_mobile", "distance_auto",
+    "manual_ewb_no", "manual_ewb_date",
 )
 
 
@@ -878,10 +826,13 @@ def update_transport(invoice, data, *, user=None, request=None):
             raise ValidationError({"ship_to": error})
         changes["ship_to"] = ship.name if ship else "same as buyer"
         invoice.ship_to = ship
+    if "packages" in changes:
+        # Typed here: keep it if the bill is opened again, rather than adding up the lines' boxes.
+        invoice.packages_manual = invoice.packages != sum(l.packets for l in invoice.lines.all())
     errors = transport_errors(invoice)
     if errors:
         raise ValidationError(errors)
-    invoice.save(update_fields=[*TRANSPORT_FIELDS, "dispatch_plant", "ship_to", "updated_at"])
+    invoice.save(update_fields=[*TRANSPORT_FIELDS, "dispatch_plant", "ship_to", "packages_manual", "updated_at"])
     remember_vehicle(invoice)
     if changes:
         audit.record("UPDATE", invoice, user=user, request=request, changes=changes)
@@ -906,12 +857,152 @@ def _check_packing_match(invoice):
 
 
 def _close_order_if_complete(order):
+    """Close an order once every line is billed in full or short-closed (an open-ended line stays open until closed)."""
     lines = list(order.lines.all())
-    if any(line.is_open_ended for line in lines):
+    if not lines or any(line.is_open_ended and not line.closed for line in lines):
         return
-    if all(line.invoiced_qty() >= line.qty for line in lines):
+    if all(line.closed or line.invoiced_qty() >= line.qty for line in lines):
         order.status = order.Status.CLOSED
         order.save(update_fields=["status"])
+
+
+def _reopen_order(order):
+    """A bill against the order was cancelled or opened again: the order is open again, unless every line
+    was short-closed by hand (those stay closed)."""
+    if order.status == order.Status.CLOSED and not all(line.closed for line in order.lines.all()):
+        order.status = order.Status.OPEN
+        order.save(update_fields=["status"])
+
+
+# ---------------------------------------------------------------- order lines: short close, amendments
+
+
+def close_order_line(line, *, reason="", user=None, request=None):
+    """Short-close one order line (legacy PORDER.E_YN): its balance is no longer billed or packed."""
+    if line.order.status == line.order.Status.CANCELLED:
+        raise ValidationError("This order is cancelled.")
+    if line.closed:
+        raise ValidationError(f"Line {line.line_no} is already closed.")
+    line.closed = True
+    line.closed_at = timezone.now()
+    line.closed_by = user
+    line.close_reason = (reason or "")[:200]
+    line.save(update_fields=["closed", "closed_at", "closed_by", "close_reason"])
+    _close_order_if_complete(line.order)
+    audit.record("UPDATE", line.order, user=user, request=request,
+                 changes={"line_closed": line.line_no, "reason": line.close_reason})
+    return line
+
+
+def reopen_order_line(line, *, user=None, request=None):
+    order = line.order
+    if order.status == order.Status.CANCELLED:
+        raise ValidationError("This order is cancelled.")
+    if not line.closed:
+        raise ValidationError(f"Line {line.line_no} is not closed.")
+    line.closed = False
+    line.closed_at = None
+    line.closed_by = None
+    line.close_reason = ""
+    line.save(update_fields=["closed", "closed_at", "closed_by", "close_reason"])
+    if order.status == order.Status.CLOSED and (line.is_open_ended or line.invoiced_qty() < line.qty):
+        order.status = order.Status.OPEN
+        order.save(update_fields=["status"])
+    audit.record("UPDATE", order, user=user, request=request, changes={"line_reopened": line.line_no})
+    return line
+
+
+ORDER_SNAPSHOT_FIELDS = ("date", "customer_po_no", "customer_po_date", "is_job_work", "valid_from", "valid_upto", "remarks")
+ORDER_LINE_SNAPSHOT_FIELDS = ("qty", "rate", "discount_pct", "delivery_date", "customer_po_line", "pack_qty", "remarks")
+
+
+def _plain(value):
+    return value.isoformat() if hasattr(value, "isoformat") else str(value) if value is not None else None
+
+
+def order_snapshot(order):
+    """The order header and lines as plain values, kept with each amendment."""
+    return {
+        "revision_no": order.revision_no,
+        "revision_date": _plain(order.revision_date),
+        **{f: _plain(getattr(order, f)) for f in ORDER_SNAPSHOT_FIELDS},
+        "lines": [
+            {"id": l.pk, "line_no": l.line_no, "item": l.item_id, "item_code": l.item.code,
+             **{f: _plain(getattr(l, f)) for f in ORDER_LINE_SNAPSHOT_FIELDS}}
+            for l in order.lines.select_related("item")
+        ],
+    }
+
+
+def order_changes(before, after):
+    """What an amendment changed, as rows a person can read: field, old, new (per line by item)."""
+    out = []
+    for f in ORDER_SNAPSHOT_FIELDS:
+        if before.get(f) != after.get(f):
+            out.append({"line": None, "item_code": "", "field": f, "old": before.get(f), "new": after.get(f)})
+    old_lines = {l["id"]: l for l in before["lines"]}
+    new_ids = set()
+    for l in after["lines"]:
+        new_ids.add(l["id"])
+        prev = old_lines.get(l["id"])
+        if prev is None:
+            out.append({"line": l["line_no"], "item_code": l["item_code"], "field": "added", "old": None, "new": l["qty"]})
+            continue
+        for f in ORDER_LINE_SNAPSHOT_FIELDS:
+            if prev.get(f) != l.get(f):
+                out.append({"line": l["line_no"], "item_code": l["item_code"], "field": f, "old": prev.get(f), "new": l.get(f)})
+    for pk, l in old_lines.items():
+        if pk not in new_ids:
+            out.append({"line": l["line_no"], "item_code": l["item_code"], "field": "removed", "old": l["qty"], "new": None})
+    return out
+
+
+def start_amendment(order, *, revision_date, reason="", user=None):
+    """Keep the order as it is now and number the next revision. Call apply_amendment after changing it."""
+    from .models import CustomerOrderRevision
+
+    if order.status == order.Status.CANCELLED:
+        raise ValidationError("A cancelled order can't be amended.")
+    if revision_date < order.date:
+        raise ValidationError({"revision_date": "The amendment date can't be before the order date."})
+    if order.revision_date and revision_date < order.revision_date:
+        raise ValidationError({"revision_date": f"The amendment date can't be before the last one ({order.revision_date:%d-%m-%Y})."})
+    return CustomerOrderRevision(order=order, revision_no=order.revision_no + 1, revision_date=revision_date,
+                                 reason=(reason or "")[:200], before=order_snapshot(order), changed_by=user)
+
+
+def apply_amendment(revision, *, request=None):
+    """After the order was changed: record what changed and bump its revision number and date."""
+    order = revision.order
+    order.revision_no = revision.revision_no
+    order.revision_date = revision.revision_date
+    order.save(update_fields=["revision_no", "revision_date"])
+    revision.changes = order_changes(revision.before, order_snapshot(order))
+    revision.save()
+    if order.status == order.Status.CLOSED and any(
+        not l.closed and (l.is_open_ended or l.invoiced_qty() < l.qty) for l in order.lines.all()
+    ):
+        order.status = order.Status.OPEN  # a quantity was raised: there is something to bill again
+        order.save(update_fields=["status"])
+    else:
+        _close_order_if_complete(order)
+    audit.record("UPDATE", order, user=revision.changed_by, request=request,
+                 changes={"amendment": revision.revision_no, "reason": revision.reason, "changed": len(revision.changes)})
+    return revision
+
+
+def expired_order_warnings(invoice):
+    """Orders this bill takes lines from whose validity ended before the bill date. CMC warns but bills anyway."""
+    orders = {}
+    if invoice.order_id:
+        orders[invoice.order_id] = invoice.order
+    for line in invoice.lines.all():
+        if line.order_line_id:
+            orders.setdefault(line.order_line.order_id, line.order_line.order)
+    return [
+        f"Order {o.number} was valid until {o.valid_upto:%d-%m-%Y}; this bill is dated {invoice.date:%d-%m-%Y}."
+        for o in sorted(orders.values(), key=lambda o: o.pk) if o.expired_on(invoice.date)
+    ]
 
 
 def _check_cancel(doc):
@@ -1032,9 +1123,7 @@ def cancel_invoice(invoice, *, reason, user=None, request=None):
     if invoice.order_id:
         orders.add(invoice.order)
     for order in orders:
-        if order.status == order.Status.CLOSED:
-            order.status = order.Status.OPEN
-            order.save(update_fields=["status"])
+        _reopen_order(order)
     refresh_job_work_drafts(invoice.company, invoice.party_id)
     audit.record("CANCEL", invoice, user=user, request=request, changes={"reason": reason})
     return invoice
@@ -1045,15 +1134,15 @@ def _return_stock(invoice, reference):
     from django.db.models import Sum as _Sum
 
     moves = StockMovement.objects.filter(source_model=invoice._meta.label, source_id=invoice.pk)
-    net = moves.values("company_id", "item_id", "location_id").annotate(out=_Sum("qty_out"), back=_Sum("qty_in"))
+    net = moves.values("company_id", "item_id", "location_id", "owner_id").annotate(out=_Sum("qty_out"), back=_Sum("qty_in"))
     for m in net:
         left = (m["out"] or 0) - (m["back"] or 0)
         if left > 0:
-            last = moves.filter(item_id=m["item_id"], location_id=m["location_id"], qty_out__gt=0).last()
+            last = moves.filter(item_id=m["item_id"], location_id=m["location_id"], owner_id=m["owner_id"], qty_out__gt=0).last()
             StockMovement.objects.create(
                 company_id=m["company_id"], item_id=m["item_id"], location_id=m["location_id"], date=invoice.date,
                 qty_in=left, rate=last.rate if last else 0, reference=reference,
-                source_model=invoice._meta.label, source_id=invoice.pk,
+                source_model=invoice._meta.label, source_id=invoice.pk, owner_id=m["owner_id"],
             )
 
 
@@ -1139,9 +1228,7 @@ def reopen_invoice(invoice, *, user=None, request=None):
     if invoice.order_id:
         orders.add(invoice.order)
     for order in orders:
-        if order.status == order.Status.CLOSED:
-            order.status = order.Status.OPEN
-            order.save(update_fields=["status"])
+        _reopen_order(order)
     for ewb in EwayBill.objects.select_for_update().filter(invoice=invoice, status=EwayBill.Status.GENERATED):
         cancel_ewb(ewb, reason_code=3, remarks=f"Invoice {invoice.number} being corrected", user=user)
     invoice.status = DocStatus.DRAFT
@@ -1155,12 +1242,27 @@ def reopen_invoice(invoice, *, user=None, request=None):
 
 
 def _gives_parts_back(note):
-    """A rejection credit note on a job work invoice: the customer's parts are with us again."""
-    return (note.returns_stock and note.against_invoice_id is not None
+    """A rejection or wrong-bill credit note on a job work invoice: the parts count as with us again, on the customer's
+    challans (gate.services._less_credited)."""
+    return (note.puts_parts_back and note.against_invoice_id is not None
             and JobWorkReturn.objects.filter(invoice_id=note.against_invoice_id).exists())
 
 
-QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.SHORT)
+QTY_REASONS = (SalesNote.Reason.REJECTION, SalesNote.Reason.WRONG, SalesNote.Reason.SHORT)
+
+
+def _link_bill_lines(note, inv):
+    """Point each note line at the bill line it corrects (CMC REF_BILLDATAID) when the bill has just one line of
+    that item; with several, the user picks it on the screen."""
+    if inv is None:
+        return
+    by_item = defaultdict(list)
+    for line in inv.lines.all():
+        by_item[line.item_id].append(line)
+    for line in note.lines.filter(against_line__isnull=True):
+        if len(by_item[line.item_id]) == 1:
+            line.against_line = by_item[line.item_id][0]
+            line.save(update_fields=["against_line"])
 
 
 def _check_credit_note(note, inv):
@@ -1192,8 +1294,22 @@ def _check_credit_note(note, inv):
             raise ValidationError(f"{codes[item_id]} is not on invoice {inv.number}.")
         room = billed[item_id] - taken[item_id]
         if qty > room:
-            raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id]}, and {taken[item_id]} is already "
-                                  f"credited; only {max(room, ZERO)} can come back.")
+            raise ValidationError(f"{codes[item_id]}: invoice {inv.number} had {billed[item_id].normalize():f}, and "
+                                  f"{taken[item_id].normalize():f} is already credited; only "
+                                  f"{max(room, ZERO).normalize():f} can come back.")
+    # And per bill line, for lines that say which one they correct.
+    asked = defaultdict(lambda: ZERO)
+    for line in note.lines.filter(against_line__isnull=False).select_related("against_line"):
+        if line.against_line.invoice_id != inv.pk or line.against_line.item_id != line.item_id:
+            raise ValidationError(f"Line {line.line_no}: the bill line is not this item on invoice {inv.number}.")
+        asked[line.against_line] += line.qty
+    for bill_line, qty in asked.items():
+        before = SalesNoteLine.objects.filter(
+            note__in=earlier.filter(reason__in=QTY_REASONS), against_line=bill_line,
+        ).aggregate(q=Sum("qty"))["q"] or ZERO
+        if before + qty > bill_line.qty:
+            raise ValidationError(f"Bill line {bill_line.line_no}: {bill_line.qty} billed and {before} already credited; "
+                                  f"only {max(bill_line.qty - before, ZERO)} can be credited.")
 
 
 @transaction.atomic
@@ -1211,20 +1327,27 @@ def post_note(note, *, user=None, request=None):
         raise ValidationError({"location": "Choose the location that receives the returned goods."})
     recalculate(note)
     _check_einvoice_rates(note)
+    _link_bill_lines(note, inv)
+    if note.lines.filter(against_line__isnull=False).exclude(against_line__invoice=inv).exists():
+        raise ValidationError({"lines": "A line points at a bill line of another invoice: pick it again."})
     if note.note_type == SalesNote.NoteType.CREDIT:
         _check_credit_note(note, inv)
+    note.gst_reason = note.get_gst_reason()
 
     company, party = note.company, note.party
-    note.number = NumberSeries.allocate(note.series_id)
+    note.number = NumberSeries.allocate(note.series_id, note.date)
     is_credit = note.note_type == SalesNote.NoteType.CREDIT
     sign = -1 if is_credit else +1
 
     if note.returns_stock:
+        # parts returned against a job work bill are the customer's again; anything else comes back as own stock
+        owner = party if (inv is not None and inv.job_work) else None
         for line in note.lines.select_related("item"):
             if line.item.is_stocked:
                 StockMovement.objects.create(
                     company=company, item=line.item, location=note.location, date=note.date, qty_in=line.qty,
                     rate=line.rate, reference=f"Credit note {note.number}", source_model=note._meta.label, source_id=note.pk,
+                    owner=owner,
                 )
 
     income = LedgerAccount.system(company, K.SALES_RETURN if is_credit else K.SALES)
@@ -1240,10 +1363,14 @@ def post_note(note, *, user=None, request=None):
         number=note.number, date=note.date, narration=f"{note.get_note_type_display()} {note.number} - {party.name}",
         lines=lines, source=note,
     )
+    # A debit note is billed like an invoice: due after the customer's credit days. A credit note counts from its date.
+    due = note.date if is_credit else note.date + timedelta(days=party.credit_days)
     open_item_for(
         note, company=company, party=party, doc_type=note.note_type, doc_number=note.number, doc_date=note.date,
-        due_date=note.date, amount=note.grand_total * (-1 if is_credit else 1),
+        due_date=due, amount=note.grand_total * (-1 if is_credit else 1),
     )
+    # The company's choice at posting stays with the note, so changing the setting later doesn't rewrite old challans.
+    note.reopens_challans = note.reason != SalesNote.Reason.REJECTION or note.company.rejection_note_reopens_challans
     note.status = DocStatus.POSTED
     note.posted_by = user
     note.posted_at = timezone.now()
@@ -1274,12 +1401,12 @@ def cancel_note(note, *, reason, user=None, request=None):
     cancel_open_items(note)
     cancel_voucher(note.voucher)
     for movement in StockMovement.objects.filter(source_model=note._meta.label, source_id=note.pk, qty_in__gt=0):
-        if not movement.company.allow_negative_stock and stock_on_hand(movement.item, movement.location, lock=True) < movement.qty_in:
+        if not movement.company.allow_negative_stock and stock_on_hand(movement.item, movement.location, lock=True, owner=movement.owner) < movement.qty_in:
             raise ValidationError(f"{movement.item.code} returned on this note has already been used or sent out again.")
         StockMovement.objects.create(
             company=movement.company, item=movement.item, location=movement.location, date=movement.date,
             qty_out=movement.qty_in, rate=movement.rate, reference=f"Cancelled note {note.number}",
-            source_model=movement.source_model, source_id=movement.source_id,
+            source_model=movement.source_model, source_id=movement.source_id, owner_id=movement.owner_id,
         )
     note.status = DocStatus.CANCELLED
     note.cancelled_at = timezone.now()

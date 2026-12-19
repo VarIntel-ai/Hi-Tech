@@ -10,10 +10,13 @@ import { Lookup } from '../../components/Lookup'
 import { Sheet } from '../../components/Sheet'
 import { useIsPhone } from '../../platform/screen'
 import {
-  Button, ButtonLink, Card, Checkbox, EmptyRow, ErrorBanner, Field, fieldError, FilterBar, FormGrid, HintText, IconButton, Loading, Notice,
-  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useDebounced,
+  Button, ButtonLink, Card, Checkbox, ErrorBanner, Field, fieldError, FormGrid, HintText, IconButton, Loading, Notice,
+  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, useDebounced,
 } from '../../components/ui'
+import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { date, qty, today } from '../../format'
+import { UnitTag } from '../../components/UnitTag'
+import { defaultSeriesId } from '../../series'
 
 const STATUS = [{ value: 'D', label: 'Draft' }, { value: 'P', label: 'Posted' }, { value: 'X', label: 'Cancelled' }]
 const REASONS = [
@@ -63,31 +66,49 @@ function useDoc<T extends { id: number; status: string }>(base: string, path: st
 
 // ---------------------------------------------------------------- non-returnable issue
 
+const ISSUE_COLUMNS: GridColumn<Issue>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'given_to', label: 'Given to', width: 230, filter: 'text', text: (r) => r.party_name || r.issued_to, cell: (r) => r.party_name || r.issued_to },
+  { key: 'reason', label: 'Reason', width: 200, filter: { options: REASONS }, text: (r) => r.reason_display, cell: (r) => r.reason_display },
+  { key: 'qty', label: 'Quantity', width: 110, align: 'right', filter: 'number', text: (r) => r.total_qty, cell: (r) => qty(r.total_qty) },
+  { key: 'status', label: 'Status', width: 120, filter: { options: STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function IssueList() {
   const navigate = useNavigate()
   const { can } = useSession()
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const debounced = useDebounced(search, 300)
+  const grid = useGrid(ISSUE_COLUMNS, { status: '' })
+  const { f, page, size } = grid
+  const { status } = f.applied
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Issue>>(`/inventory/issues/${qs({ ...grid.params, page: p, page_size: n })}`, { allUnits: true })
+  // Phones show the list as cards that load 30 at a time, with their own search box.
   const isPhone = useIsPhone()
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search, 300)
   const cards = useLoadMore<Issue>('/inventory/issues/', { search: debounced, status }, isPhone)
   const list = useQuery({
     enabled: !isPhone,
-    queryKey: ['/inventory/issues', debounced, status],
-    queryFn: () => api<Page<Issue>>(`/inventory/issues/${qs({ search: debounced, status })}`),
+    queryKey: ['/inventory/issues', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
+  const actions: GridAction[] = can('inventory.add_stockissue')
+    ? [{ label: 'New issue', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/gate/issues/new') }] : []
   return (
     <div>
       <PageHeader title="Non-returnable issue" code="S3019" icon={RiLogoutBoxRLine} description="Material that leaves the store for good without a sale: scrap, samples, items used in the plant.">
-        {can('inventory.add_stockissue') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/issues/new">New issue</ButtonLink>}
+        {isPhone && can('inventory.add_stockissue') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/issues/new">New issue</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
       {isPhone ? (
         <>
+          <ErrorBanner error={cards.error} />
           <div className="mb-3 flex flex-col gap-2">
             <TextInput icon={RiSearchLine} className="w-full" placeholder="Number, party, issued to" aria-label="Search" value={search} onChange={setSearch} />
-            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={setStatus} options={STATUS} />
+            <Select aria-label="Status" className="w-full" value={status} placeholder="All" onChange={(v) => f.apply({ status: v })} options={STATUS} />
           </div>
           <CardList list={cards} noun="issues" getKey={(r) => r.id} empty="No issues yet." onOpen={(r) => navigate(`/gate/issues/${r.id}`)}
             render={(r) => (
@@ -96,27 +117,12 @@ export function IssueList() {
             )} />
         </>
       ) : (
-      <Card flush>
-        <FilterBar>
-          <TextInput icon={RiSearchLine} className="w-72" placeholder="Number, party, issued to" aria-label="Search" value={search} onChange={setSearch} />
-          <Select aria-label="Status" className="w-40" value={status} placeholder="All" onChange={setStatus} options={STATUS} />
-        </FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>Given to</Th><Th>Reason</Th><Th align="right">Quantity</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/gate/issues/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.party_name || r.issued_to}</Td>
-                  <Td>{r.reason_display}</Td><Td align="right" className="tabular-nums">{qty(r.total_qty)}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={6} icon={RiLogoutBoxRLine}>No issues yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <DataGrid listKey="stock-issues" title="Non-returnable issue" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/gate/issues/${r.id}`)} actions={actions} noun="issues"
+        onRefresh={() => void list.refetch()}
+        summary={status ? <b className="font-medium text-text-strong-950">{STATUS.find((x) => x.value === status)?.label}</b> : 'Every status'}
+        empty="No issues match. Clear a filter."
+        toolbar={<Select aria-label="Status" className="w-40" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUS} />} />
       )}
     </div>
   )
@@ -138,7 +144,7 @@ export function IssueEditor() {
   const set = (patch: Partial<Issue>) => setForm((f) => ({ ...f, ...patch }))
   const setLine = (i: number, patch: Partial<IssueLine>) => set({ lines: lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
   const err = (name: string) => fieldError(d.save.error, name)
-  const seriesId = form.series ?? series.data?.[0]?.id ?? null
+  const seriesId = form.series ?? defaultSeriesId(series.data, form.date) ?? null
 
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
@@ -209,27 +215,46 @@ export function IssueEditor() {
 
 // ---------------------------------------------------------------- item merging
 
+const MERGE_COLUMNS: GridColumn<Merge>[] = [
+  { key: 'number', label: 'Number', width: 130, fixed: true, filter: 'text',
+    text: (r) => r.number, cell: (r) => <span className="font-medium text-text-strong-950">{r.number}<UnitTag row={r} className="ml-1.5" /></span> },
+  { key: 'date', label: 'Date', width: 110, filter: 'date', text: (r) => date(r.date), cell: (r) => <span className="text-text-sub-600">{date(r.date)}</span> },
+  { key: 'from_item', label: 'From item', width: 160, filter: 'text', cell: (r) => <span title={r.from_item_name}>{r.from_item_code}</span>, text: (r) => r.from_item_code },
+  { key: 'to_item', label: 'Into item', width: 160, filter: 'text', cell: (r) => <span title={r.to_item_name}>{r.to_item_code}</span>, text: (r) => r.to_item_code },
+  { key: 'location', label: 'Store', width: 100, filter: 'text', cell: (r) => r.location_code },
+  { key: 'qty', label: 'Quantity', width: 120, align: 'right', filter: 'number', text: (r) => r.qty, cell: (r) => `${qty(r.qty)} ${r.uom}` },
+  { key: 'status', label: 'Status', width: 120, filter: { options: STATUS }, text: (r) => r.status_display,
+    cell: (r) => <StatusBadge status={r.status} label={r.status_display.toLowerCase()} /> },
+]
+
 export function MergeList() {
   const navigate = useNavigate()
   const { can } = useSession()
+  const grid = useGrid(MERGE_COLUMNS, {})
+  const { page, size } = grid
+  const fetchPage = (p: number, n: number) =>
+    api<Page<Merge>>(`/inventory/item-merges/${qs({ ...grid.params, page: p, page_size: n })}`, { allUnits: true })
+  // Phones show the list as cards that load 30 at a time, with their own search box.
+  const isPhone = useIsPhone()
   const [search, setSearch] = useState('')
   const debounced = useDebounced(search, 300)
-  const isPhone = useIsPhone()
   const cards = useLoadMore<Merge>('/inventory/item-merges/', { search: debounced }, isPhone)
   const list = useQuery({
     enabled: !isPhone,
-    queryKey: ['/inventory/item-merges', debounced],
-    queryFn: () => api<Page<Merge>>(`/inventory/item-merges/${qs({ search: debounced })}`),
+    queryKey: ['/inventory/item-merges', grid.params, page, size],
+    queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
+  const actions: GridAction[] = can('inventory.add_itemmerge')
+    ? [{ label: 'New merge', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => navigate('/gate/item-merges/new') }] : []
   return (
     <div>
       <PageHeader title="Item merging" code="S3020" icon={RiMergeCellsHorizontal} description="Move stock from one item code to another, for example when the same part was opened under two codes.">
-        {can('inventory.add_itemmerge') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/item-merges/new">New merge</ButtonLink>}
+        {isPhone && can('inventory.add_itemmerge') && <ButtonLink tone="primary" icon={RiAddLine} to="/gate/item-merges/new">New merge</ButtonLink>}
       </PageHeader>
-      <ErrorBanner error={list.error} />
       {isPhone ? (
         <>
+          <ErrorBanner error={cards.error} />
           <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Number or item code" aria-label="Search" value={search} onChange={setSearch} />
           <CardList list={cards} noun="merges" getKey={(r) => r.id} empty="No merges yet." onOpen={(r) => navigate(`/gate/item-merges/${r.id}`)}
             render={(r) => (
@@ -238,24 +263,9 @@ export function MergeList() {
             )} />
         </>
       ) : (
-      <Card flush>
-        <FilterBar><TextInput icon={RiSearchLine} className="w-72" placeholder="Number or item code" aria-label="Search" value={search} onChange={setSearch} /></FilterBar>
-        <div className="p-2">
-          <Table>
-            <thead><tr><Th>Number</Th><Th>Date</Th><Th>From item</Th><Th>Into item</Th><Th>Store</Th><Th align="right">Quantity</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {(list.data?.results ?? []).map((r) => (
-                <Tr key={r.id} onClick={() => navigate(`/gate/item-merges/${r.id}`)}>
-                  <Td strong>{r.number}</Td><Td muted className="whitespace-nowrap">{date(r.date)}</Td><Td>{r.from_item_code}</Td><Td>{r.to_item_code}</Td>
-                  <Td>{r.location_code}</Td><Td align="right" className="tabular-nums">{qty(r.qty)} {r.uom}</Td>
-                  <Td><StatusBadge status={r.status} label={r.status_display.toLowerCase()} /></Td>
-                </Tr>
-              ))}
-              {list.data?.results.length === 0 && <EmptyRow colSpan={7} icon={RiMergeCellsHorizontal}>No merges yet.</EmptyRow>}
-            </tbody>
-          </Table>
-        </div>
-      </Card>
+      <DataGrid listKey="item-merges" title="Item merging" grid={grid} fetchPage={fetchPage} data={list.data} loading={list.isFetching} error={list.error}
+        rowKey={(r) => r.id} onOpen={(r) => navigate(`/gate/item-merges/${r.id}`)} actions={actions} noun="merges"
+        onRefresh={() => void list.refetch()} empty="No merges match. Clear a filter." />
       )}
     </div>
   )
@@ -273,12 +283,12 @@ export function MergeEditor() {
   const err = (name: string) => fieldError(d.save.error, name)
   const stock = useQuery({
     queryKey: ['stock-summary', form.from_item, form.location],
-    queryFn: () => api<{ balance: string; uom: string }[]>(`/inventory/stock-summary/${qs({ item: form.from_item, location: form.location })}`),
+    queryFn: () => api<{ balance: string; uom: string }[]>(`/inventory/stock-summary/${qs({ item: form.from_item, location: form.location, owner: 'own' })}`),
     enabled: !!form.from_item && !!form.location && status === 'D',
   })
   if (!d.isNew && d.doc.isLoading) return <Loading />
   const body = () => ({
-    series: form.series ?? series.data?.[0]?.id ?? null, date: form.date, from_item: form.from_item, to_item: form.to_item, location: form.location,
+    series: form.series ?? defaultSeriesId(series.data, form.date) ?? null, date: form.date, from_item: form.from_item, to_item: form.to_item, location: form.location,
     qty: form.qty || '0', retire_from_item: !!form.retire_from_item, remarks: form.remarks,
   })
   const available = stock.data?.[0]

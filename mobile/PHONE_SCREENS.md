@@ -146,3 +146,24 @@ Phone-width only (app, and the website on a phone); desktop is unchanged.
 - Status text on cards (e.g. "4d waiting") no longer breaks onto two lines.
 - Everything turns off when the phone's "reduce motion" setting is on.
 - Styles: "Phone feel" block in index.css.
+
+## Merged with main (19 Dec 2026)
+
+origin/main (172 commits: organisations / SaaS, units, one header with one search, no screen tabs, new lists on
+computers, NRGP challans, gate copies, green theme) merged into this branch. Computers show main's screens; phones
+keep the card / sheet layouts, now on top of main's versions.
+- Our database changes renumbered after main's: core 0040_session_tokens, masters 0019 (plating type, colour),
+  production 0004 (PDI fields).
+- Job work challan choosing: main's per-line `challan_picks` kept; our older JobWorkChoice removed (phones get
+  main's picker as cards).
+- Sign-in: per-device sign-ins (SessionToken) now also used by main's console, licence check and organisation moves.
+- Seven plant roles: made in High Tech's organisation (the first); management dashboard right given by name
+  (Accountant, Plant head); Accountant also gets NRGP challans; Administrator can add companies but not plants (as main).
+- Main's rule kept: a job work receipt where everything arrived in full is authorised as it is saved; only short
+  receipts wait for the Receiving supervisor.
+- Fixed in main's code: purchase migration 0006 failed on a database with indents ("pending trigger events").
+- Not yet on phones (computer only for now): order-line short close, purchase-order line close/reopen,
+  returnable-goods card on receipts, gate register "by item" view; phone lists show only the working unit when
+  several units are ticked.
+- Checks: server tests 789 (28 fail the same way on main's own code here: organisation/console tests need
+  production-like host settings); screen tests 30 pass; every main screen opened on phone and computer without errors.

@@ -4,7 +4,7 @@ import django_filters
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, F, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -13,8 +13,9 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, LastDocThroughMixin
+from apps.core.context import get_companies, get_company
+from apps.core.grid import BOOL, CHOICE, DATE, NUMBER, Col, auto_col
 from apps.core.models import State
 from apps.core.permissions import require_perm
 from apps.masters.models import Item, Party, PartyAddress, PartyItem
@@ -34,7 +35,7 @@ class InvoiceFilter(DocumentFilter):
 
     class Meta:
         model = SalesInvoice
-        fields = ["status", "party", "invoice_type", "series", "order"]
+        fields = ["status", "party", "invoice_type", "series", "order", "job_work"]
 
     def filter_ewb(self, qs, name, value):
         return services.without_eway_bill(qs) if value == "missing" else qs
@@ -59,7 +60,21 @@ class NoteFilter(DocumentFilter):
 class OrderFilter(DocumentFilter):
     class Meta:
         model = CustomerOrder
-        fields = ["status", "party", "series"]
+        fields = ["status", "party", "series", "approval_status", "is_job_work"]
+
+
+# The invoice and note lists' columns (Excel-style filters and heading sort, apps/core/grid.py).
+DOCUMENT_GRID = {
+    "number": Col("number"),
+    "date": Col("date", DATE),
+    "party": Col("party__name"),
+    "gstin": Col("bill_gstin"),
+    "taxable": Col("taxable_value", NUMBER),
+    "tax": Col("grid_tax", NUMBER, annotate=F("cgst_amount") + F("sgst_amount") + F("igst_amount") + F("cess_amount")),
+    "total": Col("grand_total", NUMBER),
+    "status": Col("status", CHOICE),
+    "irn": Col("einvoice__ack_no"),
+}
 
 
 class DraftOnlyMixin:
@@ -91,10 +106,32 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
     serializer_class = CustomerOrderSerializer
     filterset_class = OrderFilter
     search_fields = ["number", "party__name", "customer_po_no"]
+    # The order list's columns (Excel-style filters and heading sort, apps/core/grid.py).
+    grid_columns = {
+        "number": Col("number"), "date": Col("date", DATE), "party": Col("party__name"), "po": Col("customer_po_no"),
+        "lines": Col("grid_lines", NUMBER, annotate=Count("lines", distinct=True)), "status": Col("status", CHOICE),
+        "approval": Col("approval_status", CHOICE), "job_work": Col("is_job_work", BOOL),
+    }
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        company = self.get_company()
+        # With order authorisation on (legacy S5018), a new order waits for someone who may authorise it.
+        extra = {"approval_status": "P"} if company.order_authorisation else {}
+        serializer.save(company=company, created_by=self.request.user, **extra)
         audit.record("CREATE", serializer.instance, request=self.request)
+
+    @action(detail=True, methods=["post"])
+    def authorise(self, request, pk=None):
+        """Authorise an order waiting for it (legacy S5018 Customer Order Authorization: POMAST.A_YN / AUTH_USER)."""
+        require_perm(request, "sales.authorise_customerorder")
+        order = self.get_object()
+        if order.approval_status != "P":
+            raise ValidationError("This order is already authorised.")
+        order.series.check_approver(request.user)
+        order.approval_status, order.authorised_by, order.authorised_at = "A", request.user, timezone.now()
+        order.save(update_fields=["approval_status", "authorised_by", "authorised_at", "updated_at"])
+        audit.record("AUTHORISE", order, request=request, changes={"authorised": True, "screen": "Customer order authorisation"})
+        return Response(self.get_serializer(order).data)
 
     def perform_destroy(self, instance):
         if any(line.invoiced_qty() for line in instance.lines.all()):
@@ -110,23 +147,74 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
         audit.record("UPDATE", order, request=request, changes={"status": "closed"})
         return Response(self.get_serializer(order).data)
 
+    @action(detail=True, methods=["post"])
+    def amend(self, request, pk=None):
+        """Amend the order in place (legacy REV_NO / REV_DT): keep how it was, apply the changes, bump the revision.
+
+        Body: revision_date, reason, and any order fields to change (lines as on an ordinary save)."""
+        require_perm(request, "sales.change_customerorder")
+        order = self.get_object()
+        rev_date = parse_date(str(request.data.get("revision_date") or "")) or timezone.localdate()
+        payload = {k: v for k, v in request.data.items() if k not in ("revision_date", "reason")}
+        # CMC: the amended order is effective from the amendment date unless another date is typed.
+        payload.setdefault("valid_from", rev_date.isoformat())
+        with transaction.atomic():
+            order = CustomerOrder.objects.select_for_update().get(pk=order.pk)
+            revision = services.start_amendment(order, revision_date=rev_date, reason=request.data.get("reason", ""),
+                                                user=request.user)
+            serializer = self.get_serializer(order, data=payload, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            services.apply_amendment(revision, request=request)
+        order.refresh_from_db()
+        return Response(self.get_serializer(order).data)
+
+    def _order_line(self, request):
+        order = self.get_object()
+        try:
+            return order.lines.select_related("order", "item").get(pk=int(request.data.get("line") or 0))
+        except (ValueError, CustomerOrderLine.DoesNotExist):
+            raise ValidationError("Pick a line of this order.")
+
+    @action(detail=True, methods=["post"], url_path="close-line")
+    def close_line(self, request, pk=None):
+        """Short-close one line (legacy PORDER.E_YN); the order stays open for its other lines."""
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.close_order_line(line, reason=request.data.get("reason", ""), user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="reopen-line")
+    def reopen_line(self, request, pk=None):
+        require_perm(request, "sales.change_customerorder")
+        with transaction.atomic():
+            line = self._order_line(request)
+            services.reopen_order_line(line, user=request.user, request=request)
+        return Response(self.get_serializer(self.get_object()).data)
+
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
         """Open order lines with a balance to invoice, plus open-ended lines (qty 0, no limit).
 
         Used by 'fill from order' on the invoice screen and by the gate entry.
         """
+        # One unit only: picks order lines into an invoice or gate entry of the working unit.
         party = request.query_params.get("party")
+        # The gate entry (?all=1) lists every line of an open order, invoiced out or not, as the legacy job-work
+        # gate screen does: parts keep coming against an order until it is closed.
+        every = request.query_params.get("all") == "1"
         lines = CustomerOrderLine.objects.filter(
-            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN
+            order__company=self.get_company(), order__status=CustomerOrder.Status.OPEN, closed=False
         ).select_related("order", "item")
+        when = parse_date(request.query_params.get("date") or "") or timezone.localdate()
         if party:
             lines = lines.filter(order__party_id=party)
         rows = []
         for line in lines.order_by("order__date", "line_no"):
             open_ended = line.is_open_ended
             balance = Decimal(0) if open_ended else line.qty - line.invoiced_qty()
-            if open_ended or balance > 0:
+            if open_ended or balance > 0 or every:
                 rows.append({
                     "order_line": line.pk, "order": line.order_id, "order_number": line.order.number,
                     "order_date": line.order.date, "customer_po_no": line.order.customer_po_no,
@@ -134,7 +222,8 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
                     "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
                     "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                     "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,
-                    "open_ended": open_ended,
+                    "open_ended": open_ended, "pack_qty": str(line.pack_qty or line.item.pack_qty),
+                    "valid_upto": line.order.valid_upto, "expired": line.order.expired_on(when),
                 })
         return Response(rows)
 
@@ -161,12 +250,18 @@ class TransportInput(serializers.ModelSerializer):
     def validate_lr_no(self, value):
         return (value or "").strip()
 
+    def validate_manual_ewb_no(self, value):
+        value = "".join((value or "").split())
+        if value and (len(value) != 12 or not value.isdigit()):
+            raise serializers.ValidationError("An e-way bill no. is 12 digits.")
+        return value
+
     def validate_driver_mobile(self, value):
         digits = "".join(ch for ch in (value or "") if ch.isdigit())
         return digits[-10:] if len(digits) > 10 and digits.startswith("91") else digits
 
 
-class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+class SalesInvoiceViewSet(LastDocThroughMixin, DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesInvoice.objects.select_related(
         "party", "series", "location", "place_of_supply", "order", "einvoice"
     ).prefetch_related("lines__item", "eway_bills")
@@ -178,6 +273,10 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         return services.with_stage(super().get_queryset(), notes=False)
     search_fields = ["number", "bill_name", "bill_gstin", "customer_po_no", "vehicle_no"]
     ordering_fields = ["date", "number", "grand_total"]
+    grid_columns = {
+        **DOCUMENT_GRID,
+        "ewb": auto_col(SalesInvoice, "eway_bills__ewb_no"),
+    }
 
     @action(detail=True, methods=["post"], url_path="post")
     def post_invoice(self, request, pk=None):
@@ -225,18 +324,6 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         invoice = services.cancel_invoice(self.get_object(), reason=request.data.get("reason", ""), user=request.user, request=request)
         return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
 
-    @action(detail=True, methods=["get", "post"], url_path="job-work-challans")
-    def job_work_challans(self, request, pk=None):
-        """GET: the customer's open challans per item, for picking by hand. POST {item, picks}: use these
-        challans for that item (picks null = back to oldest first)."""
-        invoice = self.get_object()
-        if request.method == "POST":
-            require_perm(request, "sales.change_salesinvoice")
-            services.choose_job_work_challans(invoice, item_id=request.data.get("item"), picks=request.data.get("picks"),
-                                              user=request.user, request=request)
-            return Response(self.get_serializer(self.get_queryset().get(pk=invoice.pk)).data)
-        return Response(services.job_work_challan_options(invoice))
-
     @action(detail=True, url_path="pdf")
     def pdf(self, request, pk=None):
         invoice = self.get_object()
@@ -260,7 +347,7 @@ class SalesInvoiceViewSet(DraftOnlyMixin, CompanyScopedViewSet):
         return Response(preview_totals(self.get_company(), request.data))
 
 
-class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
+class SalesNoteViewSet(LastDocThroughMixin, DraftOnlyMixin, CompanyScopedViewSet):
     queryset = SalesNote.objects.select_related(
         "party", "series", "place_of_supply", "against_invoice", "einvoice"
     ).prefetch_related("lines__item")
@@ -270,7 +357,8 @@ class SalesNoteViewSet(DraftOnlyMixin, CompanyScopedViewSet):
     def get_queryset(self):
         # Each row says how far it has got (stage dots on the list) without a query per row.
         return services.with_stage(super().get_queryset(), notes=True)
-    search_fields = ["number", "bill_name", "bill_gstin"]
+    search_fields = ["number", "bill_name", "bill_gstin", "customer_ref_no"]
+    grid_columns = {**DOCUMENT_GRID, "type": Col("note_type", CHOICE)}
 
     @action(detail=True, methods=["post"], url_path="post")
     def post_note(self, request, pk=None):
@@ -353,7 +441,8 @@ def preview_totals(company, data):
 
     location = Location.objects.select_related("plant__state").filter(company=company, pk=d.get("location")).first() if d.get("location") else None
     kind = tax.supply_kind(seller_for(company, location).state.code, pos.code, invoice_type)
-    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice)
+    t = tax.compute_document(inputs, kind, freight=d["freight_amount"], tcs_rate=d["tcs_rate"], round_off=company.round_off_invoice,
+                              tax_rounding=tax.BILL_TAX_ROUNDING)
     return {
         "invoice_type": invoice_type,
         "place_of_supply": pos.pk,
@@ -369,16 +458,18 @@ def preview_totals(company, data):
 def sales_register(request):
     """Posted invoices and notes for a period, with tax break-up (legacy sales register)."""
     require_perm(request, "sales.view_salesinvoice")
-    company = get_company(request)
+    companies = get_companies(request)
+    codes = {c.pk: c.code for c in companies} if len(companies) > 1 else None
     start = parse_date(request.query_params.get("from", "")) or timezone.localdate().replace(day=1)
     end = parse_date(request.query_params.get("to", "")) or timezone.localdate()
     rows = []
     fields = ["taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "grand_total"]
     for model, label, sign in ((SalesInvoice, "Invoice", 1), (SalesNote, None, None)):
-        qs = model.objects.filter(company=company, date__range=(start, end), status=DocStatus.POSTED).order_by("date", "number")
+        qs = model.objects.filter(company__in=companies, date__range=(start, end), status=DocStatus.POSTED).order_by("date", "number")
         for doc in qs:
             s = sign if sign is not None else (-1 if doc.note_type == "CN" else 1)
             rows.append({
+                **({"_unit": doc.company_id, "_unit_code": codes[doc.company_id]} if codes else {}),
                 "id": doc.pk, "kind": "invoice" if model is SalesInvoice else "note",
                 "type": label or doc.get_note_type_display(), "number": doc.number, "date": doc.date,
                 "party": doc.bill_name, "gstin": doc.bill_gstin, "invoice_type": doc.invoice_type,
@@ -390,29 +481,29 @@ def sales_register(request):
 
 @api_view(["GET"])
 def dashboard(request):
-    """Headline numbers for the home screen."""
-    company = get_company(request)
+    """Headline numbers for the home screen (added up over every ticked unit)."""
+    companies = get_companies(request)
     if not request.user.has_perm("sales.view_salesinvoice"):
         # Gate, stores and shop-floor users see the home screen without the money figures.
         return Response({"restricted": True, **{k: "0" for k in ("sales_today", "sales_month", "receivable", "overdue")},
                          **{k: 0 for k in ("invoices_month", "drafts", "einvoice_pending", "einvoice_failed", "open_orders")}})
     today = timezone.localdate()
     month_start = today.replace(day=1)
-    posted = SalesInvoice.objects.filter(company=company, status=DocStatus.POSTED)
+    posted = SalesInvoice.objects.filter(company__in=companies, status=DocStatus.POSTED)
     from apps.accounts.models import OpenItem
     from apps.gst.models import EInvoice
 
-    receivables = OpenItem.objects.filter(company=company, side=OpenItem.Side.RECEIVABLE, is_cancelled=False)
+    receivables = OpenItem.objects.filter(company__in=companies, side=OpenItem.Side.RECEIVABLE, is_cancelled=False)
     open_items = receivables.aggregate(a=Sum("amount"), s=Sum("settled"))
     overdue = receivables.filter(due_date__lt=today)
     return Response({
         "sales_today": str(posted.filter(date=today).aggregate(t=Sum("grand_total"))["t"] or 0),
         "sales_month": str(posted.filter(date__gte=month_start).aggregate(t=Sum("grand_total"))["t"] or 0),
         "invoices_month": posted.filter(date__gte=month_start).count(),
-        "drafts": SalesInvoice.objects.filter(company=company, status=DocStatus.DRAFT).count(),
+        "drafts": SalesInvoice.objects.filter(company__in=companies, status=DocStatus.DRAFT).count(),
         "receivable": str((open_items["a"] or 0) - (open_items["s"] or 0)),
         "overdue": str(sum((i.outstanding for i in overdue), Decimal(0))),
-        "einvoice_pending": EInvoice.objects.filter(company=company, status=EInvoice.Status.PENDING).count(),
-        "einvoice_failed": EInvoice.objects.filter(company=company, status=EInvoice.Status.FAILED).count(),
-        "open_orders": CustomerOrder.objects.filter(company=company, status=CustomerOrder.Status.OPEN).count(),
+        "einvoice_pending": EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.PENDING).count(),
+        "einvoice_failed": EInvoice.objects.filter(company__in=companies, status=EInvoice.Status.FAILED).count(),
+        "open_orders": CustomerOrder.objects.filter(company__in=companies, status=CustomerOrder.Status.OPEN).count(),
     })

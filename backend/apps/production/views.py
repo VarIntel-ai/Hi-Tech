@@ -3,6 +3,8 @@ from decimal import Decimal, InvalidOperation
 import django_filters
 from django.core.exceptions import ValidationError
 from django.http import HttpResponse
+from django.db.models import DecimalField, F, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import mixins, viewsets
@@ -10,8 +12,9 @@ from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from apps.core import audit
-from apps.core.base import CompanyScopedViewSet
-from apps.core.context import get_company
+from apps.core.base import CompanyScopedViewSet, with_units
+from apps.core.context import get_companies, get_company
+from apps.core.grid import NUMBER, Col, auto_col
 from apps.core.permissions import require_perm
 
 from . import serializers as s
@@ -32,6 +35,17 @@ from .models import (
 )
 
 
+def _sum_of(qs, group, field):
+    """A per-row total from a sub-query, so joins elsewhere (search, filters) never multiply it."""
+    total = qs.values(group).annotate(t=Sum(field)).values("t")[:1]
+    return Coalesce(Subquery(total, output_field=DecimalField(max_digits=18, decimal_places=3)), Value(0, output_field=DecimalField()))
+
+
+def _grid(model, fields, **computed):
+    """Grid columns read from the model, plus computed (annotated) ones."""
+    return {**{key: auto_col(model, path) for key, path in fields.items()}, **computed}
+
+
 def _qty(value, field):
     try:
         q = Decimal(str(value if value not in (None, "") else 0))
@@ -49,6 +63,8 @@ class MachineViewSet(CompanyScopedViewSet):
     queryset = Machine.objects.all()
     serializer_class = s.MachineSerializer
     search_fields = ["code", "name", "line"]
+    grid_fields = {"code": "code", "name": "name", "line": "line", "department": "department", "per_hour": "capacity_per_hour",
+                   "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -56,6 +72,7 @@ class OperatorViewSet(CompanyScopedViewSet):
     queryset = Operator.objects.all()
     serializer_class = s.OperatorSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "department": "department", "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -63,6 +80,7 @@ class ShiftViewSet(CompanyScopedViewSet):
     queryset = Shift.objects.all()
     serializer_class = s.ShiftSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "active": "is_active"}
     filterset_fields = ["is_active"]
 
 
@@ -70,11 +88,13 @@ class ReasonViewSet(CompanyScopedViewSet):
     queryset = Reason.objects.all()
     serializer_class = s.ReasonSerializer
     search_fields = ["code", "name"]
+    grid_fields = {"code": "code", "name": "name", "kind": "kind", "active": "is_active"}
     filterset_fields = ["kind", "is_active"]
 
 
 @api_view(["GET", "PUT"])
 def quality_settings(request):
+    # One unit only: quality settings (QC, rejection and rework stores) belong to each unit.
     company = get_company(request)
     obj = services.quality_settings(company)
     if request.method == "PUT":
@@ -128,6 +148,8 @@ class BomViewSet(_RevisionedViewSet):
     serializer_class = s.BomSerializer
     filterset_class = BomFilter
     search_fields = ["item__code", "item__name", "location__code"]
+    grid_fields = {"item": "item__code", "process": "location__code", "rev": "rev_no", "rev_date": "rev_date",
+                   "materials": "lines__component__code", "cycle": "cycle_time_sec", "jobwork": "is_jobwork", "status": "status"}
     approve_perm = "production.approve_bom"
     add_perm = "production.add_bom"
     approve_fn = staticmethod(services.approve_bom)
@@ -146,6 +168,7 @@ class InspectionPlanViewSet(_RevisionedViewSet):
     serializer_class = s.InspectionPlanSerializer
     filterset_fields = ["item", "status"]
     search_fields = ["item__code", "item__name"]
+    grid_fields = {"item": "item__code", "rev": "rev_no", "rev_date": "rev_date", "parameters": "parameters__parameter", "status": "status"}
     approve_perm = "production.approve_inspectionplan"
     add_perm = "production.add_inspectionplan"
     approve_fn = staticmethod(services.approve_plan)
@@ -175,6 +198,13 @@ class WorkOrderViewSet(CompanyScopedViewSet):
     filterset_class = WorkOrderFilter
     search_fields = ["number", "lot_no", "party__name", "lines__item__code", "lines__item__name"]
     ordering_fields = ["date", "number"]
+    grid_columns = _grid(WorkOrder, {
+        "number": "number", "date": "date", "type": "wo_type", "party": "party__name", "process": "location__code", "lot": "lot_no",
+        "items": "lines__item__code", "status": "status",
+    }, planned=Col("grid_planned", NUMBER, annotate=_sum_of(WorkOrderLine.objects.filter(work_order=OuterRef("pk")), "work_order", "plan_qty")),
+        made=Col("grid_made", NUMBER, annotate=_sum_of(
+            ProductionLine.objects.filter(wo_line__work_order=OuterRef("pk"), entry__status=ProductionEntry.Status.POSTED),
+            "wo_line__work_order", "prod_qty")))
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -227,6 +257,11 @@ class ProductionEntryViewSet(CompanyScopedViewSet):
     filterset_class = EntryFilter
     search_fields = ["number", "lines__item__code", "lines__item__name", "lines__wo_line__work_order__number"]
     ordering_fields = ["date", "number"]
+    grid_columns = _grid(ProductionEntry, {
+        "number": "number", "date": "date", "shift": "shift__code", "items": "lines__item__code", "status": "status",
+    }, made=Col("grid_made", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", "prod_qty")),
+        rejected=Col("grid_rejected", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", "rej_qty")),
+        good=Col("grid_good", NUMBER, annotate=_sum_of(ProductionLine.objects.filter(entry=OuterRef("pk")), "entry", F("prod_qty") - F("rej_qty"))))
 
     def get_queryset(self):
         return super().get_queryset().distinct()
@@ -255,6 +290,7 @@ class ProductionEntryViewSet(CompanyScopedViewSet):
 
     @action(detail=False, url_path="pending-lines")
     def pending_lines(self, request):
+        # One unit only: picks work order lines into a production entry of the working unit.
         q = request.query_params
         exclude = None
         if q.get("entry"):
@@ -275,12 +311,27 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
     serializer_class = s.InspectionSerializer
     filterset_fields = ["result", "is_cancelled", "hold_reason"]
     search_fields = ["production_line__item__code", "production_line__item__name", "production_line__entry__number", "form_no"]
+    grid_columns = _grid(Inspection, {
+        "date": "date", "entry": "production_line__entry__number", "party": "production_line__wo_line__work_order__party__name",
+        "item": "production_line__item__code", "accepted": "accepted_qty", "rejected": "rejected_qty", "hold": "hold_qty",
+        "hold_reason": "hold_reason", "result": "result", "remarks": "remarks", "by": "inspected_by__username",
+    }, lot=Col("grid_lot", NUMBER, annotate=F("production_line__prod_qty") - F("production_line__rej_qty")))
 
     def get_queryset(self):
-        qs = super().get_queryset().filter(company=get_company(self.request))
+        # Reading may cover every ticked unit; inspecting, cancelling and deciding work in the one unit.
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            qs = super().get_queryset().filter(company__in=get_companies(self.request))
+        else:
+            qs = super().get_queryset().filter(company=get_company(self.request))
         if self.request.query_params.get("on_hold") == "1":
             qs = qs.filter(is_cancelled=False, hold_qty__gt=0, decision_at__isnull=True)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        return with_units(super().list(request, *args, **kwargs), request, Inspection)
+
+    def retrieve(self, request, *args, **kwargs):
+        return with_units(super().retrieve(request, *args, **kwargs), request, Inspection)
 
     def create(self, request):
         require_perm(request, "production.add_inspection")
@@ -352,20 +403,20 @@ class InspectionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
 
     @action(detail=False)
     def pending(self, request):
-        return Response(services.pending_inspection(get_company(request)))
+        return Response(services.pending_inspection(get_companies(request)))
 
     @action(detail=False, url_path="check-sheet")
     def check_sheet(self, request):
         """The lot and the current approved check sheet of its item, to fill an inspection."""
-        company = get_company(request)
-        line = ProductionLine.objects.filter(entry__company=company, pk=request.query_params.get("production_line") or 0).select_related(
+        # Read-only, so a lot of any ticked unit can be looked at (the inspection itself is saved in the lot's unit).
+        line = ProductionLine.objects.filter(entry__company__in=get_companies(request), pk=request.query_params.get("production_line") or 0).select_related(
             "entry", "item__uom", "to_location", "wo_line__work_order__party", "machine", "operator").first()
         if line is None:
             raise ValidationError({"production_line": "Production lot not found."})
         plan = InspectionPlan.current(line.item)
         wo = line.wo_line.work_order
         return Response({
-            "plating_type": line.item.plating_type, "colour": line.item.colour, "challans": _open_challans(company, wo.party_id, line),
+            "plating_type": line.item.plating_type, "colour": line.item.colour, "challans": _open_challans(line.entry.company, wo.party_id, line),
             "lot": {"production_line": line.pk, "entry": line.entry_id, "entry_number": line.entry.number, "date": line.entry.date,
                     "wo_number": wo.number, "lot_no": wo.lot_no, "party_name": wo.party.name if wo.party_id else "",
                     "item_code": line.item.code, "item_name": line.item.name, "uom": line.item.uom.code, "ok_qty": str(line.ok_qty),
@@ -414,7 +465,7 @@ def production_register(request):
     require_perm(request, "production.view_productionentry")
     start, end = _period(request)
     q = request.query_params
-    return Response(services.production_register(get_company(request), start, end, machine=q.get("machine") or None,
+    return Response(services.production_register(get_companies(request), start, end, machine=q.get("machine") or None,
                                                  operator=q.get("operator") or None, shift=q.get("shift") or None, item=q.get("item") or None))
 
 
@@ -422,7 +473,7 @@ def production_register(request):
 def plan_vs_actual(request):
     require_perm(request, "production.view_workorder")
     start, end = _period(request)
-    return Response(services.plan_vs_actual(get_company(request), start, end, status=request.query_params.get("status") or None))
+    return Response(services.plan_vs_actual(get_companies(request), start, end, status=request.query_params.get("status") or None))
 
 
 @api_view(["GET"])
@@ -432,7 +483,7 @@ def rejection_analysis(request):
     group = request.query_params.get("group") or "reason"
     if group not in ("reason", "item", "machine", "operator"):
         raise ValidationError({"group": "Group by reason, item, machine or operator."})
-    return Response(services.rejection_analysis(get_company(request), start, end, group=group))
+    return Response(services.rejection_analysis(get_companies(request), start, end, group=group))
 
 
 # ---------------------------------------------------------------- schedule plan and material shortage (S4009 / S4010)
@@ -454,6 +505,7 @@ def schedule_plan(request):
     from . import planning
 
     require_perm(request, "production.view_workorder")
+    # One unit only: plans the working unit's work orders (made from this plan) against its own stock and stores.
     company = get_company(request)
     p = request.query_params
     year, month = _int(p.get("year"), "year", 2000, 2100), _int(p.get("month"), "month", 1, 12)
@@ -472,6 +524,7 @@ def material_shortage(request):
     from . import planning
 
     require_perm(request, "production.view_workorder")
+    # One unit only: free stock and open orders are the working unit's, matching the schedule plan.
     return Response(planning.material_requirement(get_company(request), []))
 
 

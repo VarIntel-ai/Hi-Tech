@@ -6,6 +6,8 @@ becomes `AuditLog`; `PANS`/`OPR` user rights become Django users, groups and
 model permissions plus `CompanyMembership`.
 """
 
+import binascii
+import os
 import datetime
 import re
 import uuid
@@ -274,6 +276,32 @@ class UserSecurity(OrgStamped):
                 self._state.adding = False
                 kwargs.pop("force_insert", None)
         super().save(*args, **kwargs)
+
+
+class SessionToken(models.Model):
+    """One sign-in of one person on one kind of device: the website or the phone app. Each has its own, so signing
+    out on the phone leaves the website signed in and the other way round. A password change or a deactivated user
+    ends them all. Sent as "Authorization: Token <key>", as before; lasts AUTH_TOKEN_HOURS (12 h), on the app 30 days."""
+
+    class Device(models.TextChoices):
+        WEB = "web", "Website"
+        APP = "app", "Phone app"
+
+    key = models.CharField(max_length=40, primary_key=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="session_tokens")
+    device = models.CharField(max_length=3, choices=Device.choices, default=Device.WEB)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["user", "device"])]
+
+    def save(self, *args, **kwargs):
+        if not self.key:
+            self.key = binascii.hexlify(os.urandom(20)).decode()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.user} ({self.device})"
 
 
 class OrgRole(OrgStamped):

@@ -8,12 +8,18 @@ from rest_framework.throttling import SimpleRateThrottle
 
 
 def token_expired(token):
-    hours = settings.AUTH_TOKEN_HOURS
+    """Website sign-ins last AUTH_TOKEN_HOURS (12), phone app sign-ins APP_AUTH_TOKEN_HOURS (30 days)."""
+    hours = settings.APP_AUTH_TOKEN_HOURS if getattr(token, "device", "web") == "app" else settings.AUTH_TOKEN_HOURS
     return bool(hours) and token.created < timezone.now() - timedelta(hours=hours)
 
 
 class ExpiringTokenAuthentication(TokenAuthentication):
-    """A login lasts AUTH_TOKEN_HOURS; after that the user signs in again."""
+    """A login lasts AUTH_TOKEN_HOURS (phone app: APP_AUTH_TOKEN_HOURS); after that the user signs in again. Each device has its own (SessionToken)."""
+
+    def get_model(self):
+        from .models import SessionToken
+
+        return SessionToken
 
     ALLOWED_WHILE_TEMPORARY = ("/api/auth/me/", "/api/auth/change-password/", "/api/auth/logout/")
 
@@ -75,3 +81,22 @@ class LoginUserThrottle(LoginThrottle):
         org = getattr(getattr(request, "_request", request), "organisation", None)
         ident = f"{org.pk if org is not None else 0}:{username}"
         return self.cache_format % {"scope": self.scope, "ident": ident} if username else None
+
+
+def device_of(request):
+    """Which kind of device a sign-in is for: "app" when the phone app says so, otherwise the website."""
+    from .models import SessionToken
+
+    asked = str(request.data.get("device") or "") if hasattr(request, "data") else ""
+    return asked if asked in SessionToken.Device.values else SessionToken.Device.WEB
+
+
+def issue_token(user, device):
+    """The user's sign-in for this kind of device: the current one if it has not expired, else a new one."""
+    from .models import SessionToken
+
+    for token in SessionToken.objects.filter(user=user, device=device).order_by("-created"):
+        if not token_expired(token):
+            return token
+        token.delete()
+    return SessionToken.objects.create(user=user, device=device)

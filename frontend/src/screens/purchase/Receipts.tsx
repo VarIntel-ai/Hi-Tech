@@ -8,14 +8,17 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import type { GateEntry, Location, MaterialReceipt, MaterialReceiptLine, Party, PendingPoLine } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
+import { Sheet, SheetTotal } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, InlineField, Loading,
-  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr,
+  Notice, PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useParamState, useDebounced,
 } from '../../components/ui'
 import { date, dateTime, firstOfMonth, money, qty, today } from '../../format'
-import { SupplierStrip, useParty, useSeries } from './common'
+import { PhoneFilters, SupplierStrip, useParty, useSeries } from './common'
 import { UnitTag } from '../../components/UnitTag'
 import { ProcessChain } from '../../components/ProcessChain'
 import { SeriesSelect, useDocSeries } from '../../series'
@@ -41,6 +44,10 @@ const RECEIPT_COLUMNS: GridColumn<MaterialReceipt>[] = [
 ]
 
 export function MaterialReceiptList() {
+  return useIsPhone() ? <MaterialReceiptListPhone /> : <MaterialReceiptListGrid />
+}
+
+function MaterialReceiptListGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
@@ -73,6 +80,35 @@ export function MaterialReceiptList() {
           <InlineField label="to"><TextInput type="date" className="w-36" aria-label="To" value={f.draft.to} onChange={f.set('to')} /></InlineField>
           <Select aria-label="Status" className="w-48" value={f.draft.status} placeholder="Any status" onChange={(v) => f.apply({ status: v })} options={STATUSES} />
         </>} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function MaterialReceiptListPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useParamState('status')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status ? '' : firstOfMonth())
+  const [to, setTo] = useState(status ? '' : today())
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<MaterialReceipt>('/purchase/receipts/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
+  return (
+    <div>
+      <PageHeader title="Material receipts (MRN)" code="S3003" icon={RiInboxArchiveLine}
+        description="Goods received against authorised purchase orders. Authorising a receipt adds the accepted quantity to stock.">
+        {can('purchase.add_materialreceipt') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/receipts/new">New receipt</ButtonLink>}
+      </PageHeader>
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="MRN, supplier, challan, bill"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="receipts" getKey={(r) => r.id} empty="No receipts in this period." onOpen={(r) => navigate(`/purchase/receipts/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number} right={`₹${money(r.total_value)}`} subtitle={r.party_name}
+            meta={[date(r.date), r.challan_no && `challan ${r.challan_no}`, r.bill_no && `bill ${r.bill_no}`].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
     </div>
   )
 }
@@ -112,6 +148,8 @@ export function MaterialReceiptEditor() {
   const [form, setForm] = useState<Form>(blank)
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<number | null>(null)
 
   const receipt = useQuery({ queryKey: ['/purchase/receipts', id], queryFn: () => api<MaterialReceipt>(`/purchase/receipts/${id}/`), enabled: !isNew })
   const series = useSeries('MR')
@@ -196,8 +234,10 @@ export function MaterialReceiptEditor() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) =>
-      api<MaterialReceipt>(`/purchase/receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'authorise' | 'cancel'; body?: unknown }) => {
+      if (verb === 'authorise' && editable) await save.mutateAsync() // authorise what is on screen, not the last save
+      return api<MaterialReceipt>(`/purchase/receipts/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (saved, { verb }) => {
       queryClient.setQueryData(['/purchase/receipts', String(saved.id)], saved)
       for (const key of ['/purchase/receipts', '/purchase/orders', '/purchase/pending-mrn', '/gate/entries']) void queryClient.invalidateQueries({ queryKey: [key] })
@@ -303,7 +343,26 @@ export function MaterialReceiptEditor() {
         )}
 
         {editable && form.party && !returnable && (
-          <Card title="Pending order lines" icon={RiFileList3Line} description="Authorised orders from this supplier with quantity still to come. Click Add to receive a line." bodyClassName="p-3">
+          <Card title="Pending order lines" icon={RiFileList3Line} description={`Authorised orders from this supplier with quantity still to come. ${isPhone ? 'Tap a line' : 'Click Add'} to receive it.`} bodyClassName="p-3">
+            {isPhone ? (
+              <Cards items={available} getKey={(p) => p.po_line} empty="No authorised order lines are pending for this supplier."
+                onOpen={(p) => { addPoLine(p); setOpenLine(form.lines.length) }}
+                render={(p) => (
+                  <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">{p.item_code}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-label-sm text-primary-base"><RiAddLine className="size-4" aria-hidden />Add</span>
+                    </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600">{p.item_name}</span>
+                    <CardFigures items={[
+                      ['Still to come', `${qty(p.balance_qty)} ${p.uom ?? ''}`],
+                      ['Net rate', `₹${money(p.net_rate)}`],
+                      ['Expected', p.eta ? date(p.eta) : '–'],
+                    ]} />
+                    <span className="text-paragraph-xs text-text-sub-600">Order {p.order_number} · {date(p.order_date)}</span>
+                  </span>
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>Order</Th><Th>Date</Th><Th>Item</Th><Th align="right">Ordered</Th><Th align="right">Balance</Th><Th>Unit</Th><Th align="right">Net rate</Th><Th>ETA</Th><Th /></tr></thead>
               <tbody>
@@ -319,11 +378,41 @@ export function MaterialReceiptEditor() {
                 {!pending.isLoading && available.length === 0 && <EmptyRow colSpan={9} icon={RiFileList3Line}>No authorised order lines are pending for this supplier.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </Card>
         )}
 
         <Card title="Received items" icon={RiInboxArchiveLine} bodyClassName="p-3">
           {fieldError(err, 'lines') && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines')}</p>}
+          {isPhone ? (
+            <div>
+              <Cards items={form.lines.map((l, i) => ({ l, i }))} getKey={({ l, i }) => l.id ?? `n${l.po_line}-${i}`}
+                empty={form.party ? 'Tap a pending order line above to add it.' : 'Pick the supplier (or a gate entry) first.'}
+                onOpen={editable ? ({ i }) => setOpenLine(i) : undefined}
+                render={({ l }) => {
+                  const accepted = Number(l.received_qty || 0) - Number(l.rejected_qty || 0)
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                        <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(accepted * Number(l.rate || 0))}</span>
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+                      <CardFigures items={[
+                        ['Received', `${qty(l.received_qty)} ${l.uom ?? ''}`],
+                        ['Rejected', <span key="v" className={Number(l.rejected_qty) ? 'text-warning-base' : ''}>{qty(l.rejected_qty || 0)}</span>],
+                        ['Store', `${locations.data?.results.find((x) => x.id === l.location)?.code ?? l.location_code ?? '–'}${l.rack ? ` / ${l.rack}` : ''}`],
+                      ]} />
+                      <span className="text-paragraph-xs text-text-sub-600">Order {l.po_number}{!isNew && status !== 'D' ? ` · billed ${qty(l.billed_qty)}` : ''}</span>
+                    </span>
+                  )
+                }} />
+              {form.lines.length > 0 && <SheetTotal label="Total value" value={`₹${money(totalValue)}`} />}
+              <MrnLineSheet line={openLine != null ? form.lines[openLine] : undefined} locations={locations.data?.results ?? []}
+                onChange={(patch) => openLine != null && setLine(openLine, patch)} onClose={() => setOpenLine(null)}
+                onRemove={() => { if (openLine != null) set({ lines: form.lines.filter((_, j) => j !== openLine) }); setOpenLine(null) }} />
+            </div>
+          ) : (
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th>{returnable ? 'Order / issue' : 'Order'}</Th><Th className="min-w-[220px]">Item</Th><Th align="right">Challan qty</Th>
@@ -373,10 +462,56 @@ export function MaterialReceiptEditor() {
               </tr></tfoot>
             )}
           </Table>
+          )}
         </Card>
         {facts.length > 0 && <Card title="Authorisation" icon={RiTimeLine}><Facts items={facts} /></Card>}
       </div>
       {cancelling && <ReasonDialog title="Cancel this receipt?" busy={action.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => action.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
+  )
+}
+
+/** One received item on a phone: how many came, how many were rejected, and where it is stored. Accepted = received − rejected. */
+function MrnLineSheet({ line: l, locations, onChange, onClose, onRemove }: {
+  line?: MaterialReceiptLine; locations: Location[]; onChange: (patch: Partial<MaterialReceiptLine>) => void; onClose: () => void; onRemove: () => void
+}) {
+  const accepted = l ? Number(l.received_qty || 0) - Number(l.rejected_qty || 0) : 0
+  return (
+    <Sheet open={Boolean(l)} onClose={onClose} icon={RiInboxArchiveLine} title={l?.item_code ?? ''}
+      footer={l && (
+        <>
+          <Button tone="danger" icon={RiDeleteBinLine} onClick={onRemove}>Remove</Button>
+          <Button tone="primary" onClick={onClose}>Done</Button>
+        </>
+      )}>
+      {l && (
+        <div className="flex flex-col gap-4 pb-2">
+          <p className="m-0 text-paragraph-md text-text-sub-600">{l.item_name}<br />Order {l.po_number}{l.po_qty ? `, ordered ${qty(l.po_qty)} ${l.uom ?? ''}` : ''}</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={l.uom ? `Received (${l.uom})` : 'Received'}>
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.received_qty} onChange={(v) => onChange({ received_qty: v })} />
+            </Field>
+            <Field label="Rejected">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rejected_qty} onChange={(v) => onChange({ rejected_qty: v })} />
+            </Field>
+            <Field label="Store">
+              <Select value={l.location ?? ''} placeholder="Select" onChange={(v) => onChange({ location: Number(v) })}
+                options={locations.map((loc) => ({ value: loc.id, label: `${loc.code} - ${loc.name}` }))} />
+            </Field>
+            <Field label="Rack"><TextInput size="medium" value={l.rack} onChange={(v) => onChange({ rack: v })} /></Field>
+          </div>
+          <Field label="Remarks"><TextInput size="medium" value={l.remarks ?? ''} onChange={(v) => onChange({ remarks: v })} /></Field>
+          {accepted < 0 && <p className="m-0 text-paragraph-md text-error-base">More rejected than received. Check the count.</p>}
+          <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-2xl bg-bg-white-0 p-4 text-paragraph-md ring-1 ring-inset ring-stroke-soft-200">
+            <dt className="text-text-sub-600">Accepted (goes into stock)</dt>
+            <dd className="m-0 text-right tabular-nums">{qty(accepted)} {l.uom}</dd>
+            <dt className="text-text-sub-600">Rate</dt>
+            <dd className="m-0 text-right tabular-nums">₹{money(l.rate)}</dd>
+            <dt className="text-label-md text-text-strong-950">Value</dt>
+            <dd className="m-0 text-right text-label-md tabular-nums text-text-strong-950">₹{money(accepted * Number(l.rate || 0))}</dd>
+          </dl>
+        </div>
+      )}
+    </Sheet>
   )
 }

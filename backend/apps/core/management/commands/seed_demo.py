@@ -46,6 +46,7 @@ ROLES = {
         "change": ["auth.user", "core.company", "core.financialyear", "core.numberseries"],
     },
     "Billing clerk": {
+        # gate job work receipts: a job work bill lists the customer's open challans for its annexure
         "view": ["masters.*", "sales.*", "despatch.*", "gate.nrgpchallan", "gate.nrgpline", "gate.jobworkreceipt", "gate.jobworkreceiptline", "gst.einvoice", "gst.ewaybill", "gst.ewaybillline", "accounts.openitem", "inventory.stockmovement", "core.numberseries", "core.financialyear"],
         "add": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
         "change": ["sales.customerorder", "sales.salesinvoice", "sales.salesnote", "gst.ewaybill", "gate.nrgpchallan", "gate.nrgpline"],
@@ -221,6 +222,10 @@ class Command(BaseCommand):
             for action, items in spec.items():
                 perms = perms | _perms(action, items)
             group.permissions.set(perms.distinct())
+        # The plant roles (apps/core/roles.py) last: "Administrator" is one of them and takes their wider rights.
+        from apps.core.roles import sync_roles
+
+        sync_roles()
         self.stdout.write("Roles: " + ", ".join(ROLES))
 
         User = get_user_model()

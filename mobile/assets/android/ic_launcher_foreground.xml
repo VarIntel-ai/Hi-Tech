@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App icon, front layer: the ERP's white gear with H (same drawing as frontend/public/favicon.svg).
+     The gear's middle is cut out, so the blue back layer shows through and the same layer works as the
+     one-colour themed icon. 48dp wide: two thirds of the 72dp a launcher shows, like other apps. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="23.3" android:translateY="23.7" android:scaleX="0.96" android:scaleY="0.96">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="M25.33 13.68 L29.02 12.73 L29.73 7.10 L34.27 7.10 L34.98 12.73 L38.67 13.68 L42.10 15.32 L46.27 11.47 L49.74 14.38 L46.67 19.16 L48.89 22.25 L50.46 25.72 L56.13 25.45 L56.91 29.91 L51.50 31.59 L51.20 35.39 L50.18 39.05 L54.69 42.49 L52.43 46.41 L47.20 44.22 L44.53 46.94 L41.39 49.09 L42.64 54.62 L38.39 56.17 L35.79 51.13 L32.00 51.50 L28.21 51.13 L25.61 56.17 L21.36 54.62 L22.61 49.09 L19.47 46.94 L16.80 44.22 L11.57 46.41 L9.31 42.49 L13.82 39.05 L12.80 35.39 L12.50 31.59 L7.09 29.91 L7.87 25.45 L13.54 25.72 L15.11 22.25 L17.33 19.16 L14.26 14.38 L17.73 11.47 L21.90 15.32 Z M20,32 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0 Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineCap="round"
+            android:pathData="M27,26 v12 M27,32 h10 M37,26 v12" />
+    </group>
+</vector>

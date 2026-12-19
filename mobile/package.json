@@ -1,0 +1,21 @@
+{
+  "name": "erp-mobile",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The ERP as an Android app for phones and tablets (Capacitor). See README.md.",
+  "scripts": {
+    "sync": "cap sync android",
+    "sync:dev": "CAP_DEV=1 cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/cli": "9.2.0",
+    "@capacitor/core": "9.2.0",
+    "capacitor-secure-storage-plugin": "0.15.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "typescript": "^5.9.3"
+  }
+}

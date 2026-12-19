@@ -4,8 +4,8 @@
  * opens at the top of the page.
  */
 import { RiBuilding2Line, RiLock2Line } from '@remixicon/react'
-import { Component, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
+import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { NavigationType, useLocation, useNavigate, useNavigationType, useOutlet } from 'react-router-dom'
 import { useSession } from '../auth/session'
 import { findMenuItem } from '../menu'
 
@@ -34,7 +34,36 @@ export function ScreenOutlet() {
     }
   }
   // Keyed by screen: two screens drawn by the same component (sale bills, debit/credit notes) never share their filters.
-  return <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
+  return (
+    <ScreenMotion>
+      <ScreenErrorBoundary key={hit?.item.code ?? location.pathname} resetKey={location.key}>{outlet}</ScreenErrorBoundary>
+    </ScreenMotion>
+  )
+}
+
+/**
+ * Phones: the screen slides in when you move to another page (from the right going forward, from the left going
+ * back). Only the motion is CSS (index.css, .screen-in-*), so it is off on wider screens and for "reduce motion".
+ */
+function ScreenMotion({ children }: { children: ReactNode }) {
+  const location = useLocation()
+  const navType = useNavigationType()
+  const holder = useRef<HTMLDivElement>(null)
+  const lastPath = useRef(location.pathname)
+  useLayoutEffect(() => {
+    if (lastPath.current === location.pathname) return
+    lastPath.current = location.pathname
+    const el = holder.current
+    if (!el) return
+    el.classList.remove('screen-in-fwd', 'screen-in-back')
+    void el.offsetWidth // restart the animation
+    el.classList.add(navType === NavigationType.Pop ? 'screen-in-back' : 'screen-in-fwd')
+  }, [location.pathname, navType])
+  return (
+    <div ref={holder} onAnimationEnd={(e) => { if (e.target === e.currentTarget) e.currentTarget.classList.remove('screen-in-fwd', 'screen-in-back') }}>
+      {children}
+    </div>
+  )
 }
 
 /** Work in the source's unit, without asking. */

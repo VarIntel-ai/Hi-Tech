@@ -28,6 +28,8 @@ import {
 import { date as fmtDate, dateTime, fromNow, money, plusHours, qty, stillOpen, today } from '../format'
 import { ProcessChain } from '../components/ProcessChain'
 import { SeriesSelect, seriesForDate } from '../series'
+import { CardFigures, Cards } from '../components/CardList'
+import { useIsPhone } from '../platform/screen'
 
 export const INVOICE_TYPES = [
   { value: 'B2B', label: 'Regular (B2B)' },
@@ -424,6 +426,8 @@ export function InvoiceEditor() {
       lines: [...existing, ...added],
       order: form.order ?? first?.order ?? null,
       customer_po_no: form.customer_po_no || first?.customer_po_no || '',
+      // The PO date comes with the PO number, unless one was already typed in.
+      customer_po_date: form.customer_po_no ? form.customer_po_date : first?.customer_po_date ?? null,
     })
     setPicking(false)
   }
@@ -663,7 +667,7 @@ export function InvoiceEditor() {
             <span aria-hidden className="hidden sm:inline">·</span>
             <span className="hidden sm:inline">GST <span className="tabular-nums text-text-strong-950">{money(Number(totals?.cgst_amount ?? 0) + Number(totals?.sgst_amount ?? 0) + Number(totals?.igst_amount ?? 0))}</span></span>
             <span aria-hidden className="hidden sm:inline">·</span>
-            <span>Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹ {money(totals?.grand_total ?? 0)}</strong></span>
+            <span className="whitespace-nowrap">Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹&nbsp;{money(totals?.grand_total ?? 0)}</strong></span>
           </>}>
             <Button icon={RiSaveLine} onClick={saveDraft} disabled={busy}>Save draft</Button>
             {can('sales.post_salesinvoice') && (
@@ -681,7 +685,7 @@ export function InvoiceEditor() {
           return (
             <StepFooter status={<>
               <RiCheckboxCircleFill className="size-5 text-success-base" />
-              <span>Bill posted · Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹ {money(inv.grand_total)}</strong></span>
+              <span>Bill posted · <span className="whitespace-nowrap">Grand total <strong className="text-label-lg tabular-nums text-text-strong-950">₹&nbsp;{money(inv.grand_total)}</strong></span></span>
             </>}>
               <Button tone="primary" icon={RiArrowRightLine} onClick={() => setStage(toEwb ? 'transport' : 'irn')}>
                 {toEwb ? 'Next: E-way bill' : 'Next: IRN'}</Button>
@@ -858,6 +862,7 @@ function JobWorkAnnexure({ invoice, editable, lines, party, date, onPicks }: {
   const rows = invoice?.annexure ?? []
   const [choosing, setChoosing] = useState<number | null>(null)
   const unsaved = lines.some((l, i) => JSON.stringify(l.challan_picks ?? []) !== JSON.stringify(invoice?.lines?.[i]?.challan_picks ?? []))
+  const isPhone = useIsPhone()
   const goods = rows.reduce((sum, r) => sum + Number(r.value), 0)
   return (
     <Card title="Job work annexure" icon={RiInboxArchiveLine}
@@ -887,7 +892,18 @@ function JobWorkAnnexure({ invoice, editable, lines, party, date, onPicks }: {
           challan is received at the gate (job work receipt) or the quantity is reduced.
         </Notice>
       ))}
-      {!invoice ? null : rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : (
+      {!invoice ? null : rows.length === 0 ? <p className="py-4 text-center text-paragraph-sm text-text-sub-600">{editable ? 'Save the draft to match the lines to challans.' : 'No challans matched.'}</p> : isPhone ? (
+        <Cards items={rows} getKey={(r) => `${r.receipt_line}-${r.invoice_line_no}`} render={(r) => (
+          <span className="flex min-w-0 flex-col gap-1 text-left">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code} <span className="text-paragraph-xs font-normal text-text-sub-600">{r.uom}</span></span>
+              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.qty)} <span className="text-paragraph-xs font-normal text-text-sub-600">₹ {money(r.value)}</span></span>
+            </span>
+            <CardFigures items={[['Received', qty(r.received_qty)], ['Sent before', qty(r.previous_qty)], ['Balance', qty(r.balance_qty)]]} />
+            <span className="text-paragraph-xs text-text-sub-600">57F4 {r.f57_no} · {fmtDate(r.f57_date)} · {r.receipt_number}</span>
+          </span>
+        )} />
+      ) : (
         <Table dense>
           <thead><tr>
             <Th>57F4 no. / date</Th><Th>Receipt</Th><Th>Item</Th><Th align="right">Received</Th><Th align="right">Received value</Th>
@@ -935,6 +951,8 @@ function ChallanPicker({ line, lineNo, party, date, onClose, onPick }: {
   const need = Number(line.qty) || 0
   const over = rows.find((r) => Number(take[r.receipt_line] || 0) > Number(r.balance_qty))
   const picks = rows.filter((r) => Number(take[r.receipt_line] || 0) > 0).map((r) => ({ receipt_line: r.receipt_line, qty: String(Number(take[r.receipt_line])) }))
+  const isPhone = useIsPhone()
+  const setTakeFor = (line: number, v: string) => setTake((t) => ({ ...t, [line]: v.replace(/[^\d.]/g, '') }))
   return (
     <Modal title={`Choose challans for line ${lineNo}`} wide onClose={onClose}
       description={`${line.item_code ?? ''} · ${qty(line.qty)} on this line. Anything not chosen here is taken from the oldest challans.`}
@@ -947,7 +965,24 @@ function ChallanPicker({ line, lineNo, party, date, onClose, onPick }: {
       }>
       <ErrorBanner error={open.error} />
       {over && <Notice tone="error">Challan {over.f57_no} has only {qty(over.balance_qty)} left.</Notice>}
-      {open.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open challans for this item.</p> : (
+      {open.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open challans for this item.</p> : isPhone ? (
+        // Phones: one card per challan, with a big box for how many to take from it.
+        <div className="flex flex-col gap-2">
+          {rows.map((r) => (
+            <div key={r.receipt_line} className={cn('list-card', Number(take[r.receipt_line] || 0) > 0 && 'is-picked')}>
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-label-md text-text-strong-950">57F4 {r.f57_no}</span>
+                <span className="shrink-0 text-paragraph-sm tabular-nums text-text-sub-600">Left {qty(r.balance_qty)}</span>
+              </span>
+              <span className="block text-paragraph-sm text-text-sub-600">
+                {[fmtDate(r.f57_date), r.challan_no && `Challan ${r.challan_no}`, r.receipt_number, r.location_code, `₹ ${money(r.rate)}`].filter(Boolean).join(' · ')}
+              </span>
+              <TextInput className="mt-2 w-full" size="medium" align="right" inputMode="decimal" value={take[r.receipt_line] ?? ''} placeholder="Take 0"
+                onChange={(v) => setTakeFor(r.receipt_line, v)} aria-label={`Take from challan ${r.f57_no}`} />
+            </div>
+          ))}
+        </div>
+      ) : (
         <Table dense>
           <thead><tr><Th>57F4 no. / date</Th><Th>Party challan</Th><Th>Receipt</Th><Th>Store</Th><Th align="right">Left</Th><Th align="right">Rate</Th><Th align="right">Take</Th></tr></thead>
           <tbody>
@@ -961,7 +996,7 @@ function ChallanPicker({ line, lineNo, party, date, onClose, onPick }: {
                 <Td align="right">{money(r.rate)}</Td>
                 <Td align="right">
                   <TextInput className="w-24" align="right" inputMode="decimal" value={take[r.receipt_line] ?? ''} placeholder="0"
-                    onChange={(v) => setTake((t) => ({ ...t, [r.receipt_line]: v.replace(/[^\d.]/g, '') }))} aria-label={`Take from challan ${r.f57_no}`} />
+                    onChange={(v) => setTakeFor(r.receipt_line, v)} aria-label={`Take from challan ${r.f57_no}`} />
                 </Td>
               </Tr>
             ))}
@@ -1084,6 +1119,13 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
   })
   const [chosen, setChosen] = useState<Set<number>>(new Set())
   const rows = pending.data ?? []
+  const isPhone = useIsPhone()
+  const toggle = (id: number, on: boolean) => {
+    const next = new Set(chosen)
+    if (on) next.add(id)
+    else next.delete(id)
+    setChosen(next)
+  }
   return (
     <Modal
       title="Pending customer order lines"
@@ -1101,7 +1143,21 @@ function OrderPicker({ party, onClose, onPick }: { party: number; onClose: () =>
       }
     >
       <ErrorBanner error={pending.error} />
-      {pending.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open order lines for this customer.</p> : (
+      {pending.isLoading ? <Loading /> : rows.length === 0 ? <p className="py-10 text-center text-paragraph-sm text-text-sub-600">No open order lines for this customer.</p> : isPhone ? (
+        <Cards items={rows} getKey={(r) => r.order_line} picked={(r) => chosen.has(r.order_line)} onOpen={(r) => toggle(r.order_line, !chosen.has(r.order_line))}
+          render={(r) => (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{r.item_name}</span>
+              <CardFigures items={[
+                ['Ordered', r.open_ended ? 'Open' : qty(r.ordered_qty)],
+                ['Balance', r.open_ended ? 'No limit' : qty(r.balance_qty)],
+                ['Rate', money(r.rate)],
+              ]} />
+              <span className="truncate text-paragraph-sm text-text-sub-600">{[r.order_number, fmtDate(r.order_date), r.customer_po_no && `PO ${r.customer_po_no}`].filter(Boolean).join(' · ')}</span>
+            </span>
+          )} />
+      ) : (
         <Table dense>
           <thead><tr><Th className="w-8" /><Th>Order</Th><Th>PO</Th><Th>Item</Th><Th align="right">Ordered</Th><Th align="right">Balance</Th><Th align="right">Rate</Th></tr></thead>
           <tbody>
@@ -1216,7 +1272,7 @@ function StepFooter({ back, status, children }: { back?: { label: string; onClic
   return (
     <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-3 rounded-2xl bg-bg-white-0/90 px-5 py-3 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 backdrop-blur">
       {back && <Button icon={RiArrowLeftLine} onClick={back.onClick}>{back.label}</Button>}
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-paragraph-sm text-text-sub-600">{status}</div>
+      <div className="flex min-w-0 flex-1 max-sm:basis-full flex-wrap items-center gap-x-3 gap-y-1 text-paragraph-sm text-text-sub-600">{status}</div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
@@ -1617,7 +1673,7 @@ function TransportStep({ invoice, locked, addressFixed, onSaved, onNext, onBack,
             </div>
           </div>
           {/* Generating happens only on the last page (Gate details), after every page has been seen. */}
-          <span className="text-paragraph-xs text-text-sub-600">
+          <span className="text-paragraph-xs text-text-sub-600 max-sm:basis-full max-sm:pl-8">
             {page === 'check' ? 'Generate it below' : <>Route → Vehicle → Gate details, then generate</>}
           </span>
         </div>
@@ -1846,7 +1902,7 @@ function TransportStep({ invoice, locked, addressFixed, onSaved, onNext, onBack,
                   <Field label="Driver name" error={fe('driver_name')}><TextInput value={form.driver_name} maxLength={60} onChange={(v) => set({ driver_name: v })} /></Field>
                   <Field label="Driver mobile" error={fe('driver_mobile')}><TextInput value={form.driver_mobile} inputMode="tel" maxLength={14} placeholder="98xxxxxxxx" onChange={(v) => set({ driver_mobile: v })} /></Field>
                   <Field label="Removal date & time" error={fe('removal_at')}><TextInput type="datetime-local" value={form.removal_at?.slice(0, 16)} onChange={(v) => set({ removal_at: v || null })} /></Field>
-                  <Field label="Packages" error={fe('packages')}><TextInput type="number" min={0} value={form.packages} onChange={(v) => set({ packages: Math.max(0, Number(v) || 0) })} /></Field>
+                  <Field label="Packages" error={fe('packages')}><TextInput type="number" min={0} value={form.packages || ''} placeholder="0" onChange={(v) => set({ packages: Math.max(0, Number(v) || 0) })} /></Field>
                   <Field label="Gross weight (kg)" error={fe('gross_weight_kg')}><TextInput type="number" step="any" value={form.gross_weight_kg} onChange={(v) => set({ gross_weight_kg: v })} /></Field>
                 </FormGrid>
               </div>

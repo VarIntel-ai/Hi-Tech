@@ -1,13 +1,18 @@
+import { memoryToken } from '../platform/secureToken.ts'
+import { apiUrl, isNativeApp } from '../platform/server.ts'
+
 const TOKEN_KEY = 'erp.token'
 const COMPANY_KEY = 'erp.company'
 const UNITS_KEY = 'erp.units'
 
 export const storage = {
+  // Inside the Android app the token lives in the phone's secure storage (platform/secureToken.ts).
   get token() {
-    return localStorage.getItem(TOKEN_KEY)
+    return isNativeApp() ? memoryToken.get() : localStorage.getItem(TOKEN_KEY)
   },
   set token(value: string | null) {
-    if (value) localStorage.setItem(TOKEN_KEY, value)
+    if (isNativeApp()) memoryToken.set(value)
+    else if (value) localStorage.setItem(TOKEN_KEY, value)
     else localStorage.removeItem(TOKEN_KEY)
   },
   get company(): number | null {
@@ -190,6 +195,13 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
+/** The sign-in token and unit headers, for a request made with fetch() directly (an upload). */
+export function authHeaders(init?: HeadersInit, path = '', method = 'GET'): Headers {
+  const headers = new Headers(init)
+  unitHeaders(headers, path, method)
+  return headers
+}
+
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } & UnitOptions = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const ownRecord = unitHeaders(headers, path, init.method, init)
@@ -199,7 +211,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(init.json)
   }
-  const res = await fetch(`/api${path}`, { ...init, headers, body })
+  const res = await fetch(apiUrl(path), { ...init, headers, body })
   if (res.status === 401) {
     // Signed out because this address is outside the office network (SYS-10): the sign-in page says why.
     const body = (await res.json().catch(() => null)) as { code?: string; detail?: string } | null
@@ -225,12 +237,11 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   return data as T
 }
 
-/** Open a PDF (or other file) that needs the auth headers. */
 /** Fetch a file with the session headers, as a blob. */
 export async function fetchFile(path: string): Promise<Blob> {
   const headers = new Headers()
   unitHeaders(headers, path)
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.blob()
 }
@@ -238,7 +249,7 @@ export async function fetchFile(path: string): Promise<Blob> {
 export async function openFile(path: string) {
   const headers = new Headers()
   unitHeaders(headers, path)
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
   window.open(url, '_blank', 'noopener')
@@ -249,7 +260,7 @@ export async function openFile(path: string) {
 export async function downloadFile(path: string, filename: string) {
   const headers = new Headers()
   unitHeaders(headers, path)
-  const res = await fetch(`/api${path}`, { headers })
+  const res = await fetch(apiUrl(path), { headers })
   if (!res.ok) throw new ApiError(res.status, await res.text())
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')

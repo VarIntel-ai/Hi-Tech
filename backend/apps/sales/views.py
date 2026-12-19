@@ -218,6 +218,7 @@ class CustomerOrderViewSet(CompanyScopedViewSet):
                 rows.append({
                     "order_line": line.pk, "order": line.order_id, "order_number": line.order.number,
                     "order_date": line.order.date, "customer_po_no": line.order.customer_po_no,
+                    "customer_po_date": line.order.customer_po_date,
                     "item": line.item_id, "item_code": line.item.code, "item_name": line.item.name,
                     "ordered_qty": str(line.qty), "balance_qty": str(balance), "rate": str(line.rate),
                     "discount_pct": str(line.discount_pct), "delivery_date": line.delivery_date,

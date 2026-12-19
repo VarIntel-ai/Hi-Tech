@@ -2,6 +2,7 @@
  * Administration › Group Branding: the group's name and logo, shown at the top left of every screen for every unit.
  * One setting for the whole group, not per unit. A logo is a PNG, JPG or WebP picture of up to 1 MB.
  */
+import { apiUrl } from '../../platform/server'
 import { RiDeleteBinLine, RiImageAddLine, RiPaletteLine } from '@remixicon/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
@@ -14,7 +15,7 @@ import { Button, Card, Checkbox, ErrorBanner, Field, HintText, Notice, PageHeade
 import { LoginNetworkCard } from './LoginNetwork'
 
 async function save(data: FormData) {
-  const res = await fetch('/api/branding/', {
+  const res = await fetch(apiUrl('/branding/'), {
     method: 'PUT', body: data, headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
   })
   if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))

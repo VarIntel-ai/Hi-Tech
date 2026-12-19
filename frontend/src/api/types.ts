@@ -286,6 +286,8 @@ export interface Item {
   is_stocked: boolean
   reorder_level?: Decimal
   needs_inspection?: boolean
+  plating_type?: string
+  colour?: string
   /** Where a receipt of this item goes by default */
   store_location?: number | null
   store_location_code?: string
@@ -616,6 +618,8 @@ export interface JobWorkAnnexureRow {
   f57_no: string
   f57_date: string
   invoice_line_no: number
+  /** Picked by hand with "Change challans" (not oldest first). */
+  chosen: boolean
   item_code: string
   item_name: string
   uom: string
@@ -627,6 +631,25 @@ export interface JobWorkAnnexureRow {
   rate: Decimal
   value: Decimal
   balance_qty: Decimal
+}
+
+/** One item of a draft job work invoice, with the customer's open challans it can be sent back against. */
+export interface JobWorkChallanOption {
+  item: number
+  item_code: string
+  item_name: string
+  uom: string
+  qty: Decimal
+  chosen: boolean
+  challans: {
+    receipt_line: number
+    receipt_number: string
+    f57_no: string
+    f57_date: string
+    received_qty: Decimal
+    balance_qty: Decimal
+    taken: Decimal
+  }[]
 }
 
 export interface SalesNote extends TaxDocument {
@@ -726,6 +749,7 @@ export interface PendingOrderLine {
   order_number: string
   order_date: string
   customer_po_no: string
+  customer_po_date: string | null
   item: number
   item_code: string
   item_name: string

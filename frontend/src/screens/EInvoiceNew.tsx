@@ -17,6 +17,9 @@ import {
 } from '../components/ui'
 import { date, money } from '../format'
 import { PortalSection, Segmented, SubHead } from './EwayBills'
+import { Cards, ListCard } from '../components/CardList'
+import { AddLineButton, Sheet, SheetTotal, useLineSheet } from '../components/Sheet'
+import { useIsPhone } from '../platform/screen'
 
 type Candidate = {
   document_type: 'invoice' | 'note'; document_id: number; number: string; date: string; party_name: string; gstin: string
@@ -65,6 +68,9 @@ function DirectDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const list = useCandidates(search)
+  const isPhone = useIsPhone()
+  const { company } = useSession()
+  const off = company !== null && !company.einvoice_enabled
   const key = (c: Candidate) => `${c.document_type}-${c.document_id}`
   const go = async (c: Candidate) => {
     setBusy(key(c)); setErrors((e) => ({ ...e, [key(c)]: '' }))
@@ -81,7 +87,22 @@ function DirectDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal wide title="E-invoice from a posted bill" icon={RiSendPlaneLine} onClose={onClose}
       description="Posted bills and notes of registered buyers that have no IRN yet. Press Get IRN and the ERP asks the IRP now.">
+      {off && <Notice tone="warning" className="mb-3">E-invoicing is off for {company?.name}, so the IRP will not be asked. Turn on "E-invoicing applies" in the company settings first.</Notice>}
       <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Bill no. or party" aria-label="Search" value={search} onChange={setSearch} />
+      {isPhone ? (
+        <Cards items={rows} getKey={key} empty={list.data ? 'Every posted bill has its IRN.' : 'Loading…'} render={(c) => (
+          <span className="flex min-w-0 flex-col gap-1.5 text-left">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="truncate text-label-md text-text-strong-950">{c.number}</span>
+              <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(c.amount)}</span>
+            </span>
+            <span className="truncate text-paragraph-sm text-text-sub-600">{c.party_name} · {date(c.date)} · {c.document_type === 'invoice' ? 'Invoice' : 'Note'}</span>
+            {(errors[key(c)] || c.error) && <span className="text-paragraph-xs text-error-base">{errors[key(c)] || c.error}</span>}
+            <Button tone="primary" icon={busy === key(c) ? RiLoader4Line : RiQrCodeLine} onClick={() => void go(c)} disabled={busy !== null || off}>
+              {busy === key(c) ? 'Asking IRP…' : 'Get IRN'}</Button>
+          </span>
+        )} />
+      ) : (
       <Table dense>
         <thead><tr><Th>Document</Th><Th>Party</Th><Th align="right">Amount (₹)</Th><Th /></tr></thead>
         <tbody>
@@ -97,7 +118,7 @@ function DirectDialog({ onClose }: { onClose: () => void }) {
               </Td>
               <Td align="right" className="tabular-nums">{money(c.amount)}</Td>
               <Td align="right">
-                <Button size="xsmall" tone="primary" icon={busy === key(c) ? RiLoader4Line : RiQrCodeLine} onClick={() => void go(c)} disabled={busy !== null}>
+                <Button size="xsmall" tone="primary" icon={busy === key(c) ? RiLoader4Line : RiQrCodeLine} onClick={() => void go(c)} disabled={busy !== null || off}>
                   {busy === key(c) ? 'Asking IRP…' : 'Get IRN'}</Button>
               </Td>
             </Tr>
@@ -105,6 +126,7 @@ function DirectDialog({ onClose }: { onClose: () => void }) {
           {list.data && rows.length === 0 && <EmptyRow colSpan={4} icon={RiCheckboxCircleFill}>Every posted bill has its IRN.</EmptyRow>}
         </tbody>
       </Table>
+      )}
     </Modal>
   )
 }
@@ -186,6 +208,51 @@ const blank = (): Line => ({ description: '', hsn: '', qty: '1', unit: 'NOS', ra
 const num = (v: unknown) => Number(v || 0)
 const r2 = (v: number) => Math.round(v * 100) / 100
 
+/** Items of a typed-in e-invoice on a phone: a card per item, its fields in a sheet. */
+function ManualPhoneLines({ lines, calc, lineErr, setLine, removeLine, addLine }: {
+  lines: Line[]; calc: { taxable: number; total: number }[]; lineErr: (i: number) => string | undefined
+  setLine: (i: number, p: Partial<Line>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.description && !lines[i]?.hsn, removeLine)
+  const l = open ? lines[open.i] : undefined
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ i }) => i} empty="No items yet."
+        onOpen={({ i }) => setOpen({ i, isNew: false })}
+        render={({ x, i }) => (
+          <ListCard title={x.description || <span className="text-text-sub-600">Describe the item</span>} right={`₹${money(calc[i]?.total ?? 0)}`}
+            subtitle={`${x.qty} ${x.unit} × ₹${money(x.rate)}${num(x.discount) ? ` − ₹${money(x.discount)}` : ''} · GST ${x.gst_rate}%`}
+            meta={x.hsn ? `HSN ${x.hsn}` : 'No HSN'}
+            status={lineErr(i) ? <span className="text-label-sm text-error-base">Check</span> : undefined} />
+        )} />
+      <AddLineButton label="Add item" onClick={() => setOpen({ i: addLine(), isNew: true })} />
+      <Sheet open={Boolean(l)} onClose={close} icon={RiShoppingCart2Line} title={open?.isNew ? 'New item' : l?.description || `Item ${(open?.i ?? 0) + 1}`}
+        footer={l && (
+          <>
+            {lines.length > 1 && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(open!.i); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && open && (
+          <div className="flex flex-col gap-4 pb-2">
+            {lineErr(open.i) && <Notice tone="error">{lineErr(open.i)}</Notice>}
+            <Field label="Description"><TextInput size="medium" value={l.description} maxLength={300} onChange={(v) => setLine(open.i, { description: v })} /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="HSN / SAC"><TextInput size="medium" className="font-mono" inputMode="numeric" value={l.hsn} maxLength={8} onChange={(v) => setLine(open.i, { hsn: v.replace(/\D/g, '') })} /></Field>
+              <Field label="GST"><Select size="medium" value={l.gst_rate} options={RATES} onChange={(v) => setLine(open.i, { gst_rate: String(v) })} /></Field>
+              <Field label="Quantity"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.qty} onChange={(v) => setLine(open.i, { qty: v })} /></Field>
+              <Field label="Unit"><TextInput size="medium" value={l.unit} maxLength={8} onChange={(v) => setLine(open.i, { unit: v.toUpperCase() })} /></Field>
+              <Field label="Rate (₹)"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.rate} onChange={(v) => setLine(open.i, { rate: v })} /></Field>
+              <Field label="Discount (₹)"><TextInput size="medium" type="number" inputMode="decimal" align="right" value={l.discount} onChange={(v) => setLine(open.i, { discount: v })} /></Field>
+            </div>
+            <SheetTotal label={`Taxable ₹${money(calc[open.i]?.taxable ?? 0)} · total`} value={`₹${money(calc[open.i]?.total ?? 0)}`} />
+          </div>
+        )}
+      </Sheet>
+    </div>
+  )
+}
+
 export function EInvoiceNew() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -228,6 +295,7 @@ export function EInvoiceNew() {
   })
   const err = send.error
   const lineErr = (i: number) => fieldError(err, `lines.${i + 1}`)
+  const isPhone = useIsPhone()
 
   return (
     <div>
@@ -286,8 +354,13 @@ export function EInvoiceNew() {
         </PortalSection>
 
         <PortalSection n={3} title="Item details" bodyClassName="p-0" note={fieldError(err, 'lines') ?? 'HSN for goods, SAC (starting 99) for services'}
-          actions={<Button size="xsmall" icon={RiAddLine} onClick={() => setLines([...lines, blank()])}>Add item</Button>}>
+          actions={isPhone ? undefined : <Button size="xsmall" icon={RiAddLine} onClick={() => setLines([...lines, blank()])}>Add item</Button>}>
           <div className="p-3">
+            {isPhone ? (
+              <ManualPhoneLines lines={lines} calc={calc} lineErr={lineErr} setLine={setLine}
+                removeLine={(i) => setLines((ls) => ls.filter((_, j) => j !== i))}
+                addLine={() => { setLines((ls) => [...ls, blank()]); return lines.length }} />
+            ) : (
             <Table dense>
               <thead><tr>
                 <Th>#</Th><Th>Description</Th><Th>HSN / SAC</Th><Th align="right">Qty</Th><Th>Unit</Th><Th align="right">Rate (₹)</Th><Th align="right">Discount (₹)</Th>
@@ -313,6 +386,7 @@ export function EInvoiceNew() {
                 {lines.length === 0 && <EmptyRow colSpan={11} icon={RiShoppingCart2Line}>No items yet.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </div>
         </PortalSection>
 

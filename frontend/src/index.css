@@ -2280,6 +2280,9 @@ button.lx-area:hover .lx-area-go { color: rgb(var(--tint)); transform: translate
 /* Website app: the one control over the full-screen site */
 .pv-site-back { background: rgb(24 46 41 / 0.82); color: #fff; backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.45); opacity: 0.7; transition: opacity .2s; }
 .pv-site-back:hover, .pv-site-back:focus-visible { opacity: 1; }
+/* Inside a closed select box the chosen row's label must shrink, so SlideText can cut it with "…". */
+button[role='combobox'] > span:first-child { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+button[role='combobox'] span:has(> .slide-text) { min-width: 0; overflow: hidden; }
 
 /* ------------------------------------------------------------ E-way bill motion (components/EwbMotion.tsx) */
 .ewb-gen { animation: ewb-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
@@ -2476,4 +2479,426 @@ html.glass-nav:root .up-card { background: rgba(255, 255, 255, 0.62); backdrop-f
   --primary-alpha-24: #3f9a943d;
   --primary-alpha-16: #3f9a9429;
   --primary-alpha-10: #3f9a941a;
+}
+
+/* ------------------------------------------------------------ phones and tablets (Android app, week 1)
+   Phone: below 768px. The header on top (components/Shell.tsx), a bottom bar with Home / Menu / Search / Account,
+   the side menu slides in over the page. Tablet and computer: from 768px, the header has the menu button.
+   env(safe-area-inset-*) keeps clear of the phone's status bar at the top and gesture bar at the bottom
+   (needs viewport-fit=cover in index.html); in an ordinary browser they are 0. */
+:root {
+  /* Capacitor (the Android app) puts the exact bar sizes in --safe-area-inset-*; env() is the browser's own value. */
+  --safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  /* The header's height, plus the phone's status bar in the app (0 in a browser, so the website is unchanged). */
+  --phone-top: calc(56px + var(--safe-top));
+  --bottom-bar: calc(64px + var(--safe-bottom));
+}
+@media (min-width: 768px) {
+  :root { --bottom-bar: 0px; }
+}
+/* The header clears the status bar in the app (the screens draw under it, edge to edge). */
+header.app-header { height: var(--phone-top); padding-top: var(--safe-top); }
+div.app-work-gap { padding-top: var(--phone-top); }
+@media (min-width: 1024px) { aside.app-sidebar { top: var(--phone-top); } }
+
+.bottom-bar {
+  position: fixed; inset-inline: 0; bottom: 0; z-index: 45;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  height: var(--bottom-bar); padding-bottom: var(--safe-bottom);
+  background: color-mix(in srgb, var(--bg-white-0) 92%, transparent);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  border-top: 1px solid var(--stroke-soft-200);
+}
+.bottom-tab {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-width: 0; color: var(--text-sub-600); font-size: 13px; font-weight: 500; line-height: 16px;
+  -webkit-tap-highlight-color: transparent;
+}
+.bottom-tab:active { background: var(--bg-weak-50); }
+.bottom-tab.is-active { color: var(--primary-base); }
+.bottom-tab:focus-visible { outline: 2px solid var(--primary-base); outline-offset: -4px; border-radius: 12px; }
+
+@media (max-width: 767px) {
+  /* Room under the page for the bottom bar, so the last row is never hidden behind it. */
+  .app-main { padding-bottom: calc(var(--bottom-bar) + 24px); }
+  /* The slide-in menu stops above the bottom bar, so "Menu" can close it again; and clears the status bar. */
+  aside.app-sidebar { bottom: var(--bottom-bar); padding-top: var(--safe-top); }
+  /* Menu rows a finger can hit (44px, the usual minimum for touch). */
+  .side-item, .side-group, .side-leaf, .side-module { min-height: 44px; }
+  /* Modules two by two, names on up to two lines, so a small phone still has room for the screens above them. */
+  .side-modules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+  .side-module { height: auto; min-height: 48px; padding: 6px 10px; line-height: 16px; }
+  .side-module > span { white-space: normal; overflow: visible; text-overflow: clip; }
+  /* No grey flash on tap, no double-tap zoom delay. */
+  html { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+}
+
+/* Cards instead of wide tables (components/CardList.tsx). */
+.list-card {
+  display: block; width: 100%; padding: 14px 16px; border-radius: 16px;
+  background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200);
+}
+.list-card.is-button { cursor: pointer; transition: background-color 0.15s, transform 0.1s; -webkit-tap-highlight-color: transparent; }
+.list-card.is-button:active { background: var(--bg-weak-50); transform: scale(0.99); }
+.list-card.is-button:focus-visible { outline: 2px solid var(--primary-base); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .list-card.is-button:active { transform: none; } }
+
+/* ------------------------------------------------------------ Android app only (week 2) */
+/* Company code, no connection, update needed (components/AppGate.tsx). */
+.gate-screen {
+  min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+  padding: calc(var(--safe-top) + 24px) 24px calc(var(--safe-bottom) + 24px);
+}
+/* Pull down to refresh (platform/NativeBridge.tsx). */
+.pull-refresh {
+  position: fixed; left: 50%; top: calc(var(--phone-top) + 4px); z-index: 60;
+  display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 999px;
+  background: var(--bg-white-0); color: var(--primary-base); box-shadow: 0 4px 16px rgba(10, 13, 20, 0.14);
+}
+.offline-strip {
+  position: fixed; left: 12px; right: 12px; bottom: calc(var(--bottom-bar) + 12px); z-index: 60;
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px;
+  background: var(--text-strong-950); color: var(--bg-white-0); font-size: 14px; line-height: 20px;
+}
+
+/* ------------------------------------------------------------ Home on a phone (screens/home/PhoneHome.tsx) */
+.ph-home { max-width: 640px; margin: 0 auto; }
+.ph-title { margin-top: 2px; font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-strong-950); }
+.ph-h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 17px; line-height: 24px; font-weight: 600; color: var(--text-strong-950); }
+.ph-count {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 24px; padding: 0 8px;
+  border-radius: 999px; background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200);
+  font-size: 14px; font-weight: 500; color: var(--text-sub-600);
+}
+.ph-card { display: block; background: var(--bg-white-0); border-radius: 18px; box-shadow: var(--dash-lift, 0 1px 3px rgba(10, 13, 20, 0.06)); text-decoration: none; }
+.ph-actions { display: flex; gap: 10px; }
+.ph-actions > * { flex: 1 1 0; }
+
+/* Key figures: cards in a row; the next one peeks in at the edge, so it is clear there is more to swipe to. */
+.ph-figures {
+  display: flex; gap: 12px; margin: 0 -16px; padding: 2px 16px 10px; list-style: none;
+  overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 16px; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.ph-figures::-webkit-scrollbar { display: none; }
+.ph-figure-cell { flex: 0 0 min(72%, 260px); scroll-snap-align: start; }
+.ph-figure-card { display: flex; flex-direction: column; gap: 4px; height: 100%; padding: 16px 18px; }
+.ph-figure { font-size: 28px; line-height: 34px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-strong-950); }
+
+.ph-attention { margin: 0; padding: 2px 16px; list-style: none; }
+.ph-attention > li + li { border-top: 1px solid var(--stroke-soft-200); }
+.ph-attention a { min-height: 52px; align-items: center; }
+.ph-attention a > svg { margin-top: 0; }
+
+.ph-modules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ph-module { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; height: 100%; min-height: 112px; padding: 14px; text-align: left; -webkit-tap-highlight-color: transparent; }
+.ph-module:active, .ph-figure-card:active { transform: scale(0.98); }
+.ph-module-icon {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 36px; height: 36px; margin-bottom: 8px;
+  border-radius: 10px; background: var(--primary-alpha-10); color: var(--primary-base);
+}
+.ph-module:focus-visible, .ph-figure-card:focus-visible, .ph-sheet-link:focus-visible { outline: 2px solid var(--primary-base); outline-offset: 2px; }
+
+/* A module's screens, in a sheet that slides up from the bottom. */
+.ph-sheet-overlay { position: fixed; inset: 0; z-index: 70; background: rgba(14, 18, 27, 0.45); }
+.ph-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 71; display: flex; flex-direction: column; max-height: 88dvh;
+  border-radius: 24px 24px 0 0; background: var(--bg-weak-50); box-shadow: 0 -8px 32px rgba(14, 18, 27, 0.18);
+}
+.ph-sheet-head { display: flex; align-items: center; gap: 12px; padding: 16px 12px 8px 16px; }
+.ph-sheet-head .ph-module-icon { margin-bottom: 0; }
+.ph-sheet-body { overflow-y: auto; overscroll-behavior: contain; padding: 8px 16px calc(var(--safe-bottom) + 16px); }
+.ph-sheet-section { margin: 0 4px 6px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text-sub-600); }
+.ph-sheet-body ul { margin: 0; list-style: none; }
+.ph-sheet-body li + li { border-top: 1px solid var(--stroke-soft-200); }
+.ph-sheet-link { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; font-size: 15px; line-height: 20px; color: var(--text-strong-950); text-decoration: none; }
+.ph-sheet-link:active { background: var(--bg-weak-50); }
+.ph-sheet[data-state='open'] { animation: ph-sheet-up 300ms cubic-bezier(0.22, 1, 0.36, 1); }
+.ph-sheet-overlay[data-state='open'] { animation: ph-fade 220ms ease-out; }
+/* Closing slides down from wherever the sheet is (a swipe leaves it part-way), and the shade fades. */
+.ph-sheet[data-state='closed'] { animation: ph-sheet-down 220ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ph-sheet-overlay[data-state='closed'] { animation: ph-fade-out 220ms ease-in forwards; }
+@keyframes ph-sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes ph-sheet-down { to { transform: translateY(100%); } }
+@keyframes ph-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ph-fade-out { to { opacity: 0; } }
+/* The grab bar: pull the sheet down by it (or by the title) to close. */
+.ph-sheet-grab { display: flex; justify-content: center; padding: 8px 0 0; touch-action: none; cursor: grab; }
+.ph-sheet-grab > span { width: 40px; height: 4px; border-radius: 999px; background: var(--stroke-sub-300); }
+.ph-sheet-head { touch-action: none; }
+.ph-sheet-grab + .ph-sheet-head { padding-top: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .ph-sheet[data-state='open'], .ph-sheet-overlay[data-state='open'],
+  .ph-sheet[data-state='closed'], .ph-sheet-overlay[data-state='closed'] { animation: none; }
+  .ph-module:active, .ph-figure-card:active { transform: none; }
+}
+.ph-toggle { border-top: 1px solid var(--stroke-soft-200); padding: 4px 8px; }
+.ph-toggle > button { width: 100%; min-height: 44px; justify-content: center; }
+.ph-sheet-foot { display: flex; gap: 10px; padding: 12px 16px calc(var(--safe-bottom) + 12px); border-top: 1px solid var(--stroke-soft-200); background: var(--bg-white-0); }
+.ph-sheet-foot > * { flex: 1 1 0; }
+/* With buttons under it, the buttons keep clear of the gesture bar, so the list needs no extra room. */
+.ph-sheet:has(.ph-sheet-foot) .ph-sheet-body { padding-bottom: 16px; }
+
+@media (max-width: 767px) {
+  /* Save bars that stick to the bottom of a form (bill, e-way bill, e-invoice) sit above the phone's bottom bar. */
+  .app-main .sticky.bottom-0 { bottom: calc(var(--bottom-bar) + 8px); }
+}
+
+/* Choice lists, menus and tips open above everything, also above a phone sheet (z 71). */
+[data-radix-popper-content-wrapper] { z-index: 80 !important; }
+
+/* A card that is ticked (Autopack, Expire): blue edge and a filled tick. */
+.list-card.is-picked { box-shadow: inset 0 0 0 2px var(--primary-base); background: var(--primary-alpha-10, var(--bg-weak-50)); }
+.pick-tick { display: flex; width: 24px; height: 24px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 999px; box-shadow: inset 0 0 0 1.5px var(--stroke-sub-300); color: transparent; }
+.is-picked .pick-tick { background: var(--primary-base); box-shadow: none; color: #fff; }
+
+/* ---------------------------------------------------------------------------------------------------------------
+   Welcome dashboard of the Android app (screens/home/AppWelcome.tsx). Its own full screen after sign-in: deep blue,
+   soft light behind frosted glass cards, figures that count up. Only the app opens it, so the website is unchanged.
+   --------------------------------------------------------------------------------------------------------------- */
+.aw-screen {
+  position: relative; min-height: 100dvh; overflow: hidden; color: #fff; isolation: isolate;
+  background: radial-gradient(120% 70% at 100% 0%, #2a46c9 0%, transparent 60%), radial-gradient(90% 60% at 0% 100%, #3a1f8f 0%, transparent 60%), linear-gradient(170deg, #0a1030 0%, #0d1745 45%, #090d24 100%);
+}
+.aw-orb { position: absolute; z-index: -1; border-radius: 999px; filter: blur(60px); opacity: 0.55; pointer-events: none; }
+.aw-orb-1 { width: 260px; height: 260px; top: -60px; right: -80px; background: #4d7cff; animation: aw-float 14s ease-in-out infinite alternate; }
+.aw-orb-2 { width: 220px; height: 220px; top: 46%; left: -100px; background: #8f5bff; opacity: 0.4; animation: aw-float 18s ease-in-out infinite alternate-reverse; }
+@keyframes aw-float { from { transform: translate(0, 0); } to { transform: translate(-30px, 40px); } }
+
+.aw-body { display: flex; flex-direction: column; gap: 18px; max-width: 560px; margin: 0 auto; padding: calc(var(--safe-top) + 16px) 18px calc(var(--safe-bottom) + 112px); }
+.aw-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.aw-company { display: inline-flex; min-width: 0; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 999px; background: rgb(255 255 255 / 0.08); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12); font-size: 14px; line-height: 20px; font-weight: 500; }
+.aw-company-mark { display: grid; width: 26px; height: 26px; flex-shrink: 0; place-items: center; border-radius: 999px; background: linear-gradient(135deg, #7ef0c5, #5b8cff); color: #0a1030; font-weight: 700; font-size: 13px; }
+.aw-date { flex-shrink: 0; font-size: 14px; line-height: 20px; color: rgb(255 255 255 / 0.65); }
+
+.aw-hello { margin: 8px 0 0; font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255 255 255 / 0.75); }
+.aw-name { color: #fff; background: linear-gradient(90deg, #fff 0%, #c9d6ff 60%, #9fe8d0 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.aw-chip { display: inline-flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 7px 12px; border-radius: 14px; font-size: 14px; line-height: 20px; background: rgb(255 255 255 / 0.08); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1); }
+.aw-chip > svg { margin-top: 2px; }
+.aw-chip.is-over > svg { color: #ff7a8a; }
+.aw-chip.is-warn > svg { color: #ffb86b; }
+.aw-chip.is-good > svg { color: #7ef0c5; }
+.aw-note { font-size: 15px; color: rgb(255 255 255 / 0.75); }
+
+.aw-glass {
+  display: block; width: 100%; border-radius: 22px; text-align: left; color: inherit;
+  background: linear-gradient(160deg, rgb(255 255 255 / 0.13), rgb(255 255 255 / 0.05));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 12px 32px rgb(3 6 25 / 0.35);
+}
+.aw-tap { cursor: pointer; transition: transform 160ms ease, background 160ms ease; }
+.aw-tap:active { transform: scale(0.98); background: linear-gradient(160deg, rgb(255 255 255 / 0.18), rgb(255 255 255 / 0.08)); }
+.aw-tap:focus-visible, .aw-enter:focus-visible { outline: 2px solid #9fb6ff; outline-offset: 2px; }
+.aw-shimmer { background: linear-gradient(100deg, rgb(255 255 255 / 0.06) 30%, rgb(255 255 255 / 0.14) 50%, rgb(255 255 255 / 0.06) 70%); background-size: 200% 100%; animation: aw-shimmer 1.4s linear infinite; }
+@keyframes aw-shimmer { to { background-position: -200% 0; } }
+
+.aw-hero { padding: 18px 18px 14px; }
+.aw-label { font-size: 14px; line-height: 20px; color: rgb(255 255 255 / 0.7); }
+.aw-big { margin-top: 2px; font-size: 32px; line-height: 38px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.aw-sub { font-size: 14px; line-height: 20px; color: rgb(255 255 255 / 0.65); }
+.aw-state { margin-top: 2px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.aw-state.is-on_track, .aw-state.is-met { color: #7ef0c5; }
+.aw-state.is-behind { color: #ffb86b; }
+
+.aw-ring { position: relative; flex-shrink: 0; width: 108px; height: 108px; }
+.aw-ring svg { overflow: visible; }
+.aw-ring-track { fill: none; stroke: rgb(255 255 255 / 0.12); stroke-width: 10; }
+.aw-ring-fill { fill: none; stroke-width: 10; stroke-linecap: round; filter: drop-shadow(0 0 6px rgb(126 240 197 / 0.45)); }
+.aw-ring-due { fill: #fff; stroke: #0d1745; stroke-width: 2; }
+.aw-ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.aw-ring-pct { font-size: 24px; line-height: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.aw-ring-of { font-size: 12px; line-height: 16px; color: rgb(255 255 255 / 0.65); }
+
+.aw-spark { display: block; width: 100%; height: 64px; margin-top: 14px; }
+.aw-spark-line { fill: none; stroke: #a9c0ff; stroke-width: 2.2; stroke-linejoin: round; vector-effect: non-scaling-stroke; stroke-dasharray: 1; stroke-dashoffset: 1; animation: aw-draw 1.6s 0.3s cubic-bezier(0.3, 0.7, 0.2, 1) forwards; }
+@keyframes aw-draw { to { stroke-dashoffset: 0; } }
+.aw-hero-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
+.aw-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 14px; line-height: 20px; font-weight: 500; background: rgb(255 255 255 / 0.1); }
+.aw-pill.is-up { color: #7ef0c5; background: rgb(126 240 197 / 0.14); }
+.aw-pill.is-down { color: #ffb86b; background: rgb(255 184 107 / 0.14); }
+
+.aw-h2 { display: flex; align-items: center; gap: 8px; margin: 6px 2px -6px; font-size: 16px; line-height: 24px; font-weight: 600; }
+.aw-count { padding: 0 8px; border-radius: 999px; background: rgb(255 255 255 / 0.14); font-size: 13px; line-height: 20px; }
+.aw-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.aw-tiles > li { min-width: 0; }
+.aw-tile { height: 100%; padding: 14px; }
+.aw-tile-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 10px; }
+.aw-tile-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; color: var(--aw-hue); background: color-mix(in srgb, var(--aw-hue) 22%, transparent); box-shadow: 0 0 18px color-mix(in srgb, var(--aw-hue) 35%, transparent); }
+.aw-tile-label { display: block; font-size: 14px; line-height: 18px; color: rgb(255 255 255 / 0.7); }
+.aw-tile-value { display: block; margin-top: 4px; font-size: 21px; line-height: 28px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.aw-tile-note { display: block; margin-top: 2px; font-size: 14px; line-height: 18px; color: rgb(255 255 255 / 0.6); }
+.aw-tile-note.is-over { color: #ff8b98; }
+.aw-tile-note.is-warn { color: #ffb86b; }
+.aw-tile-note.is-good { color: #7ef0c5; }
+.aw-dot.is-good { width: 40px; height: 40px; margin-top: 0; color: #7ef0c5; background: rgb(126 240 197 / 0.14); }
+.aw-empty { margin-top: 14px; padding: 14px; border-radius: 14px; font-size: 14px; line-height: 20px; color: rgb(255 255 255 / 0.65); background: rgb(255 255 255 / 0.05); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08); }
+button.aw-company { border: 0; cursor: pointer; padding-right: 10px; }
+
+/* Home in the app: the card that opens the welcome dashboard again, in the dashboard's own colours. */
+.ph-dash-card {
+  display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 14px; border-radius: 18px; color: #fff; text-decoration: none;
+  background: radial-gradient(120% 140% at 100% 0%, #3557e0 0%, transparent 60%), linear-gradient(135deg, #0d1745, #1b2a7a);
+  box-shadow: 0 8px 24px rgb(13 23 69 / 0.25);
+}
+.ph-dash-card:active { transform: scale(0.98); }
+.ph-dash-icon { display: grid; width: 40px; height: 40px; flex-shrink: 0; place-items: center; border-radius: 12px; color: #7ef0c5; background: rgb(126 240 197 / 0.14); }
+
+.aw-list { margin: 0; padding: 4px 0; list-style: none; }
+.aw-list > li + li { border-top: 1px solid rgb(255 255 255 / 0.08); }
+.aw-row { display: flex; width: 100%; align-items: flex-start; gap: 12px; padding: 13px 16px; text-align: left; font-size: 15px; line-height: 21px; color: inherit; background: none; border-radius: 0; }
+.aw-dot { display: grid; width: 28px; height: 28px; flex-shrink: 0; place-items: center; border-radius: 999px; margin-top: -3px; }
+.aw-dot.is-error { color: #ff7a8a; background: rgb(255 92 108 / 0.16); }
+.aw-dot.is-warning { color: #ffb86b; background: rgb(255 154 77 / 0.16); }
+.aw-dot.is-information { color: #a9c0ff; background: rgb(169 192 255 / 0.14); }
+.aw-more { padding: 10px 16px 8px 56px; font-size: 14px; line-height: 20px; color: rgb(255 255 255 / 0.6); }
+
+.aw-panel { padding: 16px 16px 14px; }
+.aw-bars { display: flex; align-items: flex-end; gap: 5px; height: 84px; margin: 14px 0 10px; }
+.aw-bar { position: relative; display: flex; flex: 1 1 0; flex-direction: column; justify-content: flex-start; height: var(--h); min-height: 2px; overflow: hidden; border-radius: 6px 6px 3px 3px; background: linear-gradient(180deg, #ffcf7a, #ff9a4d); transform-origin: bottom; animation: aw-grow 700ms calc(400ms + var(--i) * 40ms) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.aw-bar-rej { display: block; width: 100%; background: #ff5c6c; }
+@keyframes aw-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+
+.aw-foot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 28px 18px calc(var(--safe-bottom) + 16px); background: linear-gradient(180deg, rgb(9 13 36 / 0) 0%, rgb(9 13 36 / 0.88) 45%, #090d24 100%); }
+.aw-enter {
+  display: flex; width: 100%; max-width: 524px; margin: 0 auto; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 58px; padding: 0 8px 0 22px; border-radius: 999px; font-size: 17px; line-height: 24px; font-weight: 600; color: #0a1030;
+  background: linear-gradient(90deg, #ffffff, #dfe7ff); box-shadow: 0 10px 30px rgb(91 140 255 / 0.45);
+  animation: aw-rise 600ms 500ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.aw-enter:active { transform: scale(0.98); }
+.aw-enter-arrow { display: grid; width: 44px; height: 44px; place-items: center; border-radius: 999px; color: #fff; background: linear-gradient(135deg, #5b8cff, #3a5bdb); }
+
+.aw-rise { animation: aw-rise 600ms var(--aw-delay, 0ms) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes aw-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+/* Small phones (about 360px and less): a smaller ring and figure, so the month's sales stay on one line. */
+@media (max-width: 380px) {
+  .aw-body { padding-left: 14px; padding-right: 14px; }
+  .aw-hero .aw-ring { width: 88px; height: 88px; }
+  .aw-hero .aw-ring svg { width: 88px; height: 88px; }
+  .aw-ring-pct { font-size: 20px; line-height: 24px; }
+  .aw-big { font-size: 26px; line-height: 32px; }
+  .aw-hello { font-size: 26px; line-height: 32px; }
+  .aw-tile { padding: 12px; }
+  .aw-tile-value { font-size: 19px; line-height: 26px; }
+}
+.aw-big, .aw-state { white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .aw-orb, .aw-rise, .aw-enter, .aw-bar, .aw-shimmer { animation: none; }
+  .aw-spark-line { animation: none; stroke-dashoffset: 0; }
+}
+
+/* ---------- Scan challan (gate entry) ---------- */
+.scan-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 18px; margin-bottom: 20px; border-radius: 16px;
+  background: linear-gradient(120deg, var(--primary-alpha-10), transparent 70%), var(--bg-white-0);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-base) 28%, var(--stroke-soft-200));
+}
+.scan-banner.is-ready { background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+.scan-banner-icon {
+  display: grid; width: 44px; height: 44px; flex-shrink: 0; place-items: center; border-radius: 12px; color: #fff;
+  background: linear-gradient(135deg, var(--primary-base), color-mix(in srgb, var(--primary-base) 60%, #0d1745));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--primary-base) 30%, transparent);
+}
+.scan-thumb {
+  display: grid; width: 56px; height: 56px; flex-shrink: 0; place-items: center; overflow: hidden; border-radius: 10px;
+  background: var(--bg-weak-50); box-shadow: inset 0 0 0 1px var(--stroke-soft-200);
+}
+.scan-thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+.scan-steps { display: flex; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.scan-step { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; }
+.scan-step::before { content: ''; height: 3px; border-radius: 3px; background: var(--stroke-soft-200); }
+.scan-step.is-active::before, .scan-step.is-done::before { background: var(--primary-base); }
+.scan-step-label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-soft-400); }
+.scan-step.is-active .scan-step-label { color: var(--text-strong-950); }
+.scan-step.is-done .scan-step-label { color: var(--primary-base); }
+
+.scan-source {
+  display: flex; align-items: center; gap: 14px; min-height: 84px; padding: 16px; border-radius: 14px; text-align: left;
+  background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); transition: box-shadow .15s, transform .15s;
+}
+.scan-source:hover { box-shadow: inset 0 0 0 1px var(--primary-base); }
+.scan-source:active { transform: scale(0.99); }
+.scan-source:focus-visible { outline: 2px solid var(--primary-base); outline-offset: 2px; }
+.scan-source-icon {
+  display: grid; width: 48px; height: 48px; flex-shrink: 0; place-items: center; border-radius: 12px;
+  color: var(--primary-base); background: var(--primary-alpha-10);
+}
+.scan-source.is-primary .scan-source-icon { color: #fff; background: var(--primary-base); }
+
+.scan-tips { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--bg-weak-50); }
+.scan-error { margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; color: var(--error-base); background: color-mix(in srgb, var(--error-base) 8%, transparent); }
+
+.scan-preview {
+  display: grid; place-items: center; overflow: hidden; max-height: 46vh; border-radius: 14px;
+  background: repeating-conic-gradient(var(--bg-weak-50) 0 25%, var(--bg-white-0) 0 50%) 0 0 / 16px 16px;
+  box-shadow: inset 0 0 0 1px var(--stroke-soft-200);
+}
+.scan-preview img { display: block; max-width: 100%; max-height: 46vh; object-fit: contain; }
+.scan-file-icon { display: grid; width: 36px; height: 36px; flex-shrink: 0; place-items: center; border-radius: 10px; color: var(--text-sub-600); background: var(--bg-weak-50); }
+
+.scan-soon { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+.scan-badge { padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 18px; font-weight: 500; color: var(--primary-base); background: var(--primary-alpha-10); }
+.scan-chip { padding: 3px 10px; border-radius: 999px; font-size: 12px; line-height: 18px; color: var(--text-sub-600); background: var(--bg-weak-50); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+
+/* ---------- Phone feel: motion, feedback, loading (Dec 2026). Phone widths only; still for "reduce motion". ---------- */
+@media (max-width: 767px) {
+  /* Moving to another screen: it slides in (from the right going forward, from the left going back). */
+  .screen-in-fwd { animation: screen-in-fwd 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .screen-in-back { animation: screen-in-back 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+  /* The slide-in menu: solid (the page no longer shows through it as a blur), a soft edge, a smoother glide. */
+  html:root:root .app-sidebar.app-drawer { background: var(--bg-white-0); -webkit-backdrop-filter: none; backdrop-filter: none; transition-duration: 300ms; transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  .app-drawer.translate-x-0 { box-shadow: 12px 0 40px rgba(14, 18, 27, 0.16); }
+  .menu-shade { animation: ph-fade 240ms ease-out; }
+
+  /* Bottom bar: the open tab gets a pill behind its icon that grows in; a tap squeezes the icon a little. */
+  .bottom-tab { gap: 4px; }
+  .bottom-tab:active { background: none; }
+  .bottom-ico { position: relative; display: grid; width: 56px; height: 30px; place-items: center; border-radius: 999px; transition: transform 160ms ease; }
+  .bottom-ico::before {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--primary-alpha-10);
+    opacity: 0; transform: scaleX(0.4); transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  }
+  .bottom-ico > svg { position: relative; }
+  .bottom-tab.is-active .bottom-ico::before { opacity: 1; transform: none; }
+  .bottom-tab.is-active > span:not(.bottom-ico) { font-weight: 600; }
+  .bottom-tab:active .bottom-ico { transform: scale(0.9); }
+
+  /* Buttons give under the finger. */
+  .btn-press { transition-property: color, background-color, border-color, box-shadow, transform; transition-duration: 150ms; }
+  .btn-press:active:not(:disabled) { transform: scale(0.97); }
+
+  /* List cards rise in one after another when a list appears. */
+  .list-card { animation: card-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  li:nth-child(2) > .list-card { animation-delay: 35ms; }
+  li:nth-child(3) > .list-card { animation-delay: 70ms; }
+  li:nth-child(4) > .list-card { animation-delay: 105ms; }
+  li:nth-child(5) > .list-card { animation-delay: 140ms; }
+  li:nth-child(6) > .list-card { animation-delay: 175ms; }
+  li:nth-child(n+7) > .list-card { animation-delay: 210ms; }
+
+  /* Messages ("Saved", warnings) drop in instead of appearing. */
+  .notice-in { animation: notice-in 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+  /* Loading: grey cards with a moving sheen, shaped like the list on its way. */
+  .skeleton-list { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+  .skeleton-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: var(--bg-white-0); box-shadow: inset 0 0 0 1px var(--stroke-soft-200); }
+  .skeleton-line {
+    display: block; height: 12px; border-radius: 6px;
+    background: linear-gradient(90deg, var(--bg-weak-50) 25%, var(--stroke-soft-200) 50%, var(--bg-weak-50) 75%);
+    background-size: 200% 100%; animation: skeleton-sheen 1.3s linear infinite;
+  }
+  .skeleton-line:first-child { height: 14px; }
+}
+@keyframes screen-in-fwd { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+@keyframes screen-in-back { from { opacity: 0; transform: translateX(-28px); } to { opacity: 1; transform: none; } }
+@keyframes card-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes notice-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@keyframes skeleton-sheen { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .screen-in-fwd, .screen-in-back, .menu-shade, .list-card, .notice-in, .skeleton-line { animation: none !important; }
+  .bottom-ico, .bottom-ico::before, .btn-press, html:root:root .app-sidebar.app-drawer { transition: none !important; }
+  .btn-press:active:not(:disabled), .bottom-tab:active .bottom-ico { transform: none; }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark mode: the ERP's dark background. -->
+    <color name="splash_background">#0E121B</color>
+</resources>

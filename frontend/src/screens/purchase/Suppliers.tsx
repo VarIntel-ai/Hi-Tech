@@ -9,13 +9,16 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, downloadFile, openFile, qs, type Page } from '../../api/client'
 import type { NamedRow, Party, TdsSection } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardList, ListCard, useLoadMore } from '../../components/CardList'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { useStates } from '../../components/MasterScreen'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, ErrorBanner, Facts, Field, fieldError, FormGrid, IconButton, Loading, Modal,
-  Notice, PageHeader, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr,
+  Notice, PageHeader, Select, StatusBadge, Table, Td, TextArea, TextInput, Th, Tr, useDebounced,
 } from '../../components/ui'
 import { dateTime } from '../../format'
+import { PhoneFilters } from './common'
 import { UnitTag } from '../../components/UnitTag'
 
 const ORG_TYPES = [
@@ -90,6 +93,10 @@ const SUPPLIER_COLUMNS: GridColumn<Party>[] = [
 ]
 
 export function SupplierList() {
+  return useIsPhone() ? <SupplierListPhone /> : <SupplierListGrid />
+}
+
+function SupplierListGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
   const lists = useLists()
@@ -123,6 +130,35 @@ export function SupplierList() {
         summary={groupName ? <>Group <b className="font-medium text-text-strong-950">{groupName}</b></> : 'All groups'}
         empty="No suppliers found."
         toolbar={<Select aria-label="Group" className="w-80" value={f.draft.group} placeholder="All groups" options={lists.groups} onChange={(v) => f.apply({ group: String(v ?? '') })} />} />
+    </div>
+  )
+}
+
+/** On a phone: the list as cards that load 30 at a time. */
+function SupplierListPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const lists = useLists()
+  const [search, setSearch] = useState('')
+  const [approval, setApproval] = useState('')
+  const [group, setGroup] = useState('')
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<Party>('/masters/parties/', { supplier: 'true', search: debounced, approval_status: approval, supplier_group: group }, true)
+  return (
+    <div>
+      <PageHeader title="Suppliers" code="S1014S" icon={RiBuilding2Line} description="Vendor master: registration form PUR-F-01, bank details, documents and approval.">
+        {can('masters.add_party') && <ButtonLink tone="primary" icon={RiAddLine} to="/purchase/suppliers/new">New supplier</ButtonLink>}
+      </PageHeader>
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Code, name, GSTIN, city"
+        status={approval} onStatus={setApproval} statuses={APPROVAL} statusPlaceholder="Any approval">
+        <Select aria-label="Group" className="w-full" value={group} placeholder="All groups" options={lists.groups} onChange={setGroup} />
+      </PhoneFilters>
+      <CardList list={cards} noun="suppliers" getKey={(r) => r.id} empty="No suppliers found." onOpen={(r) => navigate(`/purchase/suppliers/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.name} subtitle={[r.code, r.supplier_group_name].filter(Boolean).join(' · ')}
+            meta={[r.gstin || r.registration_display, r.city, r.credit_days ? `${r.credit_days} days credit` : 'advance'].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={BADGE[r.approval_status ?? 'A']} label={r.approval_status_display} />} />
+        )} />
     </div>
   )
 }
@@ -241,7 +277,7 @@ export function SupplierEditor() {
             <Field label="GST registration date" error={f('gst_registered_on')}><TextInput type="date" value={form.gst_registered_on ?? ''} onChange={(v) => set({ gst_registered_on: v || null })} /></Field>
             <Field label="MSME"><Select value={form.msme ?? ''} placeholder="Not MSME" options={MSME} onChange={(v) => set({ msme: v as Party['msme'] })} /></Field>
             {form.msme && <Field label="Udyam registration no." error={f('udyam_no')} hint="MSME bills must be paid within 45 days"><TextInput value={form.udyam_no} maxLength={19} onChange={(v) => set({ udyam_no: v.toUpperCase() })} /></Field>}
-            <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days} onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
+            <Field label="Payment credit (days)" hint="0 = advance" error={f('credit_days')}><TextInput type="number" align="right" value={form.credit_days || ''} placeholder="0" onChange={(v) => set({ credit_days: Number(v) || 0 })} /></Field>
             <Field label="Quality certification" wide hint="E.g. ISO 9001:2015, IATF 16949"><TextInput value={form.quality_certification} maxLength={200} onChange={(v) => set({ quality_certification: v })} /></Field>
             <Field label="Website"><TextInput value={form.website} maxLength={100} onChange={(v) => set({ website: v })} /></Field>
             <div className="flex items-end pb-1.5"><Checkbox label="Active" checked={Boolean(form.is_active)} onChange={(v) => set({ is_active: v })} /></div>

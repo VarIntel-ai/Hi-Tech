@@ -329,6 +329,8 @@ class Item(CompanyModel):
                                    help_text="Rack in that store, by default")
     # The department that owns the item (legacy NITEM.D_CODE).
     department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.SET_NULL, related_name="items")
+    plating_type = models.CharField(max_length=60, blank=True, help_text="Finish printed on the PDI sheet, e.g. Zinc alkaline")
+    colour = models.CharField(max_length=40, blank=True, help_text="Colour of the finish on the PDI sheet, e.g. Yellow passivation")
     is_active = models.BooleanField(default=True)
     # Item authorisation (legacy S1061 Item Authorization): a new item can wait for approval; the home screen lists
     # the ones waiting. Existing items are approved.

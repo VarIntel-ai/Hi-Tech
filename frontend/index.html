@@ -6,7 +6,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#2547D0" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ERP</title>
     <script>
       // Apply the saved theme before first paint to avoid a flash.
@@ -18,6 +18,28 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Android app only: its screens run in the phone's built-in web viewer ("Android System WebView").
+      // A viewer older than version 111 cannot show them properly, so ask the person to update it
+      // instead of showing a broken screen. Plain old JavaScript on purpose: it must run on an old viewer.
+      // Browsers (the website) are never affected: they have no window.Capacitor.
+      try {
+        var cap = window.Capacitor
+        var m = navigator.userAgent.match(/Chrome\/(\d+)/)
+        if (cap && cap.isNativePlatform && cap.isNativePlatform() && m && parseInt(m[1], 10) < 111) {
+          var root = document.getElementById('root')
+          root.setAttribute('data-blocked', 'old-webview')
+          root.innerHTML =
+            '<div style="font-family:sans-serif;max-width:420px;margin:0 auto;padding:72px 24px;text-align:center;color:#0E121B">' +
+            '<h1 style="font-size:22px;margin:0 0 12px">Please update your phone</h1>' +
+            '<p style="font-size:16px;line-height:1.5;color:#525866;margin:0 0 24px">This app needs a newer version of ' +
+            '<b>Android System WebView</b>. Open the Play Store, search for it, tap Update, then open this app again.</p>' +
+            '<a href="https://play.google.com/store/apps/details?id=com.google.android.webview" ' +
+            'style="display:inline-block;background:#2547D0;color:#fff;text-decoration:none;padding:14px 22px;border-radius:10px;font-size:16px">Open Play Store</a>' +
+            '</div>'
+        }
+      } catch (e) {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

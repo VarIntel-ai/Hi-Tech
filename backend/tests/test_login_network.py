@@ -7,7 +7,7 @@ from django.contrib.auth.models import Permission
 from django.core.cache import cache
 from django.core.management import call_command
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
-from rest_framework.authtoken.models import Token
+from apps.core.models import SessionToken as Token  # one sign-in per device (web / app)
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 

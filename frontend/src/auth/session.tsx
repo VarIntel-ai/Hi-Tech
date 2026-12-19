@@ -1,3 +1,4 @@
+import { isNativeApp } from '../platform/server'
 import { useQueryClient } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, setRowUnitHandler, setUnauthorizedHandler, storage } from '../api/client'
@@ -88,7 +89,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       refresh,
       licence: session?.licence ?? null,
       async login(username, password) {
-        const data = await api<Session>('/auth/login/', { method: 'POST', json: { username, password } })
+        // The phone app has its own sign-in, separate from the website's: signing out on one leaves the other signed in.
+        const data = await api<Session>('/auth/login/', { method: 'POST', json: { username, password, device: isNativeApp() ? 'app' : 'web' } })
         storage.token = data.token
         apply(data)
       },

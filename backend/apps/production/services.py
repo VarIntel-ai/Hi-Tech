@@ -106,7 +106,7 @@ def new_bom_revision(bom, *, user=None, request=None):
                              rev_date=timezone.localdate(), cycle_time_sec=latest.cycle_time_sec, output_location=latest.output_location,
                              is_jobwork=latest.is_jobwork, remarks=latest.remarks)
     BomLine.objects.bulk_create(BomLine(bom=new, line_no=l.line_no, component=l.component, qty=l.qty, waste_pct=l.waste_pct,
-                                        is_customer_supplied=l.is_customer_supplied) for l in lines)
+                                        is_customer_supplied=l.is_customer_supplied, issue_location=l.issue_location) for l in lines)
     audit.record("CREATE", new, user=user, request=request, changes={"revision_of": latest.pk})
     return new
 
@@ -378,7 +378,7 @@ def pending_inspection(company):
 
 @transaction.atomic
 def inspect(company, *, line, when, accepted, rejected, hold, reject_reason=None, hold_reason="", form_no="", remarks="",
-            readings=(), user=None, request=None):
+            readings=(), challan_no="", plating_type=None, colour=None, user=None, request=None):
     line = ProductionLine.objects.select_for_update().select_related("entry", "item", "to_location").get(pk=line.pk)
     if line.entry.company_id != company.pk or line.entry.status != ProductionEntry.Status.POSTED or not line.needs_qc:
         raise ValidationError("This production lot is not waiting for inspection.")
@@ -412,7 +412,10 @@ def inspect(company, *, line, when, accepted, rejected, hold, reject_reason=None
     insp = Inspection.objects.create(
         company=company, production_line=line, plan=plan, date=when, form_no=form_no[:30], accepted_qty=accepted, rejected_qty=rejected,
         hold_qty=hold, reject_reason=reject_reason if rejected else None, hold_reason=hold_reason if hold else "", result=result,
-        remarks=remarks[:200], inspected_by=user,
+        remarks=remarks[:200], inspected_by=user, challan_no=(challan_no or "").strip()[:60],
+        # The finish comes from the item unless the inspector changed it for this lot.
+        plating_type=(line.item.plating_type if plating_type is None else plating_type).strip()[:60],
+        colour=(line.item.colour if colour is None else colour).strip()[:40],
     )
     for row in rows:
         row.inspection = insp

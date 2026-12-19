@@ -8,14 +8,17 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page, fromThisUnit } from '../../api/client'
 import type { Item, Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import { Lookup } from '../../components/Lookup'
+import { AddLineButton, Sheet, useLineSheet } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Notice, PageHeader,
-  ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr,
+  ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Th, Tr, useParamState, useDebounced,
 } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
-import { useSeries } from '../purchase/common'
+import { PhoneFilters, useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Requirement, Shift, WorkOrder, WorkOrderLine } from './types'
 import { UnitTag } from '../../components/UnitTag'
@@ -41,6 +44,10 @@ const WO_COLUMNS: GridColumn<WorkOrder>[] = [
 ]
 
 export function WorkOrderList() {
+  return useIsPhone() ? <WorkOrderListPhone /> : <WorkOrderListGrid />
+}
+
+function WorkOrderListGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
   // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
@@ -73,6 +80,37 @@ export function WorkOrderList() {
   )
 }
 
+/** On a phone: the list as cards that load 30 at a time. */
+function WorkOrderListPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useParamState('status')
+  // Opened from the dashboard with a status ("drafts", "waiting"): every such document is listed, whatever its date.
+  const [from, setFrom] = useState(status ? '' : firstOfMonth())
+  const [to, setTo] = useState(status ? '' : today())
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<WorkOrder>('/production/work-orders/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
+  return (
+    <div>
+      <PageHeader title="Work orders" code="S4001" icon={RiHammerLine}
+        description="The production plan: which parts to run at which process, how many, on which machine. Approve it before production is entered against it.">
+        {can('production.add_workorder') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/work-orders/new">New work order</ButtonLink>}
+      </PageHeader>
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, lot, customer, item"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="work orders" getKey={(r) => r.id} empty="No work orders in this period." onOpen={(r) => navigate(`/production/work-orders/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number}
+            right={`${qty(r.lines.reduce((s, l) => s + Number(l.produced_qty ?? 0), 0))} / ${qty(r.plan_total)}`}
+            subtitle={r.lines.map((l) => l.item_code).join(', ')}
+            meta={[date(r.date), r.location_code, r.party_name, r.lot_no && `lot ${r.lot_no}`].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
+    </div>
+  )
+}
+
 type Form = Omit<Partial<WorkOrder>, 'lines'> & { lines: WorkOrderLine[] }
 const blankLine = (): WorkOrderLine => ({ item: null, plan_qty: '', machine: null, remarks: '' })
 
@@ -91,6 +129,7 @@ export function WorkOrderEditor() {
   const locs = useLocations()
   const machines = useProdList<Machine>('/production/machines/')
   const shifts = useProdList<Shift>('/production/shifts/')
+  const isPhone = useIsPhone()
   useEffect(() => { if (wo.data) setForm({ ...wo.data }) }, [wo.data])
   const seriesList = useDocSeries(series.data, form.date, form.series, isNew, (id) => setForm((f) => ({ ...f, series: id })))
   const status = wo.data?.status ?? 'D'
@@ -113,7 +152,10 @@ export function WorkOrderEditor() {
     onSuccess: (w) => done(w, `Saved as ${w.number}. It needs approval before production.`),
   })
   const act = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'approve' | 'unapprove' | 'close'; body?: unknown }) => api<WorkOrder>(`/production/work-orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'approve' | 'unapprove' | 'close'; body?: unknown }) => {
+      if (verb === 'approve' && editable) await save.mutateAsync() // approve what is on screen, not the last save
+      return api<WorkOrder>(`/production/work-orders/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (w, { verb }) => done(w, verb === 'approve' ? 'Approved. Production can now be entered against it.' : verb === 'close' ? 'Closed; the balance will not be produced.' : 'Sent back for changes.'),
   })
   const remove = useMutation({
@@ -160,8 +202,13 @@ export function WorkOrderEditor() {
             <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} /></Field>
           </FormGrid>
         </Card>
-        <Card title="Items to make" bodyClassName="p-3" actions={editable ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add item</Button> : undefined}>
+        <Card title="Items to make" bodyClassName="p-3" actions={editable && !isPhone ? <Button size="xsmall" tone="soft" icon={RiAddLine} onClick={() => set({ lines: [...form.lines, blankLine()] })}>Add item</Button> : undefined}>
           {(fieldError(err, 'lines') || fieldError(err, 'non_field_errors')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines') ?? fieldError(err, 'non_field_errors')}</p>}
+          {isPhone ? (
+            <WoPhoneLines lines={form.lines} editable={editable} machines={machines.data ?? []} setLine={setLine}
+              removeLine={(i) => setForm((f) => ({ ...f, lines: f.lines.filter((_, j) => j !== i) }))}
+              addLine={() => { setForm((f) => ({ ...f, lines: [...f.lines, blankLine()] })); return form.lines.length }} />
+          ) : (
           <Table dense>
             <thead><tr><Th className="w-8">#</Th><Th className="min-w-[280px]">Item</Th><Th align="right">Plan qty</Th><Th>Machine / line</Th><Th>BOM rev.</Th><Th align="right">Made</Th><Th align="right">Balance</Th><Th>Remarks</Th>{editable && <Th />}</tr></thead>
             <tbody>
@@ -188,9 +235,17 @@ export function WorkOrderEditor() {
               {form.lines.length === 0 && <EmptyRow colSpan={9} icon={RiStackLine}>Add the items to make.</EmptyRow>}
             </tbody>
           </Table>
+          )}
         </Card>
         {!isNew && (
           <Card title="Material needed" icon={RiFileList3Line} description="From the BOM for the planned quantity, and what posted production has used." bodyClassName="p-3">
+            {isPhone ? (
+              <Cards items={req.data ?? []} getKey={(r) => r.item} empty="The BOM has no materials."
+                render={(r) => (
+                  <ListCard title={r.item_code} subtitle={`${r.item_name}${r.customer_supplied ? " · customer's" : ''}`}
+                    right={`${qty(r.required)} ${r.uom}`} meta={`Used so far ${qty(r.consumed)}`} />
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>Material</Th><Th>Customer's</Th><Th align="right">Needed</Th><Th align="right">Used so far</Th><Th>Unit</Th></tr></thead>
               <tbody>
@@ -206,10 +261,69 @@ export function WorkOrderEditor() {
                 {req.data && req.data.length === 0 && <EmptyRow colSpan={5}>The BOM has no materials.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </Card>
         )}
       </div>
       {closing && <ReasonDialog title="Close the balance of this work order?" busy={act.isPending} onClose={() => setClosing(false)} onSubmit={(reason) => act.mutate({ verb: 'close', body: { reason } })} />}
+    </div>
+  )
+}
+
+/** Work order items on a phone: a card per item with made / planned; a tap opens the item, quantity and machine in a sheet. */
+function WoPhoneLines({ lines, editable, machines, setLine, removeLine, addLine }: {
+  lines: WorkOrderLine[]; editable: boolean; machines: Machine[]
+  setLine: (i: number, patch: Partial<WorkOrderLine>) => void; removeLine: (i: number) => void; addLine: () => number
+}) {
+  const { open, setOpen, close } = useLineSheet((i) => !lines[i]?.item, removeLine)
+  const at = open?.i ?? -1
+  const l = at >= 0 ? lines[at] : undefined
+  return (
+    <div>
+      <Cards items={lines.map((x, i) => ({ x, i }))} getKey={({ x, i }) => x.id ?? `n${i}`} empty="Add the items to make."
+        onOpen={editable ? ({ i }) => setOpen({ i, isNew: false }) : undefined}
+        render={({ x }) => {
+          const made = Number(x.produced_qty ?? 0)
+          return (
+            <span className="flex min-w-0 flex-col gap-0.5 text-left">
+              <span className="truncate text-label-md text-text-strong-950">{x.item ? (x.item_code || 'Item picked') : <span className="text-text-sub-600">Pick an item</span>}</span>
+              <span className="truncate text-paragraph-sm text-text-sub-600">{x.item ? x.item_name : 'Tap to choose the item'}</span>
+              {x.item && (
+                <CardFigures items={[
+                  ['Plan', `${qty(x.plan_qty || 0)} ${x.uom ?? ''}`],
+                  ['Made', x.id ? qty(made) : '–'],
+                  ['Balance', x.id ? qty(Math.max(0, Number(x.plan_qty) - made)) : '–'],
+                ]} />
+              )}
+              {(x.machine_code || x.remarks) && <span className="text-paragraph-xs text-text-sub-600">{[x.machine_code, x.remarks].filter(Boolean).join(' · ')}</span>}
+            </span>
+          )
+        }} />
+      {editable && <AddLineButton label="Add item" onClick={() => setOpen({ i: addLine(), isNew: true })} />}
+      <Sheet open={Boolean(l)} onClose={close} icon={RiHammerLine} title={l ? (open?.isNew ? 'New item' : `Item ${at + 1}`) : ''}
+        footer={l && (
+          <>
+            {!Number(l.produced_qty ?? 0) && <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { removeLine(at); setOpen(null) }}>Remove</Button>}
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {l && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item">
+              <Lookup<Item> endpoint="/masters/items/" size="medium" value={l.item} display={(it) => `${it.code} - ${it.name}`} aria-label="Item"
+                onChange={(v, rec) => setLine(at, { item: v, item_code: rec?.code, item_name: rec?.name, uom: rec?.uom_code })} />
+            </Field>
+            <Field label={l.uom ? `Plan quantity (${l.uom})` : 'Plan quantity'}>
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.plan_qty} onChange={(v) => setLine(at, { plan_qty: v })} />
+            </Field>
+            <Field label="Machine / line">
+              <Select value={l.machine ?? ''} placeholder="—" options={machines.map((m) => ({ value: m.id, label: `${m.code} - ${m.name}` }))}
+                onChange={(v) => setLine(at, { machine: v ? Number(v) : null, machine_code: machines.find((m) => m.id === Number(v))?.code })} />
+            </Field>
+            <Field label="Remarks"><TextInput size="medium" value={l.remarks} onChange={(v) => setLine(at, { remarks: v })} /></Field>
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

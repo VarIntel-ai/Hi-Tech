@@ -47,7 +47,7 @@ def plan(src_alias, org_id, superusers=True):
     home it is are copied along (so they can still sign in there) but never removed (see remove)."""
     User = get_user_model()
     from .models import OrgRole, UserSecurity
-    from rest_framework.authtoken.models import Token
+    from .models import SessionToken as Token  # sign-ins (one per device) move with their people
 
     with connections[src_alias].cursor() as c:
         c.execute(f"SELECT user_id FROM {_q(UserSecurity._meta.db_table)} s JOIN {_q(User._meta.db_table)} u "
@@ -136,7 +136,7 @@ def copy(org_id, src_alias, dst_alias, log=print, fingerprint=None):
     """Copy every row of the organisation from src to dst in one transaction; return {table: rows}. With a dict as
     `fingerprint`, fill it with the fingerprint of the rows remove() would later delete from src, from the same
     snapshot the copy read."""
-    from rest_framework.authtoken.models import Token
+    from .models import SessionToken as Token  # sign-ins (one per device) move with their people
 
     steps, users = plan(src_alias, org_id)
     tr = _translations(src_alias, dst_alias)

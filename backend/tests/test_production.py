@@ -83,6 +83,9 @@ class ProductionFlowTests(TestCase):
         self.assertEqual(rev["rev_no"], 1)
         self.assertEqual(rev["status"], "D")
         self.assertEqual(len(rev["lines"]), 2)
+        # each material keeps the store it is taken from
+        self.assertEqual([l["issue_location"] for l in rev["lines"]],
+                         [l.issue_location_id for l in self.bom.lines.order_by("line_no")])
         # second draft revision not allowed while one is open
         self.assertEqual(self.client.post(f"/api/production/boms/{self.bom.pk}/new-revision/").status_code, 400)
         self._ok(self.client.patch(f"/api/production/boms/{rev['id']}/", {"cycle_time_sec": "25"}, format="json"))
@@ -139,7 +142,10 @@ class ProductionFlowTests(TestCase):
         pending = self._ok(self.client.get(f"/api/production/entries/pending-lines/?location={self.loc['ANO'].pk}"))
         self.assertEqual(D(next(p for p in pending if p["work_order"] == wo["id"])["balance_qty"]), D("200"))
 
+        self.part.plating_type, self.part.colour = "Anodizing", "Black"
+        self.part.save(update_fields=["plating_type", "colour"])
         sheet = self._ok(self.client.get(f"/api/production/inspections/check-sheet/?production_line={line['id']}"))
+        self.assertEqual((sheet["plating_type"], sheet["colour"]), ("Anodizing", "Black"))
         params = sheet["plan"]["parameters"]
         thick = next(p for p in params if p["parameter"] == "Anodizing thickness")
         visual = next(p for p in params if p["parameter"] == "Appearance")
@@ -153,6 +159,13 @@ class ProductionFlowTests(TestCase):
             "readings": [{"parameter": thick["id"], "values": ["11.2", "12", "9.5"]}, {"parameter": visual["id"], "is_ok": True}],
         }, format="json"), 201)
         self.assertEqual(insp["result"], "HL")
+        # PDI sheet: the finish comes from the item; the challan no. can be filled later; the sheet downloads as a PDF
+        self.assertEqual((insp["plating_type"], insp["colour"], insp["challan_no"]), ("Anodizing", "Black", ""))
+        upd = self._ok(self.client.post(f"/api/production/inspections/{insp['id']}/sheet-details/", {"challan_no": "DC/77"}, format="json"))
+        self.assertEqual((upd["challan_no"], upd["plating_type"]), ("DC/77", "Anodizing"))
+        pdf = self.client.get(f"/api/production/inspections/{insp['id']}/pdf/")
+        self.assertEqual((pdf.status_code, pdf["Content-Type"]), (200, "application/pdf"))
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
         readings = {r["name"]: r["is_ok"] for r in insp["readings"]}
         self.assertFalse(readings["Anodizing thickness"])  # 9.5 below the lower limit
         self.assertEqual(self.stock(self.part, "FGS"), D("270"))

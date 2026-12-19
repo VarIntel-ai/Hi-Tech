@@ -6,7 +6,8 @@ import {
   RiAttachment2, RiCheckLine, RiDeleteBinLine, RiFilePdf2Line, RiImageLine, RiInboxArchiveLine, RiUploadCloud2Line, RiZoomInLine,
 } from '@remixicon/react'
 import { useEffect, useRef, useState } from 'react'
-import { api, ApiError, openFile, storage } from '../../api/client'
+import { api, ApiError, authHeaders, openFile } from '../../api/client'
+import { apiUrl } from '../../platform/server'
 import { Button, cn, ErrorBanner, Loading, Modal, Notice } from '../../components/ui'
 
 export interface GateCopy {
@@ -39,10 +40,8 @@ function Thumb({ copy }: { copy: GateCopy }) {
     if (!copy.is_image) return
     let url = ''
     let live = true
-    const headers = new Headers()
-    if (storage.token) headers.set('Authorization', `Token ${storage.token}`)
-    if (storage.company) headers.set('X-Company', String(storage.company))
-    void fetch(`/api${copy.url}`, { headers }).then(async (r) => {
+    // apiUrl: inside the Android app the server is not this page's own address.
+    void fetch(apiUrl(copy.url), { headers: authHeaders(undefined, copy.url) }).then(async (r) => {
       if (!r.ok || !live) return
       url = URL.createObjectURL(await r.blob())
       setSrc(url)
@@ -146,10 +145,7 @@ export function CopiesDialog({ entry, entryNumber, canEdit, onClose, pending, on
       const data = new FormData()
       files.forEach((f) => data.append('files', f))
       if (entry) data.append('entry', String(entry))
-      const res = await fetch('/api/gate/copies/', {
-        method: 'POST', body: data,
-        headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
-      })
+      const res = await fetch(apiUrl('/gate/copies/'), { method: 'POST', body: data, headers: authHeaders(undefined, '/gate/copies/', 'POST') })
       if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))
       return (await res.json()) as UploadResult
     },

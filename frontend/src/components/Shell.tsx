@@ -1,13 +1,15 @@
 import {
   RiApps2Line, RiBuilding2Line, RiSubtractLine, RiLockPasswordLine, RiUserSettingsLine,
   RiArrowRightSLine, RiCheckLine, RiCloseLine, RiComputerLine, RiExpandUpDownLine, RiHome5Line, RiLogoutBoxRLine,
-  RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line,
+  RiMenuLine, RiMenuFoldLine, RiMenuUnfoldLine, RiMoonLine, RiSunLine, RiContrastDrop2Line, RiSearchLine, RiUser3Line,
 } from '@remixicon/react'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import * as Dropdown from '../alignui/dropdown'
 import { useSession } from '../auth/session'
 import { findMenuItem, MODULES, type MenuItem } from '../menu'
+import { BACK_EVENT } from '../platform/NativeBridge'
+import { isNativeApp, serverUrl } from '../platform/server'
 import { useTheme, type ThemeMode } from '../theme'
 import { FactoryBackdrop } from '../screens/auth/Backdrop'
 import { ChangePasswordForm } from '../screens/auth/Login'
@@ -38,7 +40,7 @@ function GroupMark() {
   return (
     <NavLink to="/" title="Home" className="flex min-w-0 items-center gap-2.5 rounded-xl p-1 no-underline hover:no-underline">
       {branding?.logo && broken !== branding.logo
-        ? <img src={branding.logo} alt="" onError={() => setBroken(branding.logo)} className="size-9 shrink-0 rounded-[10px] bg-bg-white-0 object-contain ring-1 ring-inset ring-stroke-soft-200" />
+        ? <img src={branding.logo.startsWith("/") ? serverUrl() + branding.logo : branding.logo} alt="" onError={() => setBroken(branding.logo)} className="size-9 shrink-0 rounded-[10px] bg-bg-white-0 object-contain ring-1 ring-inset ring-stroke-soft-200" />
         : <div className="side-logo">{initials(name)}</div>}
       <span className="hidden truncate text-label-md text-text-strong-950 sm:block">{name}</span>
     </NavLink>
@@ -71,6 +73,14 @@ export function Shell() {
   // Close the phone menu after navigating.
   useEffect(() => { setMenuOpen(false) }, [location.pathname])
 
+  // The phone's back gesture closes the slide-in menu first (platform/NativeBridge.tsx).
+  useEffect(() => {
+    if (!menuOpen) return
+    const onBack = (e: Event) => { e.preventDefault(); setMenuOpen(false) }
+    window.addEventListener(BACK_EVENT, onBack)
+    return () => window.removeEventListener(BACK_EVENT, onBack)
+  }, [menuOpen])
+
   // The module the menu shows. It follows the open screen when the address changes, and the person's own pick
   // (a module button, or a module icon while the menu is hidden) otherwise. Kept here so hiding and showing the
   // menu does not lose it.
@@ -85,7 +95,7 @@ export function Shell() {
     <div className="shell-themed app-frame min-h-screen">
       <header className="app-chrome app-header no-print fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 px-3 lg:gap-3">
         <button type="button" onClick={() => setMenuOpen(true)} aria-label="Open menu"
-          className="chrome-btn flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 hover:bg-bg-weak-50 lg:hidden">
+          className="chrome-btn flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 hover:bg-bg-weak-50 max-md:hidden lg:hidden">
           <RiMenuLine className="size-5" />
         </button>
         <div className={cn('flex min-w-0 shrink-0 items-center gap-1 lg:transition-[width] lg:duration-200', collapsed ? 'lg:w-auto' : 'lg:w-[248px]')}>
@@ -100,20 +110,20 @@ export function Shell() {
         <CompanySwitcher />
         <button type="button" onClick={toggleGlass} aria-pressed={glass}
           title={glass ? 'Solid look' : 'See-through look'} aria-label={glass ? 'Make the header and menu solid' : 'Make the header and menu see-through'}
-          className={cn('glass-btn', glass && 'is-on')}>
+          className={cn('glass-btn max-md:hidden', glass && 'is-on')}>
           <RiContrastDrop2Line className="size-[18px]" />
         </button>
-        <NavLink to="/apps" title="All apps" aria-label="All apps"
+        <NavLink to="/apps" title="All apps" aria-label="All apps" hidden={isNativeApp()}
           className="chrome-btn flex size-9 shrink-0 items-center justify-center rounded-lg text-text-sub-600 transition hover:bg-bg-weak-50 hover:text-text-strong-950">
           <RiApps2Line className="size-5" />
         </NavLink>
       </header>
 
-      {menuOpen && <div className="fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+      {menuOpen && <div className="menu-shade fixed inset-0 z-40 bg-overlay lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
 
       <aside
         className={cn(
-          'app-chrome app-sidebar no-print fixed bottom-0 left-0 z-50 flex flex-col transition-[transform,width] duration-200',
+          'app-chrome app-sidebar app-drawer no-print fixed bottom-0 left-0 z-50 flex flex-col transition-[transform,width] duration-200',
           'top-0 w-[272px] lg:top-14 lg:z-30 lg:translate-x-0',
           collapsed ? 'lg:w-[60px]' : 'lg:w-[260px]',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
@@ -122,15 +132,15 @@ export function Shell() {
       >
         <div className="flex items-center justify-between p-3 lg:hidden">
           <GroupMark />
-          <button type="button" className="flex size-8 items-center justify-center rounded-lg text-text-sub-600" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+          <button type="button" className="flex size-10 items-center justify-center rounded-lg text-text-sub-600" onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <RiCloseLine className="size-5" />
           </button>
         </div>
         {collapsed
           ? <><div className="hidden min-h-0 flex-1 lg:flex"><Rail onPick={(m) => { setPicked(m); setCollapsed(false) }} /></div><div className="flex min-h-0 flex-1 flex-col lg:hidden"><Navigation picked={picked} onPick={setPicked} /></div></>
           : <Navigation picked={picked} onPick={setPicked} />}
-        {/* who is signed in: at the foot of the menu, under a line */}
-        <div className={cn('shrink-0 border-t border-stroke-soft-200 p-2', collapsed && 'lg:flex lg:justify-center lg:px-0')}>
+        {/* who is signed in: at the foot of the menu, under a line (on phones it is "Account" in the bottom bar instead) */}
+        <div className={cn('shrink-0 border-t border-stroke-soft-200 p-2 max-md:hidden', collapsed && 'lg:flex lg:justify-center lg:px-0')}>
           <UserMenu compact={collapsed} />
         </div>
       </aside>
@@ -139,12 +149,14 @@ export function Shell() {
       <div className={cn('app-chrome app-work-gap pt-14 transition-[padding] duration-200', collapsed ? 'lg:pl-[60px]' : 'lg:pl-[260px]')}>
         <div className="shell-work relative mx-2 mb-2 lg:ml-0">
           <div aria-hidden className="shell-home-bg no-print"><FactoryBackdrop spread /></div>
-          <main className="relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <main className="app-main relative z-[1] mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
             <LicenceBanner />
             {company ? <ScreenOutlet key={`${company.id}:${units.map((u) => u.id).join(',')}`} /> : <NoCompany />}
           </main>
         </div>
       </div>
+
+      <BottomBar menuOpen={menuOpen} onMenu={() => setMenuOpen((o) => !o)} onSearch={() => setMenuOpen(false)} />
     </div>
   )
 }
@@ -380,14 +392,14 @@ function Tick({ on, partly }: { on: boolean; partly?: boolean }) {
   )
 }
 
-function UserMenu({ compact = false }: { compact?: boolean }) {
+function UserMenu({ compact = false, phone = false }: { compact?: boolean; phone?: boolean }) {
   const { user, logout, can } = useSession()
   const { mode, setMode } = useTheme()
   const navigate = useNavigate()
   const themes: { value: ThemeMode; label: string; icon: MenuItem['icon'] }[] = [
     { value: 'light', label: 'Light', icon: RiSunLine },
     { value: 'dark', label: 'Dark', icon: RiMoonLine },
-    { value: 'system', label: "Auto (this computer's setting)", icon: RiComputerLine },
+    { value: 'system', label: "Auto (this device's setting)", icon: RiComputerLine },
   ]
   const [changing, setChanging] = useState(false)
   const [changed, setChanged] = useState(false)
@@ -402,6 +414,12 @@ function UserMenu({ compact = false }: { compact?: boolean }) {
     )}
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
+        {phone ? (
+          <button type="button" className="bottom-tab" aria-label={`Your profile: ${name}`}>
+            <span className="bottom-ico"><RiUser3Line className="size-[22px]" /></span>
+            <span>Account</span>
+          </button>
+        ) : (
         <button type="button" title={name} aria-label={`Your profile: ${name}`}
           className={cn('chrome-btn flex min-w-0 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-bg-weak-50', compact ? 'lg:w-auto' : 'w-full')}>
           <div className="side-avatar shrink-0">{initials(name || '?')}</div>
@@ -411,8 +429,9 @@ function UserMenu({ compact = false }: { compact?: boolean }) {
           </span>
           <RiExpandUpDownLine className={cn('size-4 shrink-0 text-text-soft-400', compact && 'lg:hidden')} />
         </button>
+        )}
       </Dropdown.Trigger>
-      <Dropdown.Content side="top" align="start" className="glass-pop w-[260px]">
+      <Dropdown.Content side="top" align={phone ? 'end' : 'start'} className="glass-pop w-[260px]">
         <div className="px-2 pb-2 pt-1">
           <div className="truncate text-label-sm text-text-strong-950">{name}</div>
           <div className="truncate text-paragraph-xs text-text-sub-600">{user?.is_superuser ? 'Administrator' : user?.email || user?.username}</div>
@@ -445,6 +464,50 @@ function UserMenu({ compact = false }: { compact?: boolean }) {
       </Dropdown.Content>
     </Dropdown.Root>
     </>
+  )
+}
+
+/**
+ * Phone bottom bar: the four things people reach for most, under the thumb. Hidden from tablet width up, where the
+ * header has the menu button and the search. "Search" puts the cursor in the header's search box.
+ */
+function BottomBar({ menuOpen, onMenu, onSearch }: { menuOpen: boolean; onMenu: () => void; onSearch: () => void }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const onHome = location.pathname === '/'
+  // "Search" is lit while the header's search box has the cursor.
+  const [searching, setSearching] = useState(false)
+  useEffect(() => {
+    const inSearch = (t: EventTarget | null) => t instanceof Element && !!t.closest('.head-search')
+    const onIn = (e: FocusEvent) => setSearching(inSearch(e.target))
+    const onOut = (e: FocusEvent) => { if (!inSearch(e.relatedTarget)) setSearching(false) }
+    document.addEventListener('focusin', onIn)
+    document.addEventListener('focusout', onOut)
+    return () => { document.removeEventListener('focusin', onIn); document.removeEventListener('focusout', onOut) }
+  }, [])
+  const search = () => {
+    onSearch()
+    const box = document.querySelector<HTMLInputElement>('.head-search input')
+    box?.focus()
+    box?.select()
+  }
+  return (
+    <nav className="bottom-bar no-print md:hidden" aria-label="Phone menu">
+      <button type="button" className={cn('bottom-tab', onHome && !menuOpen && !searching && 'is-active')} aria-current={onHome ? 'page' : undefined} onClick={() => navigate('/')}>
+        <span className="bottom-ico"><RiHome5Line className="size-[22px]" /></span>
+        <span>Home</span>
+      </button>
+      <button type="button" className={cn('bottom-tab', menuOpen && 'is-active')} aria-expanded={menuOpen} onClick={onMenu}>
+        <span className="bottom-ico"><RiMenuLine className="size-[22px]" /></span>
+        <span>Menu</span>
+      </button>
+      {/* onMouseDown: keep the focus where it is until the click moves it into the search box */}
+      <button type="button" className={cn('bottom-tab', searching && 'is-active')} onMouseDown={(e) => e.preventDefault()} onClick={search}>
+        <span className="bottom-ico"><RiSearchLine className="size-[22px]" /></span>
+        <span>Search</span>
+      </button>
+      <UserMenu phone />
+    </nav>
   )
 }
 

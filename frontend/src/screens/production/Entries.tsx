@@ -7,12 +7,15 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../../api/client'
 import { useSession } from '../../auth/session'
+import { CardFigures, CardList, Cards, ListCard, useLoadMore } from '../../components/CardList'
+import { Sheet, SheetTotal } from '../../components/Sheet'
+import { useIsPhone } from '../../platform/screen'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../../components/DataGrid'
 import {
   Button, ButtonLink, Card, cn, EmptyRow, ErrorBanner, Field, fieldError, FormGrid, IconButton, InlineField, Loading, Modal, Notice,
-  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr } from '../../components/ui'
+  PageHeader, ReasonDialog, Select, StatusBadge, Table, Td, TextInput, Tf, Th, Tr, useDebounced } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
-import { useSeries } from '../purchase/common'
+import { PhoneFilters, useSeries } from '../purchase/common'
 import { locOptions, useLocations, useProdList } from './Masters'
 import type { Machine, Operator, PendingWoLine, ProductionEntry, ProductionLine, Reason, ReasonQty, Shift } from './types'
 import { UnitTag } from '../../components/UnitTag'
@@ -35,6 +38,10 @@ const ENTRY_COLUMNS: GridColumn<ProductionEntry>[] = [
 ]
 
 export function ProductionList() {
+  return useIsPhone() ? <ProductionListPhone /> : <ProductionListGrid />
+}
+
+function ProductionListGrid() {
   const navigate = useNavigate()
   const { can } = useSession()
   const grid = useGrid(ENTRY_COLUMNS, { status: '', from: firstOfMonth(), to: today() }, '-date')
@@ -64,6 +71,34 @@ export function ProductionList() {
   )
 }
 
+/** On a phone: the list as cards that load 30 at a time. */
+function ProductionListPhone() {
+  const navigate = useNavigate()
+  const { can } = useSession()
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
+  const [from, setFrom] = useState(firstOfMonth())
+  const [to, setTo] = useState(today())
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<ProductionEntry>('/production/entries/', { search: debounced, status, date_from: from, date_to: to, ordering: '-date' }, true)
+  return (
+    <div>
+      <PageHeader title="Production entry" code="S4004" icon={RiToolsLine}
+        description="What was made each shift against work orders: good and rejected quantity, machine, operator and hours. Posting uses up material by the BOM and puts the parts in stock (or in QC hold).">
+        {can('production.add_productionentry') && <ButtonLink tone="primary" icon={RiAddLine} to="/production/entries/new">New entry</ButtonLink>}
+      </PageHeader>
+      <PhoneFilters search={search} onSearch={setSearch} placeholder="Number, item, work order"
+        from={from} to={to} onFrom={setFrom} onTo={setTo} status={status} onStatus={setStatus} statuses={STATUSES} />
+      <CardList list={cards} noun="entries" getKey={(r) => r.id} empty="No production in this period." onOpen={(r) => navigate(`/production/entries/${r.id}`)}
+        render={(r) => (
+          <ListCard title={r.number || 'Draft'} right={`${qty(r.totals.ok_qty)} good`} subtitle={r.lines.map((l) => l.item_code).join(', ')}
+            meta={[date(r.date), r.shift_code, n(r.totals.rej_qty) ? `${qty(r.totals.rej_qty)} rejected` : ''].filter(Boolean).join(' · ')}
+            status={<StatusBadge status={r.status} label={r.status_display} />} />
+        )} />
+    </div>
+  )
+}
+
 type Line = ProductionLine & { key: string }
 type Form = Omit<Partial<ProductionEntry>, 'lines'> & { lines: Line[] }
 let seq = 0
@@ -80,6 +115,10 @@ export function ProductionEditor() {
   const [notice, setNotice] = useState('')
   const [cancelling, setCancelling] = useState(false)
   const [reasonsFor, setReasonsFor] = useState<number | null>(null)
+  // On a phone the reasons open from a line's sheet, which closes to make room; it opens again when they are done.
+  const [backToSheet, setBackToSheet] = useState(false)
+  const isPhone = useIsPhone()
+  const [openLine, setOpenLine] = useState<number | null>(null)
 
   const entry = useQuery({ queryKey: ['/production/entries', id], queryFn: () => api<ProductionEntry>(`/production/entries/${id}/`), enabled: !isNew })
   const series = useSeries('PE')
@@ -129,7 +168,10 @@ export function ProductionEditor() {
     onSuccess: (e) => done(e, 'Saved as a draft. Check the material used below, then post.'),
   })
   const act = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => api<ProductionEntry>(`/production/entries/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => {
+      if (verb === 'post' && editable) await save.mutateAsync() // post what is on screen, not the last save
+      return api<ProductionEntry>(`/production/entries/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (e, { verb }) => done(e, verb === 'post'
       ? `Posted as ${e.number}. ${e.lines.some((l) => l.needs_qc) ? 'Parts that need inspection are in QC hold.' : 'Good parts are in stock.'}`
       : 'Cancelled; material and parts are back where they were.'),
@@ -180,6 +222,21 @@ export function ProductionEditor() {
         {editable && (
           <Card title="Open work orders" icon={RiHammerLine} description="Approved work order lines with quantity still to make." bodyClassName="p-3"
             actions={<Select size="xsmall" className="w-56" aria-label="Process" value={process ?? ''} placeholder="All processes" options={locOptions(locs.data)} onChange={(v) => setProcess(v ? Number(v) : null)} />}>
+            {isPhone ? (
+              <Cards items={available} getKey={(p) => p.wo_line} empty={`No approved work order with a balance${process ? ' at this process' : ''}.`}
+                onOpen={(p) => { add(p); setOpenLine(form.lines.length) }}
+                render={(p) => (
+                  <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-label-md text-text-strong-950">{p.item_code}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-label-sm text-primary-base"><RiAddLine className="size-4" aria-hidden />Add</span>
+                    </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600">{p.item_name}</span>
+                    <CardFigures items={[['To make', qty(p.balance_qty)], ['Planned', qty(p.plan_qty)], ['Process', p.location_code]]} />
+                    <span className="text-paragraph-xs text-text-sub-600">{[p.wo_number, p.party_name, p.lot_no, p.machine_code].filter(Boolean).join(' · ')}</span>
+                  </span>
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>Work order</Th><Th>Date</Th><Th>Customer / lot</Th><Th>Process</Th><Th>Item</Th><Th align="right">Planned</Th><Th align="right">To make</Th><Th>Machine</Th><Th /></tr></thead>
               <tbody>
@@ -197,15 +254,50 @@ export function ProductionEditor() {
                 {!pending.isLoading && available.length === 0 && <EmptyRow colSpan={9} icon={RiHammerLine}>No approved work order with a balance{process ? ' at this process' : ''}.</EmptyRow>}
               </tbody>
             </Table>
+            )}
           </Card>
         )}
 
         <Card title="Production" icon={RiToolsLine} bodyClassName="p-3">
           {(fieldError(err, 'lines') || fieldError(err, 'non_field_errors')) && <p className="mb-3 px-2 text-paragraph-xs text-error-base">{fieldError(err, 'lines') ?? fieldError(err, 'non_field_errors')}</p>}
+          {isPhone ? (
+            <div>
+              <Cards items={form.lines.map((l, i) => ({ l, i }))} getKey={({ l }) => l.key}
+                empty={editable ? 'Tap an open work order line above to add it.' : 'No lines.'}
+                onOpen={({ i }) => setOpenLine(i)}
+                render={({ l }) => {
+                  const rej = l.reasons.filter((r) => r.kind !== 'B').reduce((s, r) => s + n(r.qty), 0)
+                  const mismatch = n(l.rej_qty) > 0 && rej !== n(l.rej_qty)
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{l.item_code}</span>
+                        {!editable && l.qc && (l.qc.inspection ? <StatusBadge status={l.qc.result} label={l.qc.result_display} /> : <span className="text-label-sm text-warning-base">QC waiting</span>)}
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{l.item_name}</span>
+                      <CardFigures items={[
+                        ['Made', qty(l.prod_qty)],
+                        ['Rejected', <span key="v" className={n(l.rej_qty) ? 'text-error-base' : ''}>{qty(l.rej_qty || 0)}</span>],
+                        ['Good', qty(n(l.prod_qty) - n(l.rej_qty))],
+                      ]} />
+                      <span className={mismatch ? 'text-paragraph-xs text-error-base' : 'text-paragraph-xs text-text-sub-600'}>
+                        {mismatch ? 'Rejection reasons don\'t add up · ' : ''}{[l.wo_number, l.operator_name ?? operatorOpts.find((o) => o.value === l.operator)?.label, l.machine_code ?? machineOpts.find((m) => m.value === l.machine)?.label].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
+                  )
+                }} />
+              {form.lines.length > 0 && <SheetTotal label="Good parts in total" value={qty(tot('prod_qty') - tot('rej_qty'))} />}
+              <ProdLineSheet line={openLine != null ? form.lines[openLine] : undefined} editable={editable} balance={openLine != null ? balances.get(form.lines[openLine]?.wo_line)?.balance_qty : undefined}
+                machineOpts={machineOpts} operatorOpts={operatorOpts} locOpts={locOptions(locs.data)}
+                onChange={(patch) => openLine != null && setLine(openLine, patch)} onClose={() => setOpenLine(null)}
+                onReasons={() => { setReasonsFor(openLine); setBackToSheet(true); setOpenLine(null) }}
+                onRemove={() => { if (openLine != null) set({ lines: form.lines.filter((_, j) => j !== openLine) }); setOpenLine(null) }} />
+            </div>
+          ) : (
           <Table dense>
             <thead><tr>
               <Th className="w-8">#</Th><Th>Work order</Th><Th className={editable ? 'min-w-[200px]' : undefined}>Item</Th><Th align="right">Made</Th><Th align="right">Rejected</Th><Th align="right">Good</Th>
-              <Th align="right">Hours</Th>{editable ? <><Th>Operator</Th><Th>Machine</Th></> : <Th>Operator / machine</Th>}<Th>Good parts to</Th><Th>Reasons</Th>{!editable && <Th>QC</Th>}{editable && <Th />}
+              <Th align="right">Hours</Th>{editable ? <><Th>Operator</Th><Th>Machine</Th></> : <Th>Operator / machine</Th>}<Th className={editable ? 'min-w-[160px]' : undefined}>Good parts to</Th><Th className="whitespace-nowrap">Reasons</Th>{!editable && <Th>QC</Th>}{editable && <Th />}
             </tr></thead>
             <tbody>
               {form.lines.map((l, i) => {
@@ -226,7 +318,7 @@ export function ProductionEditor() {
                       <Td><Select size="xsmall" className="w-36" aria-label={`Operator ${i + 1}`} value={l.operator ?? ''} placeholder="—" options={operatorOpts} onChange={(v) => setLine(i, { operator: v ? Number(v) : null })} /></Td>
                       <Td><Select size="xsmall" className="w-28" aria-label={`Machine ${i + 1}`} value={l.machine ?? ''} placeholder="—" options={machineOpts} onChange={(v) => setLine(i, { machine: v ? Number(v) : null })} /></Td>
                     </> : <Td>{l.operator_name}<div className="text-paragraph-xs text-text-sub-600">{l.machine_code}</div></Td>}
-                    <Td>{editable ? <Select size="xsmall" className="w-36" aria-label={`Good parts to ${i + 1}`} value={l.to_location ?? ''} placeholder="Default store" options={locOptions(locs.data)} onChange={(v) => setLine(i, { to_location: v ? Number(v) : null })} />
+                    <Td>{editable ? <Select size="xsmall" className="w-36 shrink-0" aria-label={`Good parts to ${i + 1}`} value={l.to_location ?? ''} placeholder="Default store" options={locOptions(locs.data)} onChange={(v) => setLine(i, { to_location: v ? Number(v) : null })} />
                       : l.to_location_code}</Td>
                     <Td className="whitespace-nowrap">
                       {(editable || l.reasons.length > 0) && (
@@ -252,10 +344,18 @@ export function ProductionEditor() {
               </tr></tfoot>
             )}
           </Table>
+          )}
         </Card>
 
         {e && e.lines.some((l) => l.consumption?.length) && (
           <Card title={status === 'D' ? 'Material that will be used' : 'Material used'} icon={RiFlaskLine} description="Worked out from each item's BOM for the quantity made." bodyClassName="p-3">
+            {isPhone ? (
+              <Cards items={e.lines.flatMap((l) => (l.consumption ?? []).map((c, j) => ({ l, c, k: `${l.id}-${j}` })))} getKey={(x) => x.k}
+                render={({ l, c }) => (
+                  <ListCard title={c.item_code} right={`${qty(c.qty)} ${c.uom}`} subtitle={c.item_name}
+                    meta={[`for ${l.item_code}`, `from ${c.location_code}`, c.customer_supplied ? "customer's" : ''].filter(Boolean).join(' · ')} />
+                )} />
+            ) : (
             <Table dense>
               <thead><tr><Th>For</Th><Th>Material</Th><Th>From store</Th><Th align="right">Quantity</Th><Th>Unit</Th><Th>Customer's</Th></tr></thead>
               <tbody>
@@ -271,15 +371,72 @@ export function ProductionEditor() {
                 )))}
               </tbody>
             </Table>
+            )}
           </Card>
         )}
       </div>
       {reasonsFor !== null && form.lines[reasonsFor] && (
-        <ReasonsDialog line={form.lines[reasonsFor]} editable={editable} onClose={() => setReasonsFor(null)}
-          onApply={(reasons) => { setLine(reasonsFor, { reasons }); setReasonsFor(null) }} />
+        <ReasonsDialog line={form.lines[reasonsFor]} editable={editable}
+          onClose={() => { if (backToSheet) setOpenLine(reasonsFor); setBackToSheet(false); setReasonsFor(null) }}
+          onApply={(reasons) => { setLine(reasonsFor, { reasons }); if (backToSheet) setOpenLine(reasonsFor); setBackToSheet(false); setReasonsFor(null) }} />
       )}
       {cancelling && <ReasonDialog title="Cancel this production entry?" busy={act.isPending} onClose={() => setCancelling(false)} onSubmit={(reason) => act.mutate({ verb: 'cancel', body: { reason } })} />}
     </div>
+  )
+}
+
+type Opt = { value: number; label: string }
+
+/** One production line on a phone: made, rejected, hours, who and where, and the rejection reasons. */
+function ProdLineSheet({ line: l, editable, balance, machineOpts, operatorOpts, locOpts, onChange, onClose, onReasons, onRemove }: {
+  line?: Line; editable: boolean; balance?: string; machineOpts: Opt[]; operatorOpts: Opt[]; locOpts: { value: number; label: string }[]
+  onChange: (patch: Partial<Line>) => void; onClose: () => void; onReasons: () => void; onRemove: () => void
+}) {
+  const rej = l ? l.reasons.filter((r) => r.kind !== 'B').reduce((s, r) => s + n(r.qty), 0) : 0
+  const mismatch = l ? n(l.rej_qty) > 0 && rej !== n(l.rej_qty) : false
+  return (
+    <Sheet open={Boolean(l)} onClose={onClose} icon={RiToolsLine} title={l?.item_code ?? ''}
+      footer={l && (editable ? (
+        <>
+          <Button tone="danger" icon={RiDeleteBinLine} onClick={onRemove}>Remove</Button>
+          <Button tone="primary" onClick={onClose}>Done</Button>
+        </>
+      ) : <Button onClick={onClose}>Close</Button>)}>
+      {l && (
+        <div className="flex flex-col gap-4 pb-2">
+          <p className="m-0 text-paragraph-md text-text-sub-600">{l.item_name}<br />{[l.wo_number, l.party_name, l.lot_no].filter(Boolean).join(' · ')}{balance ? ` · to make ${qty(balance)}` : ''}</p>
+          <fieldset disabled={!editable} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={l.uom ? `Made (${l.uom})` : 'Made'}>
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.prod_qty} onChange={(v) => onChange({ prod_qty: v })} />
+            </Field>
+            <Field label="Rejected">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.rej_qty} onChange={(v) => onChange({ rej_qty: v })} />
+            </Field>
+            <Field label="Hours">
+              <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={l.hours} onChange={(v) => onChange({ hours: v })} />
+            </Field>
+            <Field label="Machine">
+              <Select value={l.machine ?? ''} placeholder="—" options={machineOpts} onChange={(v) => onChange({ machine: v ? Number(v) : null, machine_code: machineOpts.find((m) => m.value === Number(v))?.label })} />
+            </Field>
+          </div>
+          <Field label="Operator">
+            <Select value={l.operator ?? ''} placeholder="—" options={operatorOpts} onChange={(v) => onChange({ operator: v ? Number(v) : null, operator_name: operatorOpts.find((o) => o.value === Number(v))?.label })} />
+          </Field>
+          <Field label="Good parts to">
+            <Select value={l.to_location ?? ''} placeholder="Default store" options={locOpts} onChange={(v) => onChange({ to_location: v ? Number(v) : null })} />
+          </Field>
+          </fieldset>
+          <Button tone={mismatch ? 'danger' : 'neutral'} icon={mismatch ? RiErrorWarningLine : undefined} onClick={onReasons}>
+            {l.reasons.length ? `Reasons: ${l.reasons.map((r) => `${r.reason_name ?? ''} ${Number(r.qty)}${r.kind === 'B' ? ' h' : ''}`).join(', ')}` : 'Add rejection / breakdown reasons'}
+          </Button>
+          {mismatch && <p className="m-0 text-paragraph-md text-error-base">The reasons add up to {qty(rej)}, but {qty(l.rej_qty)} were rejected.</p>}
+          <p className="m-0 flex justify-between rounded-2xl bg-bg-white-0 p-4 text-label-md text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200">
+            <span className="text-text-sub-600">Good parts</span><span className="tabular-nums">{qty(n(l.prod_qty) - n(l.rej_qty))}</span>
+          </p>
+        </div>
+      )}
+    </Sheet>
   )
 }
 
@@ -299,9 +456,9 @@ function ReasonsDialog({ line, editable, onClose, onApply }: { line: Line; edita
         {list.map((r) => (
           <Tr key={r.id}>
             <Td>{r.name} <span className="text-paragraph-xs text-text-sub-600">{r.code}</span></Td>
-            <Td align="right">{editable
+            <Td align="right"><span className="inline-flex items-center justify-end gap-2">{editable
               ? <TextInput size="xsmall" className="w-24" align="right" type="number" step="any" min="0" aria-label={r.name} value={values[r.id] ?? ''} onChange={(v) => setValues((m) => ({ ...m, [r.id]: v }))} />
-              : (values[r.id] ?? '')} <span className="text-paragraph-xs text-text-sub-600">{unit}</span></Td>
+              : (values[r.id] ?? '')} <span className="w-9 text-left text-paragraph-xs text-text-sub-600">{unit}</span></span></Td>
           </Tr>
         ))}
         {list.length === 0 && <EmptyRow colSpan={2}>No reasons in the master.</EmptyRow>}

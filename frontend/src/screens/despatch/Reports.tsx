@@ -3,7 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { api, qs, fromThisUnit } from '../../api/client'
 import type { Party } from '../../api/types'
 import { useSession } from '../../auth/session'
+import { useNavigate } from 'react-router-dom'
+import { CardFigures, Cards } from '../../components/CardList'
 import { Lookup } from '../../components/Lookup'
+import { useIsPhone } from '../../platform/screen'
 import {
   Button, ButtonLink, Card, Checkbox, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters,
 } from '../../components/ui'
@@ -48,6 +51,9 @@ export function DespatchPlanning() {
   })
   const rows = plan.data ?? []
   const sum = (k: keyof PlanRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
+  const canPack = can('despatch.add_packinglist')
   return (
     <div>
       <PageHeader title="Despatch planning" code="S5032" icon={RiRoadMapLine}
@@ -59,10 +65,37 @@ export function DespatchPlanning() {
         <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
           <InlineField label="DI from"><TextInput type="date" className="w-40" value={f.draft.from} onChange={f.set('from')} /></InlineField>
           <InlineField label="To"><TextInput type="date" className="w-40" value={f.draft.to} onChange={f.set('to')} /></InlineField>
-          <div className="w-72"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
+          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
           <Checkbox label="Pending only" checked={f.draft.pending === '1'} onChange={(on) => f.set('pending')(on ? '1' : '0')} />
         </FilterBar>
         <div className="p-2">
+          {isPhone ? (
+            <>
+              <Cards items={rows} getKey={(r) => r.di_line}
+                empty={plan.isLoading ? 'Loading…' : pending ? 'Nothing pending: every DI in this period is packed.' : 'No DI in this period.'}
+                onOpen={canPack ? (r) => { if (Number(r.balance_qty) > 0) navigate(`/despatch/packing-lists/new?party=${r.party}`) } : undefined}
+                render={(r) => {
+                  const short = Number(r.balance_qty) > 0 && Number(r.free_stock) < Number(r.balance_qty)
+                  const left = Number(r.balance_qty) > 0
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                        <span className={cn('shrink-0 text-label-md tabular-nums', left ? 'text-text-strong-950' : 'text-success-base')}>{left ? `${qty(r.balance_qty)} to pack` : 'Packed'}</span>
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{r.party_name}</span>
+                      <span className="text-paragraph-sm text-text-sub-600">DI {r.di_no} · {r.removal_at ? `by ${dateTime(r.removal_at)}` : date(r.di_date)}</span>
+                      <CardFigures items={[
+                        ['DI qty', qty(r.di_qty)], ['Packed', qty(r.packed_qty)],
+                        ['Free stock', <span key="v" className={short ? 'text-error-base' : ''}>{qty(r.free_stock)}</span>],
+                      ]} />
+                      {left && canPack && <span className="mt-1 text-label-sm text-primary-base">Tap to pack →</span>}
+                    </span>
+                  )
+                }} />
+              {rows.length > 0 && <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950"><span>Still to pack</span><span className="tabular-nums">{qty(sum('balance_qty'))}</span></p>}
+            </>
+          ) : (
           <Table>
             <thead><tr>
               <Th>Despatch by</Th><Th>Customer</Th><Th>DI no.</Th><Th>DI date</Th><Th className="min-w-[200px]">Item</Th>
@@ -100,6 +133,7 @@ export function DespatchPlanning() {
               </tr></tfoot>
             )}
           </Table>
+          )}
         </div>
       </Card>
     </div>
@@ -128,6 +162,8 @@ export function SchedulePerformance() {
   const rows = (perf.data ?? []).filter((r) => !pendingOnly || Number(r.balance_qty) > 0)
   const sum = (k: keyof PerfRow) => rows.reduce((s, r) => s + Number(r[k]), 0)
   const sched = sum('scheduled_qty')
+  const isPhone = useIsPhone()
+  const pctTone = (pct: number | null) => pct == null ? '' : pct >= 100 ? 'text-success-base' : pct < 50 ? 'text-error-base' : 'text-warning-base'
   return (
     <div>
       <PageHeader title="Schedule performance" code="S5006" icon={RiLineChartLine}
@@ -139,10 +175,34 @@ export function SchedulePerformance() {
         <FilterBar onSearch={() => f.apply()} dirty={f.dirty}>
           <Select aria-label="Month" className="w-40" value={f.draft.month} onChange={f.set('month')} options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} />
           <TextInput aria-label="Year" type="number" className="w-28" value={f.draft.year} onChange={f.set('year')} />
-          <div className="w-72"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
+          <div className="w-72 max-md:w-full"><Lookup<Party> endpoint="/masters/parties/" value={Number(f.draft.party) || null} display={(x) => `${x.code} - ${x.name}`} onChange={(pid) => f.set('party')(pid ? String(pid) : '')} aria-label="Customer" placeholder="All customers" /></div>
           <Checkbox label="Pending only" checked={f.draft.pending === '1'} onChange={(on) => f.set('pending')(on ? '1' : '')} />
         </FilterBar>
         <div className="p-2">
+          {isPhone ? (
+            <>
+              <Cards items={rows} getKey={(r) => `${r.party}-${r.item}`} empty={perf.isLoading ? 'Loading…' : 'No schedule entered for this month.'}
+                render={(r) => {
+                  const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
+                  return (
+                    <span className="flex min-w-0 flex-col gap-0.5 text-left">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                        <span className={cn('shrink-0 text-label-md tabular-nums', pctTone(pct))}>{pct == null ? '—' : `${pct}% done`}</span>
+                      </span>
+                      <span className="truncate text-paragraph-sm text-text-sub-600">{r.party_name}</span>
+                      <CardFigures items={[['Scheduled', qty(r.scheduled_qty)], ['Despatched', qty(r.despatched_qty)], ['Balance', qty(r.balance_qty)]]} />
+                    </span>
+                  )
+                }} />
+              {rows.length > 0 && (
+                <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+                  <span>{qty(sum('despatched_qty'))} of {qty(sched)} despatched</span>
+                  <span className="tabular-nums">{sched ? `${((sum('despatched_qty') * 100) / sched).toFixed(1)}%` : ''}</span>
+                </p>
+              )}
+            </>
+          ) : (
           <Table>
             <thead><tr>
               <Th>Customer</Th><Th className="min-w-[200px]">Item</Th><Th align="right">Scheduled</Th><Th align="right">Despatched</Th><Th align="right">Balance</Th>
@@ -180,6 +240,7 @@ export function SchedulePerformance() {
               </tr></tfoot>
             )}
           </Table>
+          )}
         </div>
       </Card>
     </div>

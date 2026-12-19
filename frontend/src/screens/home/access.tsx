@@ -46,6 +46,15 @@ export function usePreview() {
 export type SectionKey = 'money' | 'plant' | 'watch' | 'billing'
 const DEFAULT_ORDER: SectionKey[] = ['money', 'plant', 'billing', 'watch']
 const ROLE_ORDER: Record<string, SectionKey[]> = {
+  // The seven plant roles
+  Administrator: ['money', 'plant', 'watch'],
+  Gate: ['plant', 'watch', 'money'],
+  'Receiving supervisor': ['plant', 'watch', 'money'],
+  'Production supervisor': ['plant', 'watch', 'money'],
+  'Quality supervisor': ['plant', 'watch', 'money'],
+  Accountant: ['money', 'billing', 'watch', 'plant'],
+  'Plant head': ['money', 'plant', 'watch', 'billing'],
+  // Older roles
   'Accounts manager': ['money', 'billing', 'watch', 'plant'],
   'Billing clerk': ['money', 'plant', 'watch'],
   Production: ['plant', 'watch', 'money'],

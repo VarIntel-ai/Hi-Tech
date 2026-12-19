@@ -2,9 +2,11 @@ import { api, qs } from '../api/client'
 import type { DocLine, Item } from '../api/types'
 import { money, qty as fmtQty } from '../format'
 import { Lookup } from './Lookup'
-import { RiAddLine, RiDeleteBinLine } from '@remixicon/react'
-import { useRef, type ReactNode } from 'react'
-import { cn, IconButton, Table, Td, TextInput, Th, Tr } from './ui'
+import { RiAddLine, RiArrowRightSLine, RiDeleteBinLine, RiListCheck2 } from '@remixicon/react'
+import { useRef, useState, type ReactNode } from 'react'
+import { useIsPhone } from '../platform/screen'
+import { Sheet } from './Sheet'
+import { Button, cn, Field, IconButton, Table, Td, TextInput, Th, Tr } from './ui'
 
 type Computed = Partial<Pick<DocLine, 'hsn_code' | 'gst_rate' | 'taxable_value' | 'cgst_amount' | 'sgst_amount' | 'igst_amount' | 'cess_amount' | 'line_total'>>
 
@@ -56,7 +58,15 @@ function ReadBox({ children, className, align, strong, label }: { children: Reac
   )
 }
 
-export function LinesGrid({ lines, onChange, readOnly, computed, party, date, showCustomerCode, showBoxes }: Props) {
+const taxOf = (c: Computed | DocLine) => ['cgst_amount', 'sgst_amount', 'igst_amount', 'cess_amount'].reduce((s, k) => s + Number((c as any)[k] ?? 0), 0)
+
+export function LinesGrid(props: Props) {
+  // A phone has no room for ten columns: one card per line, and a tap opens that line on its own.
+  return useIsPhone() ? <PhoneLines {...props} /> : <WideLines {...props} />
+}
+
+/** Keeps the lines current and fills a line's rate, discount and part no. when its item is picked. */
+function useLineEditing({ lines, onChange, party, date, showBoxes }: Props) {
   // Always the newest rows, so an answer that arrives late never rebuilds the grid from an old copy.
   const latest = useRef(lines)
   latest.current = lines
@@ -96,6 +106,12 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
       /* keep item defaults */
     }
   }
+  return { latest, emit, set, setCount, pickItem }
+}
+
+function WideLines(props: Props) {
+  const { lines, readOnly, computed, showCustomerCode, showBoxes } = props
+  const { latest, emit, set, setCount, pickItem } = useLineEditing(props)
 
   return (
     <div>
@@ -139,7 +155,7 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
         <tbody>
           {lines.map((line, i) => {
             const c = computed?.[i] ?? line
-            const taxAmt = ['cgst_amount', 'sgst_amount', 'igst_amount', 'cess_amount'].reduce((s, k) => s + Number((c as any)[k] ?? 0), 0)
+            const taxAmt = taxOf(c)
             return (
               <Tr key={rowKey(line, i)}>
                 <Td muted>
@@ -246,6 +262,152 @@ export function LinesGrid({ lines, onChange, readOnly, computed, party, date, sh
           <RiAddLine className="size-4" aria-hidden /> Add line
         </button>
       )}
+    </div>
+  )
+}
+
+/**
+ * Bill lines on a phone. Each line is a card (item, quantity × rate, line total); tapping it opens the line in a
+ * sheet from the bottom with big boxes, the tax and total worked out as you type. "Add line" opens a new one the
+ * same way; a new line closed without an item is dropped again.
+ */
+function PhoneLines(props: Props) {
+  const { lines, readOnly, computed, showCustomerCode, showBoxes } = props
+  const { latest, emit, set, setCount, pickItem } = useLineEditing(props)
+  const [open, setOpen] = useState<{ key: string; isNew: boolean } | null>(null)
+  const at = open ? lines.findIndex((l, i) => rowKey(l, i) === open.key) : -1
+  const line = at >= 0 ? lines[at] : null
+  const c = line ? (computed?.[at] ?? line) : null
+
+  function close() {
+    // A new line left without an item was never really added.
+    if (open?.isNew && line && !line.item) emit(latest.current.filter((_, j) => j !== at))
+    setOpen(null)
+  }
+  function add() {
+    const l = blankLine()
+    emit([...latest.current, l])
+    setOpen({ key: l._k!, isNew: true })
+  }
+  const total = computed?.reduce((s, x) => s + Number(x.line_total ?? 0), 0) ?? 0
+
+  return (
+    <div>
+      {lines.length === 0 && <p className="py-6 text-center text-paragraph-sm text-text-sub-600">No lines yet.</p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {lines.map((l, i) => {
+          const lc = computed?.[i] ?? l
+          const inside = (
+            <span className="flex items-center gap-3">
+              <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-full text-label-xs tabular-nums',
+                l.item ? 'bg-primary-alpha-10 text-primary-base' : 'bg-bg-weak-50 text-text-soft-400')}>{i + 1}</span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-label-md text-text-strong-950">{l.item_code || (l.item ? '' : 'Pick an item')}</span>
+                  {lc.line_total != null && <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">₹{money(lc.line_total)}</span>}
+                </span>
+                {l.description && <span className="truncate text-paragraph-sm text-text-sub-600">{l.description}</span>}
+                {l.item ? <span className="text-paragraph-sm tabular-nums text-text-sub-600">
+                  {fmtQty(l.qty)}{l.uqc ? ` ${l.uqc.toUpperCase()}` : ''} × ₹{money(l.rate)}
+                  {Number(l.discount_pct) ? ` · ${Number(l.discount_pct)}% off` : ''}
+                  {lc.gst_rate != null ? ` · GST ${Number(lc.gst_rate)}%` : ''}
+                  {showBoxes && l.packets ? ` · ${l.packets} box${l.packets === 1 ? '' : 'es'}` : ''}
+                </span> : <span className="text-paragraph-sm text-text-sub-600">Tap to choose the item</span>}
+                {l.order_line && <span className="self-start rounded-full bg-primary-alpha-10 px-2 py-0.5 text-paragraph-xs text-primary-base">From order</span>}
+              </span>
+              {!readOnly && <RiArrowRightSLine className="size-5 shrink-0 text-text-soft-400" aria-hidden />}
+            </span>
+          )
+          return (
+            <li key={rowKey(l, i)}>
+              {readOnly ? <div className="list-card">{inside}</div> : (
+                <button type="button" className="list-card is-button" aria-label={`Line ${i + 1}: ${l.item_code || 'no item yet'}. Tap to change.`}
+                  onClick={() => setOpen({ key: rowKey(l, i), isNew: false })}>{inside}</button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {computed && lines.some((l) => l.item) && (
+        <div className="mt-2 flex items-baseline justify-between px-1 text-label-md text-text-strong-950">
+          <span className="text-text-sub-600">{lines.filter((l) => l.item).length} line{lines.filter((l) => l.item).length === 1 ? '' : 's'}, total</span>
+          <span className="tabular-nums">₹{money(total)}</span>
+        </div>
+      )}
+      {!readOnly && (
+        <button type="button" onClick={add}
+          className="mt-3 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-stroke-sub-300 text-label-md text-text-sub-600 active:bg-primary-alpha-10 active:text-primary-base">
+          <RiAddLine className="size-5" aria-hidden /> Add line
+        </button>
+      )}
+
+      <Sheet open={Boolean(line)} onClose={close} icon={RiListCheck2}
+        title={line ? (open?.isNew ? 'New line' : `Line ${at + 1}`) : ''}
+        footer={line && (
+          <>
+            <Button tone="danger" icon={RiDeleteBinLine} onClick={() => { emit(latest.current.filter((_, j) => j !== at)); setOpen(null) }}>Remove</Button>
+            <Button tone="primary" onClick={close}>Done</Button>
+          </>
+        )}>
+        {line && c && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Field label="Item">
+              <Lookup<Item>
+                endpoint="/masters/items/"
+                params={{ is_active: 'true' }}
+                value={line.item}
+                size="medium"
+                display={(r) => `${r.code} - ${r.name}`}
+                onChange={(id, rec) => void pickItem(at, id, rec)}
+                aria-label="Item"
+              />
+            </Field>
+            {line.description && <p className="-mt-2 text-paragraph-sm text-text-sub-600">{line.description}</p>}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={line.uqc ? `Quantity (${line.uqc.toUpperCase()})` : 'Quantity'}>
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0" value={line.qty} onChange={(v) => (showBoxes ? setCount(at, { qty: v }) : set(at, { qty: v }))} />
+              </Field>
+              <Field label="Rate (₹)">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" placeholder="0.00" value={line.rate} onChange={(v) => set(at, { rate: v })} />
+              </Field>
+              <Field label="Discount %">
+                <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" value={line.discount_pct} onChange={(v) => set(at, { discount_pct: v })} />
+              </Field>
+              {showCustomerCode && (
+                <Field label="Customer part no.">
+                  <TextInput size="medium" value={line.customer_item_code ?? ''} onChange={(v) => set(at, { customer_item_code: v })} />
+                </Field>
+              )}
+              {showBoxes && (
+                <>
+                  <Field label="Pieces per box">
+                    <TextInput size="medium" align="right" type="number" inputMode="decimal" step="any" min={0} placeholder="0"
+                      value={Number(line.pack_qty) ? line.pack_qty : ''} onChange={(v) => setCount(at, { pack_qty: v || '0' })} />
+                  </Field>
+                  <Field label="Boxes">
+                    <TextInput size="medium" align="right" type="number" inputMode="numeric" min={0} step={1} placeholder="0"
+                      value={line.packets ? String(line.packets) : ''} onChange={(v) => set(at, { packets: Math.max(0, Math.round(Number(v) || 0)) })} />
+                  </Field>
+                  <Field label="Box breakdown" className="col-span-2">
+                    <TextInput size="medium" maxLength={60} placeholder={breakdownText(line.qty, line.pack_qty)}
+                      value={line.box_breakdown ?? ''} onChange={(v) => set(at, { box_breakdown: v })} />
+                  </Field>
+                </>
+              )}
+            </div>
+            <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-2xl bg-bg-white-0 p-4 text-paragraph-md ring-1 ring-inset ring-stroke-soft-200">
+              <dt className="text-text-sub-600">HSN · GST</dt>
+              <dd className="m-0 text-right tabular-nums">{c.hsn_code ? `${c.hsn_code}${c.gst_rate != null ? ` · ${Number(c.gst_rate)}%` : ''}` : '–'}</dd>
+              <dt className="text-text-sub-600">Taxable</dt>
+              <dd className="m-0 text-right tabular-nums">{c.taxable_value != null ? `₹${money(c.taxable_value)}` : '–'}</dd>
+              <dt className="text-text-sub-600">Tax</dt>
+              <dd className="m-0 text-right tabular-nums">{c.taxable_value != null ? `₹${money(taxOf(c))}` : '–'}</dd>
+              <dt className="text-label-md text-text-strong-950">Line total</dt>
+              <dd className="m-0 text-right text-label-md tabular-nums text-text-strong-950">{c.line_total != null ? `₹${money(c.line_total)}` : '–'}</dd>
+            </dl>
+          </div>
+        )}
+      </Sheet>
     </div>
   )
 }

@@ -1,16 +1,16 @@
+from django.conf import settings
 from django.contrib.auth import authenticate
 from rest_framework import mixins, permissions, status, viewsets
-from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
 from . import audit
-from .authentication import LoginThrottle, LoginUserThrottle, token_expired
+from .authentication import LoginThrottle, LoginUserThrottle, device_of, issue_token
 from .base import CompanyScopedViewSet, with_units
 from .context import get_companies, get_company, user_companies
 from .permissions import require_perm
 from .limits import limit_series
-from .models import AuditLog, Company, FinancialYear, NumberSeries, State
+from .models import AuditLog, Company, FinancialYear, NumberSeries, SessionToken, State
 from .serializers import (
     AuditLogSerializer,
     CompanySerializer,
@@ -34,6 +34,13 @@ def _session_payload(user, token):
     }
 
 
+@api_view(["GET"])
+@permission_classes([permissions.AllowAny])
+def app_version(request):
+    """Which Android app versions this server works with. Asked by the app before sign-in, so it needs no login."""
+    return Response({"min_version": settings.APP_MIN_VERSION, "latest_version": settings.APP_LATEST_VERSION})
+
+
 def _licence_payload():
     from . import platform
 
@@ -55,34 +62,26 @@ def login(request):
     why = network.refusal(user, request)
     if why:  # outside the office network (SYS-10)
         return network.refuse_login(user, request, why)
-    token = Token.objects.filter(user=user).first()
-    if token is not None and token_expired(token):
-        token.delete()
-        token = None
-    if token is None:
-        from django.db import IntegrityError, transaction
-
-        try:
-            with transaction.atomic():
-                token = Token.objects.create(user=user)
-        except IntegrityError:  # another sign-in of the same user made it a moment ago: share it
-            token = Token.objects.get(user=user)
-    audit.record("LOGIN", user=user, request=request)
+    device = device_of(request)
+    token = issue_token(user, device)
+    audit.record("LOGIN", user=user, request=request, changes={"device": device})
     return Response(_session_payload(user, token))
 
 
 @api_view(["POST"])
 @permission_classes([permissions.IsAuthenticated])
 def logout(request):
+    # Only this device's sign-in ends: the website stays signed in when the phone signs out, and the other way round.
     audit.record("LOGOUT", user=request.user, request=request)
-    Token.objects.filter(user=request.user).delete()
+    if request.auth is not None and hasattr(request.auth, "delete"):
+        request.auth.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @api_view(["GET"])
 @permission_classes([permissions.IsAuthenticated])
 def me(request):
-    token, _ = Token.objects.get_or_create(user=request.user)
+    token = request.auth if hasattr(request.auth, "key") else issue_token(request.user, SessionToken.Device.WEB)
     return Response(_session_payload(request.user, token))
 
 

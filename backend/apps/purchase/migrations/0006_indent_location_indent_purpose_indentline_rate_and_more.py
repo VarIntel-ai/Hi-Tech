@@ -35,6 +35,10 @@ def departments_from_text(apps, schema_editor):
                 existing = Department.objects.create(company_id=indent.company_id, code=_code(text, taken), name=text[:60])
             made[key] = existing.pk
         Indent.objects.filter(pk=indent.pk).update(department_ref_id=made[key])
+    # The new departments' links are checked at the end of the transaction by default; Postgres then refuses the
+    # ALTER TABLEs that follow ("pending trigger events") on a database with indents. Check them now instead.
+    if made and schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 def text_from_departments(apps, schema_editor):

@@ -15,7 +15,7 @@ from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
 from reportlab.platypus import Paragraph, Table
-from rest_framework.authtoken.models import Token
+from apps.core.models import SessionToken as Token  # one sign-in per device (web / app)
 from rest_framework.test import APIClient
 
 from apps.core.management.commands.import_cmc_rights import plan_roles, read_opr, screen_perms

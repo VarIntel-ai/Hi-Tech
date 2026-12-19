@@ -1,7 +1,9 @@
 import { RiBarChart2Line, RiFileExcel2Line, RiFileList2Line, RiPieChart2Line } from '@remixicon/react'
 import { useQuery } from '@tanstack/react-query'
 import { api, qs } from '../../api/client'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { CardFigures, Cards } from '../../components/CardList'
+import { useIsPhone } from '../../platform/screen'
 import { Button, Card, cn, EmptyRow, ErrorBanner, FilterBar, InlineField, PageHeader, Select, Table, Td, TextInput, Tf, Th, Tr, useFilters } from '../../components/ui'
 import { date, firstOfMonth, qty, today } from '../../format'
 import { useProdList } from './Masters'
@@ -48,10 +50,12 @@ export function ProductionRegister() {
   })
   const rows = reg.data ?? []
   const sum = (k: keyof RegRow) => rows.reduce((s, r) => s + n(r[k]), 0)
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
   return (
     <div>
       <PageHeader title="Production register" code="S4005" icon={RiFileList2Line} description="Posted production by day, machine, operator and shift, with rejections and breakdowns.">
-        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `production-${from}-${to}.csv`)}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `production-${from}-${to}.csv`)}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={reg.error} />
       <Card flush>
@@ -61,6 +65,28 @@ export function ProductionRegister() {
           <Select aria-label="Operator" className="w-44" value={f.draft.operator} placeholder="All operators" options={(operators.data ?? []).map((o) => ({ value: o.id, label: o.name }))} onChange={f.set('operator')} />
           <Select aria-label="Shift" className="w-32" value={f.draft.shift} placeholder="All shifts" options={(shifts.data ?? []).map((s) => ({ value: s.id, label: s.name }))} onChange={f.set('shift')} />
         </FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            <Cards items={rows} getKey={(r) => r.id} empty={reg.isLoading ? 'Loading…' : 'No production in this period.'}
+              onOpen={(r) => navigate(`/production/entries/${r.entry}`)}
+              render={(r) => (
+                <span className="flex min-w-0 flex-col gap-1 text-left">
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                    <span className="shrink-0 text-label-md tabular-nums text-text-strong-950">{qty(r.ok_qty)} <span className="text-paragraph-xs font-normal text-text-sub-600">good</span></span>
+                  </span>
+                  <span className="truncate text-paragraph-sm text-text-sub-600">{date(r.date)} · {r.number} · {[r.shift, r.machine, r.operator].filter(Boolean).join(' · ')}</span>
+                  <CardFigures items={[['Made', qty(r.prod_qty)], ['Rejected', <span key="r" className={n(r.rej_qty) > 0 ? 'text-error-base' : ''}>{n(r.rej_qty) ? `${qty(r.rej_qty)} (${r.rej_pct}%)` : '–'}</span>], ['Hours', n(r.hours) || '–']]} />
+                  {(r.reasons || r.breakdown) && <span className="text-paragraph-xs text-text-sub-600">{[r.reasons, r.breakdown].filter(Boolean).join(' · ')}</span>}
+                </span>
+              )} />
+            {rows.length > 0 && (
+              <p className="mt-3 flex justify-between px-1 text-label-md text-text-strong-950">
+                <span className="text-text-sub-600">Made {qty(sum('prod_qty'))} · rejected {qty(sum('rej_qty'))}</span><span className="tabular-nums">Good {qty(sum('ok_qty'))}</span>
+              </p>
+            )}
+          </div>
+        ) : (
         <div className="p-2">
           <Table dense>
             <thead><tr><Th>Date</Th><Th>Entry</Th><Th>Shift</Th><Th>Work order</Th><Th>Item</Th><Th>Machine</Th><Th>Operator</Th><Th align="right">Made</Th><Th align="right">Rejected</Th><Th align="right">Rej. %</Th><Th align="right">Good</Th><Th align="right">Hours</Th><Th>Reasons</Th></tr></thead>
@@ -94,6 +120,7 @@ export function ProductionRegister() {
             </tr></tfoot>}
           </Table>
         </div>
+        )}
       </Card>
     </div>
   )
@@ -114,10 +141,12 @@ export function PlanVsActual() {
     queryFn: () => api<PvaRow[]>(`/production/reports/plan-vs-actual/${qs({ from, to, status })}`, { allUnits: true }),
   })
   const rows = pva.data ?? []
+  const isPhone = useIsPhone()
+  const navigate = useNavigate()
   return (
     <div>
       <PageHeader title="Plan vs actual" code="S4015" icon={RiBarChart2Line} description="Each work order line: planned, made, rejected and still to make.">
-        <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `plan-vs-actual-${from}-${to}.csv`)}>Export CSV</Button>
+        {!isPhone && <Button icon={RiFileExcel2Line} disabled={!rows.length} onClick={() => toCsv(rows, `plan-vs-actual-${from}-${to}.csv`)}>Export CSV</Button>}
       </PageHeader>
       <ErrorBanner error={pva.error} />
       <Card flush>
@@ -125,6 +154,25 @@ export function PlanVsActual() {
           <Period from={f.draft.from} to={f.draft.to} setFrom={f.set('from')} setTo={f.set('to')} />
           <Select aria-label="Status" className="w-44" value={f.draft.status} placeholder="Open and closed" options={[{ value: 'A', label: 'Open (approved)' }, { value: 'C', label: 'Closed' }]} onChange={f.set('status')} />
         </FilterBar>
+        {isPhone ? (
+          <div className="p-2">
+            <Cards items={rows.map((r, i) => ({ r, i }))} getKey={({ i }) => i} empty={pva.isLoading ? 'Loading…' : 'No work orders in this period.'}
+              onOpen={({ r }) => navigate(`/production/work-orders/${r.work_order}`)}
+              render={({ r }) => {
+                const pct = r.achieved_pct == null ? null : Number(r.achieved_pct)
+                return (
+                  <span className="flex min-w-0 flex-col gap-1 text-left">
+                    <span className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-label-md text-text-strong-950">{r.item_code}</span>
+                    <span className="shrink-0 text-label-md tabular-nums text-text-strong-950"><span className={cn(pct != null && (pct >= 100 ? 'text-success-base' : pct < 50 ? 'text-error-base' : 'text-warning-base'))}>{pct == null ? '' : `${pct}%`}</span></span>
+                  </span>
+                    <span className="truncate text-paragraph-sm text-text-sub-600">{r.wo_number} · {date(r.date)}{r.party_name ? ` · ${r.party_name}` : ''}{r.machine ? ` · ${r.machine}` : ''}</span>
+                    <CardFigures items={[['Planned', qty(r.plan_qty)], ['Made', qty(r.produced_qty)], ['To make', qty(r.balance_qty)]]} />
+                  </span>
+                )
+              }} />
+          </div>
+        ) : (
         <div className="p-2">
           <Table dense>
             <thead><tr><Th>Work order</Th><Th>Date</Th><Th>Customer</Th><Th>Process</Th><Th>Item</Th><Th>Machine</Th><Th align="right">Planned</Th><Th align="right">Made</Th><Th align="right">Rejected</Th><Th align="right">To make</Th><Th align="right">Achieved</Th></tr></thead>
@@ -150,6 +198,7 @@ export function PlanVsActual() {
             </tbody>
           </Table>
         </div>
+        )}
       </Card>
     </div>
   )

@@ -19,9 +19,9 @@ MESSAGE = ("The subscription for this copy of the app has ended, so it is read-o
 def _user(request):
     header = request.META.get("HTTP_AUTHORIZATION", "")
     if header.startswith("Token "):
-        from rest_framework.authtoken.models import Token
+        from .models import SessionToken
 
-        token = Token.objects.select_related("user").filter(key=header[6:].strip()).first()
+        token = SessionToken.objects.select_related("user").filter(key=header[6:].strip()).first()
         return token.user if token else None
     user = getattr(request, "user", None)
     return user if user is not None and user.is_authenticated else None

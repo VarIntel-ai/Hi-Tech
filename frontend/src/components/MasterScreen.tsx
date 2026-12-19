@@ -6,11 +6,15 @@ import { useSession } from '../auth/session'
 import { Lookup } from './Lookup'
 import { UnitTag } from './UnitTag'
 import { AddressBox, ADDRESS_LINE, joinAddress, splitAddress } from './AddressBox'
-import { RiAddLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine } from '@remixicon/react'
+import { RiAddLine, RiArrowLeftLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiDeleteBinLine, RiSearchLine } from '@remixicon/react'
 import { MENU } from '../menu'
+import { BACK_EVENT } from '../platform/NativeBridge'
+import { useIsPhone } from '../platform/screen'
+import { CardList, Cards, ListCard, useLoadMore } from './CardList'
 import { DataGrid, useGrid, type GridAction, type GridColumn, type GridFilter } from './DataGrid'
 import {
   Button, Card, Checkbox, cn, ErrorBanner, Field, fieldError, IconButton, Modal, Notice, PageHeader, Select, TextArea, TextInput,
+  useDebounced,
 } from './ui'
 
 export type FieldType = 'text' | 'number' | 'checkbox' | 'select' | 'lookup' | 'state' | 'textarea' | 'date' | 'address'
@@ -85,6 +89,24 @@ export interface MasterConfig<T extends { id: number }> {
   notice?: (form: Record<string, any>, set: (patch: Record<string, unknown>) => void) => ReactNode
   paginated?: boolean
   filters?: Record<string, string>
+  /** How a record shows as a card on a phone. Without it the first column is the title, the second the line under it. */
+  card?: (row: T) => PhoneCard
+}
+
+export interface PhoneCard { title: ReactNode; subtitle?: ReactNode; right?: ReactNode; meta?: ReactNode; status?: ReactNode }
+
+const filled = (v: ReactNode) => v !== null && v !== undefined && v !== '' && v !== false
+
+/** A phone card from the table columns: first column, second column, the first right-aligned one, the rest labelled. */
+function cardFromColumns<T>(columns: Column<T>[], row: T): PhoneCard {
+  const right = columns.slice(2).find((c) => c.align === 'right')
+  const rest = columns.slice(2).filter((c) => c !== right).map((c) => [c.label, c.render(row)] as const).filter(([, v]) => filled(v))
+  return {
+    title: columns[0]?.render(row),
+    subtitle: columns[1]?.render(row),
+    right: right && filled(right.render(row)) ? <span className="text-paragraph-sm text-text-sub-600">{right.label} <b className="text-text-strong-950">{right.render(row)}</b></span> : undefined,
+    meta: rest.length ? rest.map(([label, v], i) => <Fragment key={label}>{i > 0 && ' · '}{label}: {v}</Fragment>) : undefined,
+  }
 }
 
 export function useStates() {
@@ -112,6 +134,20 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
   const { page, size } = grid
   const [editing, setEditing] = useState<Record<string, any> | null>(null)
   const paginated = config.paginated !== false
+  const isPhone = useIsPhone()
+  // Phones have no grid: a Find box, and a paged list loads 30 cards at a time as you scroll; short lists come whole.
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search, 300)
+  const cards = useLoadMore<T>(config.endpoint, { search: debounced, ...config.filters }, isPhone && paginated)
+  const whole = useQuery({
+    enabled: isPhone && !paginated,
+    queryKey: [config.endpoint, 'phone', debounced, config.filters],
+    queryFn: async () => {
+      const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ search: debounced, ...config.filters })}`)
+      return Array.isArray(data) ? data : data.results
+    },
+    placeholderData: keepPreviousData,
+  })
 
   const fetchPage = async (p: number, n: number): Promise<Page<T>> => {
     const data = await api<Page<T> | T[]>(`${config.endpoint}${qs({ ...grid.params, page: paginated ? p : undefined, page_size: paginated ? n : undefined, ...config.filters })}`, { allUnits: true })
@@ -119,19 +155,21 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     return Array.isArray(data) ? { count: data.length, next: null, previous: null, results: data.slice((p - 1) * n, p * n) } : data
   }
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: [config.endpoint, 'list', grid.params, page, size, config.filters],
     queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
   })
-  const rows = list.data?.results ?? []
+  const rows = (isPhone ? (paginated ? cards.items : whole.data) : list.data?.results) ?? []
   useEffect(() => {
     const p = openAfterSwitch
-    if (!p || p.endpoint !== config.endpoint || !list.data) return
+    if (!p || p.endpoint !== config.endpoint) return
     if (p.id === 'new') {
       openAfterSwitch = null
       open(null)
       return
     }
+    if (!list.data) return
     const row = list.data.results.find((r) => r.id === p.id)
     if (row) {
       openAfterSwitch = null
@@ -167,6 +205,15 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     },
   })
 
+  // On a phone the form fills the screen, so the phone's Back closes it (as it closes the slide-in menu).
+  const formOpen = isPhone && editing !== null
+  useEffect(() => {
+    if (!formOpen) return
+    const onBack = (e: Event) => { e.preventDefault(); setEditing(null) }
+    window.addEventListener(BACK_EVENT, onBack)
+    return () => window.removeEventListener(BACK_EVENT, onBack)
+  }, [formOpen])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // F3 opens the grid's search box, as Find did in the old program (the grid's own key for it is /).
@@ -195,6 +242,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     save.reset()
     remove.reset()
     setEditing(row ? { ...(row as Record<string, any>) } : { ...config.blank })
+    if (isPhone) window.scrollTo(0, 0)
   }
 
   function move(step: number) {
@@ -209,35 +257,12 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
     : []
 
   const icon = MENU.flatMap((g) => g.items).find((i) => i.code === config.code)?.icon
+  const cardOf = (r: T) => {
+    const c = config.card ? config.card(r) : cardFromColumns(config.columns, r)
+    return <ListCard title={c.title} subtitle={c.subtitle} right={c.right} meta={c.meta} status={c.status} />
+  }
 
-  return (
-    <div>
-      <PageHeader title={config.title} code={config.code} icon={icon} />
-      {askUnit && (
-        <Modal title="Which unit is this for?" description="You have several units ticked. A new record belongs to one of them." onClose={() => setAskUnit(false)}>
-          <div className="space-y-2">
-            {units.map((u) => (
-              <button key={u.id} type="button"
-                onClick={() => {
-                  setAskUnit(false)
-                  if (u.id === company?.id) open(null)
-                  else { openAfterSwitch = { endpoint: config.endpoint, id: 'new' }; setWorkingUnit(u.id) }
-                }}
-                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-label-sm text-text-strong-950">{u.name}</span>
-                  <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {u.gstin || '—'}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </Modal>
-      )}
-      <div className={cn('grid items-start gap-6', editing && 'xl:grid-cols-[minmax(0,1fr)_480px]')}>
-        <DataGrid listKey={`master-${config.code}`} title={config.title} grid={grid} fetchPage={fetchPage} data={list.data}
-          loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={open} actions={actions} noun="records"
-          onRefresh={() => void list.refetch()} />
-        {editing && (
+  const formCard = editing && (
           <form
             className="xl:sticky xl:top-20"
             onSubmit={(e) => {
@@ -246,7 +271,7 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
             }}
           >
             <Card
-              title={editing.id ? 'Edit record' : `New ${config.title.toLowerCase().replace(/s$/, '')}`}
+              title={editing.id ? (isPhone ? 'Edit' : 'Edit record') : `New ${config.title.toLowerCase().replace(/s$/, '')}`}
               actions={
                 <>
                   {editing.id && (
@@ -281,13 +306,14 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
                 ))}
               </fieldset>
               {config.extra?.(editing, (patch) => setEditing((prev) => ({ ...prev!, ...patch })), save.error)}
-              <div className="mt-6 flex flex-wrap gap-3 border-t border-stroke-soft-200 pt-5">
+              <div className={cn('mt-6 flex flex-wrap gap-3 border-t border-stroke-soft-200 pt-5',
+                isPhone && 'sticky bottom-0 z-10 -mx-5 rounded-b-2xl bg-bg-white-0 px-5 pb-4')}>
                 {(editing.id ? canChange : canAdd) && (
                   <Button tone="primary" type="submit" disabled={save.isPending}>
                     {save.isPending ? 'Saving…' : 'Save'}
                   </Button>
                 )}
-                <Button onClick={() => setEditing(null)}>Cancel</Button>
+                <Button onClick={() => setEditing(null)}>{isPhone ? 'Back' : 'Cancel'}</Button>
                 {editing.id && canDelete && (
                   <Button
                     tone="danger"
@@ -304,7 +330,72 @@ export function MasterScreen<T extends { id: number }>({ config }: { config: Mas
               </div>
             </Card>
           </form>
+  )
+
+  const unitQuestion = askUnit && (
+        <Modal title="Which unit is this for?" description="You have several units ticked. A new record belongs to one of them." onClose={() => setAskUnit(false)}>
+          <div className="space-y-2">
+            {units.map((u) => (
+              <button key={u.id} type="button"
+                onClick={() => {
+                  setAskUnit(false)
+                  if (u.id === company?.id) open(null)
+                  else { openAfterSwitch = { endpoint: config.endpoint, id: 'new' }; setWorkingUnit(u.id) }
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left ring-1 ring-inset ring-stroke-soft-200 transition hover:bg-bg-weak-50">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-label-sm text-text-strong-950">{u.name}</span>
+                  <span className="block truncate text-paragraph-xs text-text-sub-600">GSTIN {u.gstin || '—'}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+  )
+
+  // Phone, a record open: only its form, with a way back to the list.
+  if (isPhone && editing) {
+    return (
+      <div>
+        <button type="button" onClick={() => setEditing(null)}
+          className="mb-3 flex min-h-11 items-center gap-1.5 text-label-md text-text-sub-600 active:text-primary-base">
+          <RiArrowLeftLine className="size-5" aria-hidden /> {config.title}
+        </button>
+        {formCard}
+      </div>
+    )
+  }
+
+  // Phone, the list: one card per record.
+  if (isPhone) {
+    return (
+      <div>
+        <PageHeader title={config.title} code={config.code} icon={icon}>
+          {canAdd && <Button tone="primary" icon={RiAddLine} onClick={() => (units.length > 1 ? setAskUnit(true) : open(null))}>Add</Button>}
+        </PageHeader>
+        {unitQuestion}
+        <TextInput icon={RiSearchLine} className="mb-3 w-full" placeholder="Find" aria-label="Find" value={search} onChange={setSearch} />
+        {paginated ? (
+          <CardList list={cards} getKey={(r) => r.id} onOpen={open} render={cardOf} noun="records" />
+        ) : (
+          <>
+            <ErrorBanner error={whole.error} />
+            <Cards items={rows} getKey={(r) => r.id} onOpen={open} render={cardOf} empty={whole.isLoading ? 'Loading…' : 'Nothing found.'} />
+          </>
         )}
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <PageHeader title={config.title} code={config.code} icon={icon} />
+      {unitQuestion}
+      <div className={cn('grid items-start gap-6', editing && 'xl:grid-cols-[minmax(0,1fr)_480px]')}>
+        <DataGrid listKey={`master-${config.code}`} title={config.title} grid={grid} fetchPage={fetchPage} data={list.data}
+          loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={open} actions={actions} noun="records"
+          onRefresh={() => void list.refetch()} />
+        {formCard}
       </div>
     </div>
   )
@@ -317,6 +408,14 @@ interface ControlProps {
   error?: string
   onChange: (value: unknown) => void
   onRecord: (patch: Record<string, unknown>) => void
+}
+
+/** The right phone keyboard for a text field, from its name: digits for a PIN code, the dial pad for a phone number. */
+function phoneKeyboard(name: string): { inputMode?: 'numeric' | 'tel' | 'email'; type?: string; autoComplete?: string } {
+  if (/pincode|pin_code/.test(name)) return { inputMode: 'numeric', autoComplete: 'postal-code' }
+  if (/phone|mobile/.test(name)) return { type: 'tel', inputMode: 'tel', autoComplete: 'tel' }
+  if (/email/.test(name)) return { type: 'email', inputMode: 'email', autoComplete: 'email' }
+  return {}
 }
 
 export function FieldControl({ def, value, record, error, onChange, onRecord }: ControlProps) {
@@ -370,7 +469,7 @@ export function FieldControl({ def, value, record, error, onChange, onRecord }: 
       control = <TextInput type="date" value={value} onChange={(v) => onChange(v || null)} disabled={disabled} />
       break
     default:
-      control = <TextInput value={value} onChange={onChange} disabled={disabled} maxLength={def.maxLength} />
+      control = <TextInput value={value} onChange={onChange} disabled={disabled} maxLength={def.maxLength} {...phoneKeyboard(def.name)} />
   }
   return (
     <Field label={def.label} error={error} wide={def.wide || def.type === 'textarea'} hint={def.hint}>

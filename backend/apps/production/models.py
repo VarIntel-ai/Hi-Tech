@@ -89,6 +89,8 @@ class QualitySettings(OrgStamped):
                                            help_text="Rejected parts")
     rework_location = models.ForeignKey("masters.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                                         help_text="Parts sent back for rework")
+    pdi_doc_ref = models.CharField(max_length=150, blank=True,
+                                   help_text="Document control text printed on the PDI sheet, e.g. QA-F-005 Rev 01 dt 07.01.2022")
 
     def __str__(self):
         return f"Quality settings {self.company_id}"
@@ -356,6 +358,9 @@ class Inspection(OrgStamped):
     plan = models.ForeignKey(InspectionPlan, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     date = models.DateField()
     form_no = models.CharField(max_length=30, blank=True, help_text="Inspection report / form number")
+    challan_no = models.CharField(max_length=60, blank=True, help_text="Customer challan or our invoice the parts go out against (PDI sheet)")
+    plating_type = models.CharField(max_length=60, blank=True, help_text="Taken from the item; printed on the PDI sheet")
+    colour = models.CharField(max_length=40, blank=True, help_text="Taken from the item; printed on the PDI sheet")
     accepted_qty = models.DecimalField(**QTY, default=0, validators=[MinValueValidator(0)])
     rejected_qty = models.DecimalField(**QTY, default=0, validators=[MinValueValidator(0)])
     hold_qty = models.DecimalField(**QTY, default=0, validators=[MinValueValidator(0)])

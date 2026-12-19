@@ -1,0 +1,20 @@
+node_modules/
+# The built web app, copied in by build.sh
+www/
+# Android build output and machine-specific files
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/.idea/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+# Signing keys never go in Git
+*.jks
+*.keystore
+keystore.properties
+# Built apps
+*.apk
+*.aab
+dist/

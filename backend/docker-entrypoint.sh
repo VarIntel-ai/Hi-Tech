@@ -9,6 +9,8 @@ if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
   # Government lists kept with the app (PIN code -> state, HSN / SAC): loaded once, skipped when already there.
   ERP_DB_OWNER=1 python manage.py load_pincodes --if-empty
   ERP_DB_OWNER=1 python manage.py load_hsn_catalog --if-empty
+  # The seven plant roles (apps/core/roles.py): made or brought back to their written rights in High Tech's organisation.
+  ERP_DB_OWNER=1 python manage.py setup_roles
 fi
 
 if [ "${SEED_DEMO:-0}" = "1" ]; then

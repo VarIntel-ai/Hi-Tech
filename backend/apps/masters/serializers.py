@@ -261,7 +261,7 @@ class ItemSerializer(CompanyScopedSerializer):
             "id", "code", "name", "item_type", "item_type_display", "group", "group_code", "group_name", "uom", "uom_code",
             "hsn", "hsn_code", "goods_hsn", "drawing_no", "model_no", "mrp", "is_fixed_asset", "remarks", "sale_rate", "weight_kg", "pack_qty", "is_stocked", "reorder_level",
             "needs_inspection", "store_location", "store_location_code", "store_rack", "store_rack_code", "department", "department_code", "is_active",
-            "approval_status", "approved_at", "units",
+            "approval_status", "approved_at", "units", "plating_type", "colour",
         ]
         read_only_fields = ["approval_status", "approved_at"]
         extra_kwargs = {"code": {"required": False, "allow_blank": True}}

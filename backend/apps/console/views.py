@@ -12,13 +12,12 @@ from django.db import connections, transaction
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import permissions, status
-from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from apps.core.authentication import LoginThrottle, LoginUserThrottle, token_expired
-from apps.core.models import Organisation, OrgDatabase, State
+from apps.core.authentication import LoginThrottle, LoginUserThrottle, issue_token
+from apps.core.models import Organisation, OrgDatabase, SessionToken, State
 from contextlib import contextmanager
 
 from apps.core.tenancy import everyone, set_user, use_org
@@ -73,12 +72,7 @@ def login(request):
     if user is None or not is_platform_admin(user):
         return Response({"detail": "Wrong name or password, or not one of Varintel's platform admins."},
                         status=status.HTTP_400_BAD_REQUEST)
-    token = Token.objects.filter(user=user).first()
-    if token is not None and token_expired(token):
-        token.delete()
-        token = None
-    if token is None:
-        token = Token.objects.create(user=user)
+    token = issue_token(user, SessionToken.Device.WEB)
     user.last_login = timezone.now()
     user.save(update_fields=["last_login"])
     PlatformAction.objects.using("default").create(
@@ -90,7 +84,8 @@ def login(request):
 @api_view(["POST"])
 @_console
 def logout(request):
-    Token.objects.filter(user=request.user).delete()
+    # Only this sign-in ends (as on the website): a phone app sign-in of the same person stays.
+    SessionToken.objects.filter(key=getattr(request.auth, "key", None)).delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 

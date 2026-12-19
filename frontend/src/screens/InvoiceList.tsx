@@ -1,16 +1,18 @@
-import { RiAddLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiDraftLine, RiExchangeDollarLine, RiQrCodeLine, RiReceiptLine, RiTruckLine, type RemixiconComponentType } from '@remixicon/react'
+import { RiAddLine, RiArrowRightSLine, RiCheckLine, RiCheckboxCircleLine, RiCloseCircleLine, RiDraftLine, RiExchangeDollarLine, RiQrCodeLine, RiReceiptLine, RiSearchLine, RiTruckLine, type RemixiconComponentType } from '@remixicon/react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs, type Page } from '../api/client'
 import type { SalesInvoice, SalesNote } from '../api/types'
 import { useSession } from '../auth/session'
 import { DataGrid, useGrid, type GridAction, type GridColumn } from '../components/DataGrid'
 import { UnitTag } from '../components/UnitTag'
-import { InlineField, Notice, PageHeader, Select, StatusBadge, TextInput } from '../components/ui'
+import { CardList, ListCard, useLoadMore } from '../components/CardList'
+import { InlineField, Notice, PageHeader, Select, StatusBadge, TextInput, useDebounced } from '../components/ui'
 import { date, firstOfMonth, money, today } from '../format'
 import * as Tooltip from '../alignui/tooltip'
 import { cn } from '../alignui/utils/cn'
+import { useIsPhone } from '../platform/screen'
 
 interface Props {
   kind: 'invoices' | 'notes'
@@ -94,7 +96,15 @@ export function DocumentList({ kind }: Props) {
         date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, page: p, page_size: n, ordering: '-date' })}`,
       { allUnits: true },
     )
+  // Phones get cards, 30 at a time as you scroll, with their own search box; tablets and computers keep the grid.
+  const isPhone = useIsPhone()
+  const [search, setSearch] = useState('')
+  const debounced = useDebounced(search)
+  const cards = useLoadMore<Doc>(`/sales/${kind}/`, {
+    search: debounced, status, stage, ewb, date_from: ewb ? undefined : from, date_to: ewb ? undefined : to, ordering: '-date',
+  }, isPhone)
   const list = useQuery({
+    enabled: !isPhone,
     queryKey: ['/sales/' + kind, grid.params, page, size],
     queryFn: () => fetchPage(page, size),
     placeholderData: keepPreviousData,
@@ -139,6 +149,34 @@ export function DocumentList({ kind }: Props) {
           <button type="button" className="font-medium text-primary-base underline" onClick={() => f.apply({ ewb: '' })}>Show all invoices</button>
         </Notice>
       )}
+      {isPhone ? (
+        <>
+          <div className="mb-3 flex flex-col gap-2">
+            <TextInput icon={RiSearchLine} className="w-full" aria-label="Search" placeholder="Number, party, GSTIN, PO, vehicle" value={search} onChange={setSearch} />
+            <div className="grid grid-cols-2 gap-2">
+              <InlineField label="From"><TextInput type="date" className="w-full" value={from} onChange={(v) => f.apply({ from: v })} /></InlineField>
+              <InlineField label="To"><TextInput type="date" className="w-full" value={to} onChange={(v) => f.apply({ to: v })} /></InlineField>
+            </div>
+            <Select aria-label="Status" className="w-full" value={stage || status} placeholder="All statuses" options={statusChoices}
+              onChange={(v) => {
+                const isStage = v.startsWith('waiting_') || v === 'done'
+                f.apply({ status: isStage ? '' : v, stage: isStage ? v : '', ...(isStage ? { from: '', to: '' } : {}) })
+              }} />
+          </div>
+          <CardList list={cards} noun={isInvoice ? 'bills' : 'notes'} getKey={(r) => r.id}
+            empty={isInvoice ? 'No bills for these dates.' : 'No notes for these dates.'}
+            onOpen={(r) => navigate(`/sales/${kind}/${r.id}`)}
+            render={(r) => (
+              <ListCard
+                title={r.number || <span className="font-normal text-text-sub-600">Draft #{r.id}</span>}
+                right={`₹${money(r.grand_total)}`}
+                subtitle={isInvoice ? r.party_name : `${(r as SalesNote).note_type_display} · ${r.party_name}`}
+                meta={date(r.date)}
+                status={<PhoneStatus doc={r} invoice={isInvoice} />}
+              />
+            )} />
+        </>
+      ) : (<>
       <DataGrid listKey={`sales-${kind}-grid`} title={isInvoice ? 'Sales invoices' : 'Debit and credit notes'} grid={grid} fetchPage={fetchPage}
         data={list.data} loading={list.isFetching} error={list.error} rowKey={(r) => r.id} onOpen={(r) => navigate(`/sales/${kind}/${r.id}`)}
         actions={actions} noun="documents" onRefresh={() => void list.refetch()}
@@ -160,8 +198,19 @@ export function DocumentList({ kind }: Props) {
           Posted total on this page <b className="ml-1 font-medium tabular-nums text-text-strong-950">₹ {money(total)}</b>
         </p>
       )}
+      </>)}
     </div>
   )
+}
+
+/** A bill's status in words for a phone card (no hover there): what is still to be done, in amber; otherwise where it stands. */
+function PhoneStatus({ doc, invoice }: { doc: Doc; invoice: boolean }) {
+  const st = doc.status === 'P' ? (doc.stage as Stage | null | undefined) : undefined
+  const left = st ? [invoice && st.ewb === 'waiting' && 'e-way bill', st.irn === 'waiting' && 'IRN'].filter(Boolean) : []
+  if (left.length) {
+    return <span className="shrink-0 text-label-sm text-warning-base">{`${left.join(' and ')} pending`.replace(/^./, (c) => c.toUpperCase())}</span>
+  }
+  return <StatusBadge status={doc.status} label={doc.status_display} />
 }
 
 /** A cell that opens its own page wherever it is clicked, instead of the row's. Empty: a dash, and on hover what a click does. */

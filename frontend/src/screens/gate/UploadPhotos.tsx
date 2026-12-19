@@ -1,6 +1,7 @@
 /** Upload challan photos from a phone, straight into the photo tray (S3002P).
  *  Made for the gate: one big button opens the camera; each photo uploads as soon as it is taken. The same photo is
  *  refused if it is already in the system. At the desk the photos are then attached to gate entries from the tray. */
+import { apiUrl } from '../../platform/server'
 import { useQueryClient } from '@tanstack/react-query'
 import { RiCameraLine, RiCheckboxCircleFill, RiCloseCircleFill, RiImageAddLine, RiInboxArchiveLine, RiLoader4Line } from '@remixicon/react'
 import { useRef, useState } from 'react'
@@ -22,7 +23,7 @@ export function UploadPhotos() {
     try {
       const data = new FormData()
       data.append('files', file)
-      const res = await fetch('/api/gate/copies/', {
+      const res = await fetch(apiUrl('/gate/copies/'), {
         method: 'POST', body: data, headers: { Authorization: `Token ${storage.token}`, 'X-Company': String(storage.company) },
       })
       if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => res.statusText))

@@ -1,7 +1,7 @@
 import { ShareMenu } from '../components/ShareMenu'
 import { DocThroughField } from '../components/DocThrough'
 import {
-  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
+  RiAddLine, RiArrowLeftLine, RiCalculatorLine, RiCloseCircleLine, RiExchangeDollarLine, RiFileCopyLine, RiFileTextLine, RiInformationLine, RiQrCodeLine,
   RiSaveLine, RiSendPlaneLine, RiShoppingCart2Line, RiTimeLine, RiTruckLine, RiUser3Line,
 } from '@remixicon/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -96,14 +96,16 @@ function NoteForm() {
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const billLines = againstInvoice.data?.lines ?? []
   const setLine = (i: number, patch: Partial<DocLine>) => set({ lines: form.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) })
-  // Add a bill line to the note: same item, the billed quantity, and the bill's rate (zero for a rate difference).
-  const addBillLine = (b: DocLine) => set({
-    lines: [...form.lines.filter((l) => l.item), {
-      ...blankLine(), item: b.item, item_code: b.item_code, description: b.description, qty: b.qty,
-      rate: QTY_REASONS.includes(form.reason ?? '') ? b.rate : '0', discount_pct: b.discount_pct, hsn_code: b.hsn_code, uqc: b.uqc,
-      against_line: b.id ?? null,
-    }],
+  // A bill line as a note line: same item, the billed quantity, and the bill's rate (zero for a rate difference).
+  const fromBillLine = (b: DocLine): DocLine => ({
+    ...blankLine(), item: b.item, item_code: b.item_code, description: b.description, qty: b.qty,
+    rate: QTY_REASONS.includes(form.reason ?? '') ? b.rate : '0', discount_pct: b.discount_pct, hsn_code: b.hsn_code, uqc: b.uqc,
+    against_line: b.id ?? null,
   })
+  // Add a bill line to the note.
+  const addBillLine = (b: DocLine) => set({ lines: [...form.lines.filter((l) => l.item), fromBillLine(b)] })
+  // A full return or a rate correction usually covers all the bill's items: copy them in to edit, not retype.
+  const copyBillLines = () => set({ lines: billLines.filter((l) => l.item).map(fromBillLine) })
 
   const payload = () => ({
     ...form,
@@ -125,7 +127,10 @@ function NoteForm() {
     },
   })
   const action = useMutation({
-    mutationFn: ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => api<SalesNote>(`/sales/notes/${id}/${verb}/`, { method: 'POST', json: body ?? {} }),
+    mutationFn: async ({ verb, body }: { verb: 'post' | 'cancel'; body?: unknown }) => {
+      if (verb === 'post' && editable) await save.mutateAsync() // post what is on screen, not the last save
+      return api<SalesNote>(`/sales/notes/${id}/${verb}/`, { method: 'POST', json: body ?? {} })
+    },
     onSuccess: (_, { verb }) => {
       void queryClient.invalidateQueries({ queryKey: ['/sales/notes'] })
       setCancelling(false)
@@ -179,6 +184,14 @@ function NoteForm() {
               <Field label="Debit note date">
                 <TextInput type="date" value={form.customer_ref_date ?? ''} onChange={(v) => set({ customer_ref_date: v || null })} />
               </Field>
+              {editable && form.against_invoice && (
+                <div className="col-span-full flex flex-wrap items-center gap-2">
+                  <Button icon={RiFileCopyLine} onClick={copyBillLines} disabled={!againstInvoice.data}>Copy the bill's items</Button>
+                  <span className="text-paragraph-xs text-text-sub-600">
+                    {QTY_REASONS.includes(form.reason ?? '') ? 'Items, quantities and rates come over; change what differs.' : 'Quantities come over; enter the rate difference on each line.'}
+                  </span>
+                </div>
+              )}
               <Field label="Remarks" wide><TextInput value={form.remarks} onChange={(v) => set({ remarks: v })} maxLength={300} /></Field>
             </FormGrid>
           </Card>

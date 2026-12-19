@@ -13,7 +13,6 @@ from django.db.models import Count, Q, Value
 from django.db.models.functions import Concat
 from django.utils import timezone
 from rest_framework import mixins, permissions, serializers, status, viewsets
-from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -25,15 +24,14 @@ from . import audit
 from .authentication import LoginUserThrottle
 from .context import get_company, user_companies
 from .grid import BOOL, DATETIME, Col
-from .models import Company, CompanyMembership, DocType, NumberSeries, UserSecurity
+from .models import Company, CompanyMembership, DocType, NumberSeries, SessionToken, UserSecurity
 from .permissions import require_perm
 from .usernames import REFERENCE_PASSWORD
 
 User = get_user_model()
 
-# What each role is for, shown on the users screen.
+# What each older role is for, shown on the users screen (the plant roles carry their own note in roles.py).
 ROLE_NOTES = {
-    "Administrator": "Users, company settings, number series, financial years",
     "Billing clerk": "Invoices, credit/debit notes, e-invoice and e-way bills",
     "Despatch": "Schedules, despatch planning, packing lists",
     "Accounts manager": "Vouchers, payments, books of account, cancelling invoices",
@@ -56,7 +54,8 @@ def _check_password(password, user=None):
 
 
 def _end_sessions(user):
-    Token.objects.filter(user=user).delete()
+    """Signs the user out everywhere: website and phone app."""
+    SessionToken.objects.filter(user=user).delete()
 
 
 class RoleSerializer(serializers.ModelSerializer):
@@ -66,10 +65,21 @@ class RoleSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Group
-        fields = ["id", "name", "users", "permissions", "note"]
+        fields = ["id", "name", "users", "permissions", "note", "standard"]
+
+    standard = serializers.SerializerMethodField()
 
     def get_note(self, obj):
-        return ROLE_NOTES.get(obj.display_name, "")
+        from .roles import PLANT_ROLES
+
+        name = obj.display_name
+        return PLANT_ROLES[name]["note"] if name in PLANT_ROLES else ROLE_NOTES.get(name, "")
+
+    def get_standard(self, obj):
+        """One of the seven plant roles; the others are older roles kept for people who still have them."""
+        from .roles import PLANT_ROLES
+
+        return obj.display_name in PLANT_ROLES
 
     def to_representation(self, obj):
         data = super().to_representation(obj)
@@ -439,6 +449,10 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
             users=Count("user", filter=Q(user__memberships__company=company, user__is_active=True), distinct=True),
             perm_count=Count("permissions", distinct=True),
         ).order_by("name")
+        from .roles import ROLE_ORDER
+
+        # The plant roles first, in the order of the flow; older roles after them by name.
+        groups = sorted(groups, key=lambda g: (ROLE_ORDER.index(g.name) if g.name in ROLE_ORDER else len(ROLE_ORDER), g.name))
         return Response(RoleSerializer(groups, many=True).data)
 
     @action(detail=False, url_path="limit-options")
@@ -488,8 +502,10 @@ def change_password(request):
     user.set_password(new)
     user.save(update_fields=["password"])
     UserSecurity.objects.update_or_create(user=user, defaults={"must_change_password": False, "password_changed_at": timezone.now()})
+    # Every sign-in ends; this device gets a new one so the person who changed the password stays in.
+    device = request.auth.device if isinstance(request.auth, SessionToken) else SessionToken.Device.WEB
     _end_sessions(user)
-    token = Token.objects.create(user=user)
+    token = SessionToken.objects.create(user=user, device=device)
     audit.record("UPDATE", user, request=request, changes={"password": "changed by the user"})
     from .views import _session_payload
 

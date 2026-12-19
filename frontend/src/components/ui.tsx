@@ -28,8 +28,20 @@ import * as Tooltip from '../alignui/tooltip'
 import { cn } from '../alignui/utils/cn'
 import { SlideText } from './SlideText'
 import { ApiError } from '../api/client'
+import { PHONE_QUERY, useMediaQuery } from '../platform/screen'
 
 export { cn }
+
+/* ------------------------------------------------------------------ touch */
+
+/**
+ * On a phone, the usual "small" buttons, boxes and drop-downs grow to "medium" (40px) so a finger
+ * hits them easily. Smaller sizes (dense grids, chips) stay as they are.
+ */
+function useTouchSize<S extends string>(size: S): S | 'medium' {
+  const touch = useMediaQuery(`${PHONE_QUERY} and (pointer: coarse)`)
+  return touch && size === 'small' ? 'medium' : size
+}
 
 /* ------------------------------------------------------------------ buttons */
 
@@ -54,8 +66,9 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 }
 
 export function Button({ tone = 'neutral', size = 'small', icon: Icon, iconRight: IconRight, children, type = 'button', className, ...rest }: ButtonProps) {
+  const touch = useTouchSize(size)
   return (
-    <AButton.Root type={type} size={size} className={className} {...buttonProps(tone)} {...rest}>
+    <AButton.Root type={type} size={touch} className={cn('btn-press', className)} {...buttonProps(tone)} {...rest}>
       {Icon && <AButton.Icon as={Icon} />}
       {children}
       {IconRight && <AButton.Icon as={IconRight} />}
@@ -66,7 +79,7 @@ export function Button({ tone = 'neutral', size = 'small', icon: Icon, iconRight
 /** A router link that looks like a button. */
 export function ButtonLink({ tone = 'neutral', size = 'small', icon: Icon, children, className, ...rest }: LinkProps & { tone?: Tone; size?: Size; icon?: RemixiconComponentType }) {
   return (
-    <AButton.Root asChild size={size} className={cn('no-underline hover:no-underline', className)} {...buttonProps(tone)}>
+    <AButton.Root asChild size={size} className={cn('btn-press no-underline hover:no-underline', className)} {...buttonProps(tone)}>
       <Link {...rest}>
         {Icon && <AButton.Icon as={Icon} />}
         {children}
@@ -124,7 +137,7 @@ const NOTICE_ICON = { error: RiErrorWarningFill, success: RiCheckboxCircleFill, 
 
 export function Notice({ tone = 'information', children, className }: { tone?: 'error' | 'success' | 'warning' | 'information'; children: ReactNode; className?: string }) {
   return (
-    <Alert.Root variant="lighter" status={tone} size="small" className={cn('mb-4', className)} role={tone === 'error' ? 'alert' : 'status'}>
+    <Alert.Root variant="lighter" status={tone} size="small" className={cn('notice-in mb-4', className)} role={tone === 'error' ? 'alert' : 'status'}>
       <Alert.Icon as={NOTICE_ICON[tone]} />
       <div className="min-w-0 flex-1">{children}</div>
     </Alert.Root>
@@ -204,8 +217,9 @@ type TextProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value
 
 export function TextInput({ value, onChange, size = 'small', icon: Icon, suffix, align, hasError, className, inputClassName, id, ref, ...rest }: TextProps) {
   const field = useField()
+  const touch = useTouchSize(size)
   return (
-    <Input.Root size={size} hasError={hasError ?? field.hasError} className={cn('min-w-0', className)}>
+    <Input.Root size={touch} hasError={hasError ?? field.hasError} className={cn('min-w-0', className)}>
       <Input.Wrapper>
         {Icon && <Input.Icon as={Icon} />}
         <Input.Input
@@ -272,8 +286,9 @@ interface SelectProps {
 export function Select({ options, value, onChange, placeholder, disabled, size = 'small', className, id, ...rest }: SelectProps) {
   const field = useField()
   const current = value === null || value === undefined || value === '' ? (placeholder !== undefined ? NONE : '') : String(value)
+  const touch = useTouchSize(size)
   return (
-    <ASelect.Root size={size} hasError={field.hasError} value={current} disabled={disabled} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
+    <ASelect.Root size={touch} hasError={field.hasError} value={current} disabled={disabled} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
       <ASelect.Trigger id={id ?? field.id} aria-label={rest['aria-label']} className={cn('min-w-0 overflow-hidden [&>span]:min-w-0 [&>span]:overflow-hidden', className)}>
         <ASelect.Value placeholder={placeholder ?? 'Select…'} />
       </ASelect.Trigger>
@@ -394,19 +409,22 @@ export function PageHeader({ title, code, description, children, icon: Icon, bad
   const hit = findMenuItem(pathname)
   if (hit && hit.item.path === pathname && typeof title === 'string') title = hit.item.label
   return (
-    <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-      {Icon && (
-        <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200">
-          <Icon className="size-6 text-text-sub-600" />
+    <div className="page-head mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 max-md:mb-5">
+      {/* Icon and title stay side by side; on a phone the buttons go on their own row underneath. */}
+      <div className="mr-auto flex min-w-0 flex-1 basis-[min(100%,28rem)] items-center gap-4 max-md:items-start max-md:gap-3">
+        {Icon && (
+          <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-bg-white-0 shadow-regular-xs ring-1 ring-inset ring-stroke-soft-200 max-md:size-10 max-md:rounded-xl">
+            <Icon className="size-6 text-text-sub-600 max-md:size-5" />
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2 max-md:gap-x-2 max-md:gap-y-1">
+            <h1 className="text-title-h6 text-text-strong-950 max-md:text-[1.375rem] max-md:leading-7">{title}</h1>
+            {code && <span className="rounded-md bg-bg-white-0 px-1.5 py-0.5 font-mono text-subheading-2xs text-text-soft-400 ring-1 ring-inset ring-stroke-soft-200">{code}</span>}
+            {badge}
+          </div>
+          {description && <p className="mt-1 text-paragraph-sm text-text-sub-600 max-md:line-clamp-2">{description}</p>}
         </div>
-      )}
-      <div className="mr-auto min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-title-h6 text-text-strong-950">{title}</h1>
-          {code && <span className="rounded-md bg-bg-white-0 px-1.5 py-0.5 font-mono text-subheading-2xs text-text-soft-400 ring-1 ring-inset ring-stroke-soft-200">{code}</span>}
-          {badge}
-        </div>
-        {description && <p className="mt-1 text-paragraph-sm text-text-sub-600">{description}</p>}
       </div>
       {children && <div className="no-print flex flex-wrap items-center gap-2">{children}</div>}
     </div>
@@ -709,12 +727,29 @@ export function LoadingArt({ className }: { className?: string }) {
 /** Loading: `page` fills the screen (sign-in check, a whole screen loading), the default sits in a panel or list,
  *  `compact` in a small box. The art is large enough to read from a distance on the shop floor. */
 export function Loading({ children = 'Loading…', compact, page }: { children?: ReactNode; compact?: boolean; page?: boolean }) {
-  return (
+  const list = !page && !compact
+  const art = (
     <div role="status" aria-live="polite"
       className={cn('flex flex-col items-center justify-center text-center',
-        page ? 'min-h-dvh gap-6 pb-[8vh]' : compact ? 'gap-2 py-6' : 'gap-3 py-12')}>
+        page ? 'min-h-dvh gap-6 pb-[8vh]' : compact ? 'gap-2 py-6' : 'gap-3 py-12',
+        // Phones: a list on its way shows grey cards (below) instead; the words stay for screen readers.
+        list && 'max-md:sr-only')}>
       <LoadingArt className={cn('w-auto', page ? 'h-[clamp(160px,30vh,280px)]' : compact ? 'h-10' : 'h-28')} />
       <span className={cn('text-text-sub-600', page ? 'text-paragraph-lg' : 'text-paragraph-sm')}>{children}</span>
     </div>
+  )
+  if (!list) return art
+  return (
+    <>
+      {art}
+      {/* Phones: grey cards shaped like the list that is coming, instead of the picture. */}
+      <div className="skeleton-list md:hidden" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="skeleton-card">
+            <span className="skeleton-line w-2/5" /><span className="skeleton-line w-3/4" /><span className="skeleton-line w-1/2" />
+          </div>
+        ))}
+      </div>
+    </>
   )
 }

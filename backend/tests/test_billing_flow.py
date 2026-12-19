@@ -188,12 +188,15 @@ class BillingFlowTests(TestCase):
         so_series = NumberSeries.objects.get(company=self.company, doc_type="SO")
         res = self.client.post("/api/sales/orders/", {
             "series": so_series.pk, "date": TODAY.isoformat(), "party": self.local.pk, "customer_po_no": "PO-1",
+            "customer_po_date": TODAY.isoformat(),
             "lines": [{"item": self.bracket.pk, "qty": "10", "rate": "145"}],
         }, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         order = res.data
         pending = self.client.get(f"/api/sales/orders/pending-lines/?party={self.local.pk}").data
         self.assertEqual(pending[0]["balance_qty"], "10.000")
+        # The PO number and its date travel together onto the bill.
+        self.assertEqual((pending[0]["customer_po_no"], str(pending[0]["customer_po_date"])), ("PO-1", TODAY.isoformat()))
         ol = pending[0]["order_line"]
         inv = self._create(self.local, [{"item": self.bracket.pk, "qty": "10", "rate": "145", "order_line": ol}], order=order["id"])
         self.client.post(f"/api/sales/invoices/{inv['id']}/post/")

@@ -12,8 +12,11 @@ import {
   TextInput, cn,
 } from '../../components/ui'
 import { dateTime } from '../../format'
+import { Cards } from '../../components/CardList'
+import { useIsPhone } from '../../platform/screen'
 
-interface Role { id: number; name: string; users: number; permissions: number; note: string }
+/** `standard`: one of the seven plant roles; the others are older roles kept for people who still have them. */
+interface Role { id: number; name: string; users: number; permissions: number; note: string; standard?: boolean }
 interface Limits { account_groups: number[]; item_types: string[]; series_codes: string[] }
 interface ManagedUser {
   id: number; username: string; first_name: string; last_name: string; email: string; phone: string; designation: string
@@ -103,6 +106,14 @@ export function UsersScreen() {
   const roles = useQuery({ queryKey: ['/users/roles'], queryFn: () => api<Role[]>('/users/roles/') })
   const roleOptions = (roles.data ?? []).map((r) => ({ value: String(r.id), label: r.name }))
   const actions: GridAction[] = can('auth.add_user') ? [{ label: 'New user', icon: RiAddLine, primary: true, hotkey: 'n', onClick: () => setEditing('new') }] : []
+  // Phones: no grid; the people as cards, with the status and role choices above them.
+  const isPhone = useIsPhone()
+  const phoneList = useQuery({
+    queryKey: ['/users', 'phone', status, role],
+    queryFn: () => api<ManagedUser[]>(`/users/${qs({ is_active: status, role })}`),
+    enabled: isPhone,
+  })
+  const rows = phoneList.data ?? []
 
   return (
     <div>
@@ -121,6 +132,39 @@ export function UsersScreen() {
         </Notice>
       )}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        {isPhone ? (
+          <Card flush>
+            <div className="flex flex-wrap gap-2 border-b border-stroke-soft-200 p-3">
+              <Select aria-label="Status" className="min-w-0 flex-1" value={f.draft.status} onChange={(v) => f.apply({ status: v })} placeholder="Everyone"
+                options={[{ value: 'true', label: 'Active' }, { value: 'false', label: 'Switched off' }]} />
+              <Select aria-label="Role" className="min-w-0 flex-1" value={f.draft.role} onChange={(v) => f.apply({ role: v })} placeholder="All roles" options={roleOptions} />
+            </div>
+            {can('auth.add_user') && <div className="px-3 pt-3"><Button tone="primary" icon={RiAddLine} className="w-full" onClick={() => setEditing('new')}>New user</Button></div>}
+            <ErrorBanner error={phoneList.error} />
+            <div className="p-2">
+            <Cards items={rows} getKey={(u) => u.id} empty={phoneList.isLoading ? 'Loading…' : 'No users match.'}
+              onOpen={can('auth.change_user') ? (u) => { if (!(u.is_superuser && !me?.is_superuser)) setEditing(u) } : undefined}
+              render={(u) => (
+                <span className="flex min-w-0 flex-col gap-1.5 text-left">
+                  <span className="flex items-center justify-between gap-3">
+                    <span className="min-w-0">
+                      <span className="block truncate text-label-md text-text-strong-950">{fullName(u)}{u.id === me?.id && <span className="ml-1.5 text-paragraph-xs text-text-soft-400">(you)</span>}</span>
+                      <span className="block truncate text-paragraph-sm text-text-sub-600">{[u.username, u.role_tag, u.designation].filter(Boolean).join(' · ')}</span>
+                    </span>
+                    {!u.is_active ? <StatusBadge status="X" label="switched off" />
+                      : u.must_change_password ? <StatusBadge status="D" label="temporary password" />
+                      : <StatusBadge status="P" label="active" />}
+                  </span>
+                  <span className="flex flex-wrap gap-1">
+                    {u.is_superuser && <span className="rounded-md bg-feature-lighter px-1.5 py-0.5 text-label-xs text-feature-base">Super administrator</span>}
+                    {u.role_names.map((r) => <span key={r} className="rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{r}</span>)}
+                  </span>
+                  <span className="text-paragraph-xs text-text-sub-600">Last sign-in {u.last_login ? dateTime(u.last_login) : 'never'}</span>
+                </span>
+              )} />
+            </div>
+          </Card>
+        ) : (
         <DataGrid listKey="users" title="Users" grid={grid} fetchPage={fetchPage} data={users.data} loading={users.isFetching} error={users.error}
           rowKey={(u) => u.id} onOpen={(u) => { if (mayEdit(u)) setEditing(u) }} actions={actions} noun="users" onRefresh={() => void users.refetch()}
           empty="No users match."
@@ -131,10 +175,14 @@ export function UsersScreen() {
               options={[{ value: 'true', label: 'Active' }, { value: 'false', label: 'Switched off' }]} />
             <Select aria-label="Role" className="w-48" value={f.draft.role} onChange={(v) => f.apply({ role: v })} placeholder="All roles" options={roleOptions} />
           </>} />
+        )}
         <Card title="Roles" description="A person can have more than one role." icon={RiShieldUserLine}>
           <ul className="m-0 flex list-none flex-col gap-3 p-0">
-            {(roles.data ?? []).map((r) => (
-              <li key={r.id}>
+            {(roles.data ?? []).map((r, i, all) => (
+              <li key={r.id} className={cn(!r.standard && 'opacity-70')}>
+                {!r.standard && all[i - 1]?.standard && (
+                  <div className="mb-3 border-t border-stroke-soft-200 pt-3 text-label-xs uppercase tracking-wide text-text-soft-400">Older roles</div>
+                )}
                 <button type="button" className="w-full text-left" onClick={() => f.apply({ role: role === String(r.id) ? '' : String(r.id) })}>
                   <div className="flex items-baseline justify-between gap-2">
                     <span className={cn('text-label-sm', role === String(r.id) ? 'text-primary-base' : 'text-text-strong-950')}>{r.name}</span>
@@ -198,7 +246,19 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
   const err = (n: string) => fieldError(save.error, n)
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
   const toggleText = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
-  const sortedRoles = useMemo(() => [...roles].sort((a, b) => a.name.localeCompare(b.name)), [roles])
+  // The seven plant roles in the order of the flow; older roles only on request or when this person still has one.
+  const plantRoles = useMemo(() => roles.filter((r) => r.standard), [roles])
+  const olderRoles = useMemo(() => roles.filter((r) => !r.standard).sort((a, b) => a.name.localeCompare(b.name)), [roles])
+  const roleBox = (r: Role) => (
+    <label key={r.id} className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
+      f.roles.includes(r.id) ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50', self && 'pointer-events-none opacity-60')}>
+      <Checkbox label="" checked={f.roles.includes(r.id)} onChange={() => set({ roles: toggle(f.roles, r.id) })} disabled={self} />
+      <span>
+        <span className="block text-label-sm text-text-strong-950">{r.name}</span>
+        <span className="block text-paragraph-xs text-text-sub-600">{r.note}</span>
+      </span>
+    </label>
+  )
 
   return (
     <Modal wide title={isNew ? 'New user' : `Edit ${fullName(user!)}`} icon={RiUserSettingsLine}
@@ -249,17 +309,16 @@ function UserDialog({ user, roles, users, onClose, onCreated }: {
         </div>
         {self && <HintText className="mb-2">You can't change your own roles. Ask another administrator.</HintText>}
         <div className="grid gap-2 sm:grid-cols-2">
-          {sortedRoles.map((r) => (
-            <label key={r.id} className={cn('flex cursor-pointer gap-3 rounded-xl p-3 ring-1 ring-inset transition',
-              f.roles.includes(r.id) ? 'bg-primary-alpha-10 ring-primary-alpha-24' : 'ring-stroke-soft-200 hover:bg-bg-weak-50', self && 'pointer-events-none opacity-60')}>
-              <Checkbox label="" checked={f.roles.includes(r.id)} onChange={() => set({ roles: toggle(f.roles, r.id) })} disabled={self} />
-              <span>
-                <span className="block text-label-sm text-text-strong-950">{r.name}</span>
-                <span className="block text-paragraph-xs text-text-sub-600">{r.note}</span>
-              </span>
-            </label>
-          ))}
+          {plantRoles.map((r) => roleBox(r))}
         </div>
+        {olderRoles.length > 0 && (
+          <details className="mt-3" open={olderRoles.some((r) => f.roles.includes(r.id))}>
+            <summary className="cursor-pointer text-label-xs text-text-sub-600">Older roles ({olderRoles.length}) — kept for people who still have them</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {olderRoles.map((r) => roleBox(r))}
+            </div>
+          </details>
+        )}
       </div>
 
       <div className="mt-5">

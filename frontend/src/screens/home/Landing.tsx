@@ -16,11 +16,18 @@ import { useSession } from '../../auth/session'
 import { cn } from '../../components/ui'
 import { today as localToday } from '../../format'
 import { ArrangeMyHome } from '../admin/Favourites'
+import { useIsPhone } from '../../platform/screen'
 import { cardFor, effectiveLayout, toneOf, useLayoutFeed, type Card } from './layout'
+import { PhoneHome } from './PhoneHome'
 import { longDate } from './story'
 import type { AttentionItem, HomeData } from './types'
 
 /* ---------------------------------------------------------------------- page */
+
+/** Home at "/": the phone version on phones, the landing page on tablets and computers. */
+export function HomeScreen() {
+  return useIsPhone() ? <PhoneHome /> : <Landing />
+}
 
 export function Landing() {
   const { user, company, can } = useSession()
